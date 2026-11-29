@@ -619,7 +619,7 @@ export type BuildView = {
   waiting: string | null;
   error: { code?: string; message: string } | null;
   recordGeneration: number | undefined;
-  stats: { wallMs: number | null; peakMemoryBytes: number | null; memoryCapBytes: number | null };
+  stats: { wallMs: number | null; peakMemoryBytes: number | null };
 };
 
 export type BuildDeployResult = {
@@ -655,7 +655,6 @@ export function parseBuildView(body: JsonObject | undefined): BuildView {
     stats: {
       wallMs: int(stats?.wall_ms),
       peakMemoryBytes: int(stats?.peak_memory_bytes),
-      memoryCapBytes: int(stats?.memory_cap_bytes),
     },
   };
 }
@@ -664,15 +663,22 @@ export const formatKiB = (bytes: number): string => `${Math.max(1, Math.round(by
 export const formatMB = (bytes: number): string => `${Math.round(bytes / 1048576)} MB`;
 export const formatSeconds = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
 
+/** A step's time: under a second, tenths up to 10 s, whole seconds up to a minute, then minutes and seconds, rounded once (119.6 s is "2 min", never "1 min 60 s"). */
+export function formatStepDuration(ms: number): string {
+  if (ms < 1000) return "<1 s";
+  if (ms < 10_000) return `${(ms / 1000).toFixed(1)} s`;
+  const total = Math.round(ms / 1000);
+  if (total < 60) return `${total} s`;
+  const sec = total % 60;
+  return sec === 0 ? `${total / 60} min` : `${Math.floor(total / 60)} min ${sec} s`;
+}
+
 export function formatBuildSummary(view: BuildView): string {
   if (view.cached) return "Built (cached, identical to an earlier build)";
   const parts: string[] = [];
-  const { wallMs, peakMemoryBytes, memoryCapBytes } = view.stats;
+  const { wallMs, peakMemoryBytes } = view.stats;
   if (wallMs !== null) parts.push(`Built in ${formatSeconds(wallMs)}`);
-  if (peakMemoryBytes !== null) {
-    const cap = memoryCapBytes !== null ? ` (cap ${formatMB(memoryCapBytes)})` : "";
-    parts.push(`peak memory ${formatMB(peakMemoryBytes)}${cap}`);
-  }
+  if (peakMemoryBytes !== null) parts.push(`peak memory ${formatMB(peakMemoryBytes)}`);
   return parts.length === 0
     ? "Built"
     : parts[0]!.startsWith("Built")
@@ -743,10 +749,7 @@ export class BuildStepLog {
 
   /** What each step took, printed once when the build is over; nothing for a Cloud that sends no steps. */
   summary(): string[] {
-    const dur = (ms: number | null) =>
-      ms === null
-        ? ""
-        : `  ${ms < 1000 ? "<1 s" : ms < 10_000 ? `${(ms / 1000).toFixed(1)} s` : ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`}`;
+    const dur = (ms: number | null) => (ms === null ? "" : `  ${formatStepDuration(ms)}`);
     return this.rows
       .filter((r) => r.state !== "pending" && r.state !== "skipped")
       .map((r) =>
@@ -1063,11 +1066,8 @@ export async function buildAndDeploy(plan: BuildPlan, io: CloudIo, signal?: Abor
   }
   if (view.state === "canceled") throw new CloudError(`build canceled${view.error ? `: ${view.error.message}` : ""}`);
   if (view.state === "failed") {
-    const { peakMemoryBytes, memoryCapBytes } = view.stats;
-    if (peakMemoryBytes !== null)
-      io.log(
-        `  peak memory ${formatMB(peakMemoryBytes)}${memoryCapBytes === null ? "" : ` (cap ${formatMB(memoryCapBytes)})`}`,
-      );
+    const { peakMemoryBytes } = view.stats;
+    if (peakMemoryBytes !== null) io.log(`  peak memory ${formatMB(peakMemoryBytes)}`);
   }
   if (view.state === "failed") throw new CloudError(`build failed: ${buildFailureHeadline(view.error?.message)}`);
   io.log(ok(formatBuildSummary(view)));

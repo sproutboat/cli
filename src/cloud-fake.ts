@@ -261,10 +261,7 @@ export function startFakeCloud(options: FakeOptions = {}) {
   let buildCount = 0;
   let dropped = false;
   const mode = buildOptions.mode ?? "ready";
-  const logs = buildOptions.logs ?? [
-    "porffor: compiled in 1.0 s\n",
-    "built in 4.1 s, peak memory 742 MB (cap 1200 MB)\n",
-  ];
+  const logs = buildOptions.logs ?? ["porffor: compiled in 1.0 s\n", "Compiled in 4.1 s\n"];
 
   type FakeBuild = {
     id: string;
@@ -283,7 +280,6 @@ export function startFakeCloud(options: FakeOptions = {}) {
       buildOptions.peakMemoryBytes === undefined
         ? (mode === "memory-cap" ? 1200 : 742) * MiB
         : buildOptions.peakMemoryBytes,
-    memory_cap_bytes: 1200 * MiB,
     module_bytes: 1000,
   });
   const view = (b: FakeBuild): JsonObject => ({
@@ -317,9 +313,7 @@ export function startFakeCloud(options: FakeOptions = {}) {
         code: mode === "memory-cap" ? "memory-cap" : "compile-failed",
         message:
           buildOptions.errorMessage ??
-          (mode === "memory-cap"
-            ? "porffor stopped: hit the 1200 MB memory cap"
-            : "porffor: unsupported syntax at index.js:3"),
+          (mode === "memory-cap" ? "porffor stopped: ran out of memory" : "porffor: unsupported syntax at index.js:3"),
       };
       return;
     }
