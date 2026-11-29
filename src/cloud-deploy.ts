@@ -13,7 +13,7 @@ import { MAX_BINDINGS, type CloudBindings, type RecordBinding, type RecordQueueC
 import type { BundleUpload } from "./bundle-deploy";
 import { authHeaders, CloudError, explainApiFailure, parseBody, type CloudIo } from "./cloud";
 import { isSafeInteger, isString, jsonObject, type JsonObject, type JsonValue } from "./json";
-import { dim, ok } from "./style";
+import { dim, ok, rose, step } from "./style";
 
 export const CLOUD_PROJECT_RE = new RegExp(`^[a-z0-9]([a-z0-9-]{1,${APP_NAME_MAX - 2}}[a-z0-9])?$`);
 
@@ -696,6 +696,69 @@ export function formatLogLines(text: string): string[] {
     .map((line) => `${dim("  |")} ${line}`);
 }
 
+/** The named steps of a Cloud build (Initializing build environment ... Deploying), as the control plane sends them: a heading when the log moves to a new step and a summary of the times at the end. */
+type BuildStepRow = { key: string; label: string; state: string; ms: number | null };
+const STEP_FALLBACK = new Map([
+  ["init", "Initializing build environment"],
+  ["clone", "Cloning git repository"],
+  ["install", "Installing dependencies"],
+  ["build", "Building application"],
+  ["compile", "Compiling"],
+  ["deploy", "Deploying"],
+]);
+
+export class BuildStepLog {
+  private current: string | null = null;
+  private rows: BuildStepRow[] = [];
+
+  /** The latest `steps` frame (replaces the last). Anything that is not a list of steps is ignored. */
+  update(body: JsonObject | undefined): void {
+    const list = body?.steps;
+    if (!Array.isArray(list)) return;
+    this.rows = list.flatMap((raw) => {
+      const o = jsonObject(raw);
+      return o && isString(o.key) && isString(o.state)
+        ? [
+            {
+              key: o.key,
+              label: isString(o.label) ? o.label : (STEP_FALLBACK.get(o.key) ?? o.key),
+              state: o.state,
+              ms: int(o.ms),
+            },
+          ]
+        : [];
+    });
+  }
+
+  /** One part of a log frame (`{step, text}`): the lines to print, with the step's heading first when the log has just moved to it. */
+  part(stepKey: string, text: string): string[] {
+    const out: string[] = [];
+    if (stepKey !== this.current) {
+      this.current = stepKey;
+      out.push(step(this.rows.find((r) => r.key === stepKey)?.label ?? STEP_FALLBACK.get(stepKey) ?? stepKey));
+    }
+    out.push(...formatLogLines(text));
+    return out;
+  }
+
+  /** What each step took, printed once when the build is over; nothing for a Cloud that sends no steps. */
+  summary(): string[] {
+    const dur = (ms: number | null) =>
+      ms === null
+        ? ""
+        : `  ${ms < 1000 ? "<1 s" : ms < 10_000 ? `${(ms / 1000).toFixed(1)} s` : ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`}`;
+    return this.rows
+      .filter((r) => r.state !== "pending" && r.state !== "skipped")
+      .map((r) =>
+        r.state === "failed"
+          ? rose(`✗ ${r.label}${dur(r.ms)}`)
+          : r.state === "canceled"
+            ? dim(`- ${r.label}${dur(r.ms)}`)
+            : ok(`${r.label}${dur(r.ms)}`),
+      );
+  }
+}
+
 export type SseFrame = { event: string; id?: string; data: string };
 export type SseParse = { frames: SseFrame[]; rest: string };
 
@@ -766,6 +829,7 @@ async function followBuild(
   const headers = new Headers(authHeaders(plan.token));
   headers.set("accept", "text/event-stream");
   let lastSeq = 0;
+  const steps = new BuildStepLog();
   let reconnects = 0;
   const limit = plan.maxReconnects ?? 5;
   while (reconnects <= limit) {
@@ -800,14 +864,25 @@ async function followBuild(
               int(body?.position),
               isString(body?.waiting) ? body.waiting : null,
             );
+          } else if (frame.event === "steps") {
+            steps.update(body);
           } else if (frame.event === "log") {
             const seq = Number(frame.id);
             if (Number.isFinite(seq)) {
               if (seq <= lastSeq) continue;
               lastSeq = seq;
             }
-            if (isString(body?.text)) for (const line of formatLogLines(body.text)) io.log(line);
+            const parts = Array.isArray(body?.parts)
+              ? body.parts.flatMap((p) => {
+                  const o = jsonObject(p);
+                  return o && isString(o.text) && isString(o.step) ? [{ step: o.step, text: o.text }] : [];
+                })
+              : [];
+            // A Cloud with steps sends each line with its step; an older one only the chunk.
+            if (parts.length) for (const p of parts) for (const line of steps.part(p.step, p.text)) io.log(line);
+            else if (isString(body?.text)) for (const line of formatLogLines(body.text)) io.log(line);
           } else if (frame.event === "done") {
+            for (const line of steps.summary()) io.log(line);
             return parseBuildView(body);
           } else if (frame.event === "error") {
             throw new CloudError(

@@ -424,6 +424,33 @@ describe("buildAndDeploy", () => {
     });
   });
 
+  test("a Cloud that sends steps gets a heading when the log moves to a step and the times at the end; an older one prints as before", async () => {
+    await withCloud({ build: { steps: true, logs: ["$ astro build\n", "built in 4.1 s\n"] } }, async (cloud) => {
+      const { io, lines } = fakeIo();
+      await buildAndDeploy(plan(cloud.url), io);
+      const plain = lines.map((l) => l.replace(/\u001b\[[0-9;]*m/g, ""));
+      expect(
+        plain
+          .filter((l) => l.startsWith("▸") || l.startsWith("  | ") || l.startsWith("✓ ") || l.startsWith("✗ "))
+          .slice(0, 7),
+      ).toEqual([
+        "▸ Building application",
+        "  | $ astro build",
+        "▸ Compiling",
+        "  | built in 4.1 s",
+        "✓ Initializing build environment  9.0 s",
+        "✓ Building application  13 s",
+        "✓ Compiling  4.1 s",
+      ]);
+      expect(plain).toContain("✓ Deploying  <1 s");
+    });
+    await withCloud({}, async (cloud) => {
+      const { io, lines } = fakeIo();
+      await buildAndDeploy(plan(cloud.url), io);
+      expect(lines.some((l) => l.includes("▸"))).toBe(false);
+    });
+  });
+
   test("with no event stream it falls back to polling the build", async () => {
     await withCloud({ build: { noEvents: true } }, async (cloud) => {
       const result = await buildAndDeploy(plan(cloud.url), fakeIo().io);

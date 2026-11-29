@@ -72,6 +72,8 @@ export type FakeBuildOptions = {
     | "bundle-closed"
     | "no-bundle-builder";
   logs?: string[];
+  /** Send what a Cloud with build steps sends: a `steps` frame and every log frame with its `parts` (each line with its step). */
+  steps?: boolean;
   position?: number | null;
   waiting?: string;
   wallMs?: number;
@@ -563,7 +565,16 @@ export function startFakeCloud(options: FakeOptions = {}) {
             for (const text of logs) {
               seq++;
               if (seq <= after) continue;
-              const text1 = frame("log", { text }, seq);
+              const body: JsonObject = buildOptions.steps
+                ? {
+                    text,
+                    parts: text
+                      .replace(/\n$/, "")
+                      .split("\n")
+                      .map((line) => ({ step: line.startsWith("built in") ? "compile" : "build", text: line })),
+                  }
+                : { text };
+              const text1 = frame("log", body, seq);
               // Split each frame across two chunks to exercise the client's buffering.
               const cut = Math.floor(text1.length / 2);
               send(text1.slice(0, cut));
@@ -576,6 +587,18 @@ export function startFakeCloud(options: FakeOptions = {}) {
               }
             }
             if (mode === "hang") return;
+            if (buildOptions.steps) {
+              send(
+                frame("steps", {
+                  steps: [
+                    { key: "init", label: "Initializing build environment", state: "done", started_at: null, ms: 9000 },
+                    { key: "build", label: "Building application", state: "done", started_at: null, ms: 12_900 },
+                    { key: "compile", label: "Compiling", state: "done", started_at: null, ms: 4100 },
+                    { key: "deploy", label: "Deploying", state: "done", started_at: null, ms: 800 },
+                  ],
+                }),
+              );
+            }
             finish(build);
             send(frame("done", view(build)));
             controller.close();
