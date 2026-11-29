@@ -2,7 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { globalEnvUses, legacyHandlerWarning, scanForGlobalEnv, stripNonCode } from "./legacy-handler";
+import {
+  globalEnvUses,
+  legacyHandlerRefusal,
+  legacyHandlerWarning,
+  scanForGlobalEnv,
+  stripNonCode,
+} from "./legacy-handler";
 
 const LEGACY_STYLE = `
 export class Counter { constructor(state, env) { this.state = state; this.env = env; } fetch() { return new Response("x"); } }
@@ -110,6 +116,19 @@ describe("the warning", () => {
   });
 });
 
+describe("the refusal", () => {
+  test("says what is wrong, how to fix it, where the docs are and how to get past a false positive", () => {
+    const text = legacyHandlerRefusal({ file: "src/index.js", bindings: ["A", "B"] }, "wrangler.jsonc").join("\n");
+    expect(text).toContain("src/index.js reads `env` as a global (env.A, env.B)");
+    expect(text).toContain("wrangler.jsonc runs Workers semantics");
+    expect(text).toContain("take env as the handler's second argument");
+    expect(text).toContain("await every binding call");
+    expect(text).toContain("https://sproutboat.com/docs/concepts/handler");
+    expect(text).toContain("--allow-legacy-env");
+    expect(text).toContain("--config sproutboat.jsonc");
+  });
+});
+
 describe("scanForGlobalEnv follows relative imports", () => {
   test("a global env in an imported module is found; Workers code with a node_modules package is not", () => {
     const dir = mkdtempSync(join(tmpdir(), "sb-legacy-"));
@@ -134,8 +153,8 @@ describe("scanForGlobalEnv follows relative imports", () => {
   });
 });
 
-async function check(dir: string): Promise<{ code: number; stdout: string; stderr: string }> {
-  const child = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), "check", dir], {
+async function run(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), ...args], {
     env: { ...process.env, SPROUTBOAT_NO_UPDATE_CHECK: "1", NO_COLOR: "1" },
     stdout: "pipe",
     stderr: "pipe",
@@ -148,7 +167,9 @@ async function check(dir: string): Promise<{ code: number; stdout: string; stder
   return { code, stdout, stderr };
 }
 
-describe("sproutboat check", () => {
+const check = (dir: string, ...flags: string[]) => run(["check", dir, ...flags]);
+
+describe("sproutboat check and deploy", () => {
   const project = (file: string, config: string, handler: string) => {
     const dir = mkdtempSync(join(tmpdir(), "sb-legacy-check-"));
     mkdirSync(join(dir, "src"));
@@ -160,21 +181,23 @@ describe("sproutboat check", () => {
     '{ "name": "legacy-probe", "main": "src/index.js", "compatibility_date": "2026-11-22", "kv_namespaces": [{ "binding": "LIVE" }] }';
   const legacy =
     '{ "name": "legacy-probe", "main": "src/index.js", "compatibility_date": "2026-11-18", "kv_namespaces": ["LIVE"] }';
+  const legacyStyleHandler = LEGACY_STYLE.replace("export class Counter", "export class Unused").replace(
+    /env\.COUNTER[^;]*;/,
+    '"{}";',
+  );
 
-  test("wrangler.jsonc with a legacy-style handler warns loudly and still passes; the same handler under sproutboat.jsonc and a Workers-style handler do not warn", async () => {
+  test("check: a wrangler.jsonc with a legacy-style handler is an error; the Workers style and a sproutboat.jsonc are not", async () => {
     const dirs: string[] = [];
     try {
-      const rename = project(
-        "wrangler.jsonc",
-        wrangler,
-        LEGACY_STYLE.replace("export class Counter", "export class Unused").replace(/env\.COUNTER[^;]*;/, '"{}";'),
-      );
+      const rename = project("wrangler.jsonc", wrangler, legacyStyleHandler);
       dirs.push(rename);
-      const warned = await check(rename);
-      expect(warned.code).toBe(0);
-      expect(warned.stdout).toContain("check passed");
-      expect(warned.stderr).toContain("src/index.js reads `env` as a global (env.LIVE)");
-      expect(warned.stderr).toContain("wrangler.jsonc runs Workers semantics");
+      const refused = await check(rename);
+      expect(refused.code).toBe(1);
+      expect(refused.stdout).not.toContain("check passed");
+      expect(refused.stderr).toContain("src/index.js reads `env` as a global (env.LIVE)");
+      expect(refused.stderr).toContain("wrangler.jsonc runs Workers semantics");
+      expect(refused.stderr).toContain("take env as the handler's second argument");
+      expect(refused.stderr).toContain("https://sproutboat.com/docs/concepts/handler");
 
       const clean = project("wrangler.jsonc", wrangler, WORKERS_STYLE);
       dirs.push(clean);
@@ -195,4 +218,50 @@ describe("sproutboat check", () => {
       for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test("--allow-legacy-env turns the error back into a warning, with the flag before or after the directory", async () => {
+    const dir = project("wrangler.jsonc", wrangler, legacyStyleHandler);
+    try {
+      for (const args of [
+        ["check", dir, "--allow-legacy-env"],
+        ["check", "--allow-legacy-env", dir],
+      ]) {
+        const allowed = await run(args);
+        expect(allowed.code).toBe(0);
+        expect(allowed.stdout).toContain("check passed");
+        expect(allowed.stderr).toContain("src/index.js reads `env` as a global (env.LIVE)");
+        expect(allowed.stderr).not.toContain("Deploying it would fail");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("deploy refuses before logging in, provisioning or building; the flag lets it past the check", async () => {
+    const dir = project("wrangler.jsonc", wrangler, legacyStyleHandler);
+    try {
+      const refused = await run(["deploy", dir, "--dry-run", "--api-url", "http://127.0.0.1:9"]);
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain("src/index.js reads `env` as a global (env.LIVE)");
+      expect(refused.stderr).toContain("Deploying it would fail on every request");
+      expect(refused.stderr).toContain("--allow-legacy-env");
+      expect(refused.stdout).not.toContain("deploying");
+
+      const allowed = await run(["deploy", dir, "--dry-run", "--allow-legacy-env", "--api-url", "http://127.0.0.1:9"]);
+      expect(allowed.stderr).not.toContain("Deploying it would fail");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test("build and dev still only warn", async () => {
+    const dir = project("wrangler.jsonc", wrangler, legacyStyleHandler);
+    try {
+      const built = await run(["build", dir, "--emit-only"]);
+      expect(built.stderr).toContain("reads `env` as a global");
+      expect(built.stderr).not.toContain("Deploying it would fail");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
 });

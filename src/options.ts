@@ -34,7 +34,7 @@ export const COMMAND_OPTIONS = {
     value: ["--template"],
     flag: ["--list-templates", "--git", "--no-git", "--install", "--no-install", "--yes", "-y", "--accept-defaults"],
   },
-  check: {},
+  check: { flag: ["--allow-legacy-env"] },
   // The booleans take `--strict-vars=false` as in Wrangler (types-cmd.ts reads the pair); `--no-...` is the short way.
   types: {
     value: ["--env-interface", "--strict-vars", "--include-runtime", "--include-env"],
@@ -49,7 +49,7 @@ export const COMMAND_OPTIONS = {
   toolchain: { flag: ["--json"] },
   deploy: {
     value: ["--account", "--artifact", "--module", "--sproutd", "--generation", "--secrets-file", "--prepare-out"],
-    flag: ["--dry-run", "--no-wait", "--no-provision"],
+    flag: ["--dry-run", "--no-wait", "--no-provision", "--allow-legacy-env"],
   },
   versions: {},
   deployments: {

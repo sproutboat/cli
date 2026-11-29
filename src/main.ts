@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { isBoolean, isSafeInteger, isString, jsonObject, parseJsonValue, type JsonObject } from "./json";
 import type { AssetFiles } from "./assets";
 import { isBindingName, pinBindingId, resourceRefs, type SproutboatConfig } from "./config";
-import { legacyHandlerWarning, scanForGlobalEnv } from "./legacy-handler";
+import { ALLOW_LEGACY_ENV_FLAG, legacyHandlerRefusal, legacyHandlerWarning, scanForGlobalEnv } from "./legacy-handler";
 import { validateHttpSyncSource } from "./source";
 import { buildArtifact, emitGenerated } from "./build";
 import { LEGACY_TYPES_FILE, TYPES_FILE } from "./types-gen";
@@ -387,6 +387,13 @@ function locate(directory?: string) {
 
 const noticed = new Set<string>();
 
+/** What a handler that reads a global `env` under a wrangler config meets: `check` and `deploy` refuse it (unless
+ * --allow-legacy-env), the other commands warn. */
+let legacyEnvPolicy: "warn" | "refuse" = "warn";
+function refuseLegacyEnv(args: string[]): void {
+  if (!args.includes(ALLOW_LEGACY_ENV_FLAG)) legacyEnvPolicy = "refuse";
+}
+
 /** A Wrangler file's older date is Cloudflare's, not Sproutboat's: the build runs it as the floor, and the report says so. */
 function describeDate(declared: string | undefined): string[] {
   return declared === undefined
@@ -554,11 +561,21 @@ async function readProject(directory?: string) {
   if (project.dialect === "wrangler" && project.config.main !== ASSETS_ONLY_MAIN && !noticed.has("legacy-handler")) {
     const legacy = scanForGlobalEnv(sourcePath, project.directory);
     if (legacy !== undefined) {
+      if (legacyEnvPolicy === "refuse") fail(legacyHandlerRefusal(legacy, project.configFile).join("\n"));
       noticed.add("legacy-handler");
       for (const line of legacyHandlerWarning(legacy, project.configFile)) console.warn(amber(line));
     }
   }
   return { ...project, sourcePath, source, bundle };
+}
+
+/** `deploy` refuses a legacy-style handler before it logs in, provisions or builds anything: the scan reads source only. */
+async function refuseLegacyHandlerEarly(directory?: string): Promise<void> {
+  if (legacyEnvPolicy !== "refuse") return;
+  const project = await readProjectConfig(directory);
+  if (project.dialect !== "wrangler" || project.config.main === ASSETS_ONLY_MAIN) return;
+  const legacy = scanForGlobalEnv(resolve(project.directory, project.config.main), project.directory);
+  if (legacy !== undefined) fail(legacyHandlerRefusal(legacy, project.configFile).join("\n"));
 }
 
 async function init(args: string[]) {
@@ -572,8 +589,9 @@ async function init(args: string[]) {
   }
 }
 
-async function check(directory?: string) {
-  const project = await readProject(directory);
+async function check(args: string[]) {
+  refuseLegacyEnv(args);
+  const project = await readProject(args.find((arg) => !arg.startsWith("-")));
   console.log(ok(`check passed — ${project.config.name} (${entryLabel(project.config)}, native-fetch)`));
   for (const line of describeDate(project.declaredDate)) console.log(dim(line));
 }
@@ -965,7 +983,12 @@ async function whoami(args: string[]) {
 
 async function deploy(args: string[]) {
   const flags = takeFlags(args, DEPLOY_FLAGS);
+  refuseLegacyEnv(args);
   await refuseWhileLegacyDiffers(args.find((arg) => !arg.startsWith("--")));
+  if (!args.includes("--artifact"))
+    await refuseLegacyHandlerEarly(
+      args.find((arg, index) => !arg.startsWith("--") && args[index - 1] !== "--artifact"),
+    );
   if (flags["--prepare-out"] !== undefined) return prepareOut(args, resolve(flags["--prepare-out"]));
   const dryRun = args.includes("--dry-run");
   const { apiUrl: targetUrl, target } = await resolveApiUrl(flags["--api-url"]);
@@ -2901,7 +2924,7 @@ switch (resolveCommand(command)) {
     await init(args);
     break;
   case "check":
-    await check(args[0]);
+    await check(args);
     break;
   case "types":
     await types(args);

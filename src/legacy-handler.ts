@@ -242,3 +242,20 @@ export function legacyHandlerWarning(finding: LegacyHandlerFinding, configFile: 
     "  Port it first (take env as the argument, await every binding call), or keep sproutboat.jsonc and deploy with --config sproutboat.jsonc.",
   ];
 }
+
+export const ALLOW_LEGACY_ENV_FLAG = "--allow-legacy-env";
+export const HANDLER_DOCS = "https://sproutboat.com/docs/concepts/handler";
+
+/** The message `check` and `deploy` stop with: what is wrong, how to fix it, where it is documented, and the way past a false positive. */
+export function legacyHandlerRefusal(finding: LegacyHandlerFinding, configFile: string): string[] {
+  const shown = finding.bindings.slice(0, 4).map((name) => `env.${name}`);
+  const names =
+    shown.length > 0 ? ` (${shown.join(", ")}${finding.bindings.length > shown.length ? ", ..." : ""})` : "";
+  return [
+    `${finding.file} reads \`env\` as a global${names}, and ${configFile} runs Workers semantics. Deploying it would fail on every request.`,
+    "  What is wrong: a global env with synchronous bindings is the sproutboat.jsonc style. With a wrangler.jsonc the handler is fetch(request, env, ctx), and binding calls (KV, D1, R2, Durable Objects, fetch) return Promises.",
+    "  How to fix it: take env as the handler's second argument (fetch(request, env, ctx)), pass it to the code that needs it, and await every binding call.",
+    `  Docs: ${HANDLER_DOCS}`,
+    `  To keep the old style, deploy with --config sproutboat.jsonc. If this is a false positive (env is yours, not the bindings), run again with ${ALLOW_LEGACY_ENV_FLAG}.`,
+  ];
+}
