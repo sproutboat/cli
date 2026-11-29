@@ -71,7 +71,9 @@ import {
   storeGivenKey,
   type CloudIo,
 } from "./cloud";
+import { chooseUpload, type BundleUpload } from "./bundle-deploy";
 import {
+  BundleKindUnavailable,
   buildAndDeploy,
   buildAssetBundle,
   type CertOutcome,
@@ -1421,6 +1423,11 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
   let assetBake: AssetBakePlan | undefined;
   // The unit is emitted before the summary below, so the "assets" line can say whether the files went into it. A dry run builds it too.
   let sourceUnit: string | undefined;
+  // The one deploy format: the bundled module and Cloudflare-shaped metadata go up as they are and the Cloud emits and compiles them. The CLI's own
+  // emit (`kind: "generated"`) stays for what a bundle cannot carry yet (a worker that reads assets under a date before the asset store, an over-size bundle)
+  // and for a Cloud that has no bundle builder.
+  let bundleUpload: BundleUpload | undefined;
+  let legacyWhy: string | undefined;
   const compiled =
     modulePath === undefined && Boolean(flags["--sproutd"] ?? flags["--generation"] ?? process.env.SPROUTBOAT_SPROUTD);
   const fromSource = modulePath === undefined && !compiled;
@@ -1441,9 +1448,15 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
     });
   } else if (modulePath !== undefined && !existsSync(modulePath)) fail(`no such module: ${modulePath}`);
   if (fromSource) {
-    const unit = await emitStandaloneUnit(directory, undeclared);
-    sourceUnit = unit.generatedPath;
-    assetBake = unit.assetBake;
+    const full = await readProject(directory);
+    const choice = chooseUpload({ config: full.config, code: full.bundle.code, secrets: secretValues });
+    if (choice.kind === "bundle") bundleUpload = choice.upload;
+    else {
+      legacyWhy = choice.why;
+      const unit = await emitStandaloneUnit(directory, undeclared);
+      sourceUnit = unit.generatedPath;
+      assetBake = unit.assetBake;
+    }
   }
 
   console.log(`app       ${bold(name)}`);
@@ -1454,7 +1467,7 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
   for (const line of describeLimits(project.limits, project.limitSources)) console.log(line);
   if (assets)
     console.log(
-      `assets    ${assets.files} files, ${assetBake ? describeAssetBake(assetBake) : "served by the edge (a prebuilt module carries its own)"}`,
+      `assets    ${assets.files} files, ${assetBake ? describeAssetBake(assetBake) : bundleUpload ? "served by the edge, and read from the Cloud's asset store by a worker that asks for them" : "served by the edge (a prebuilt module carries its own)"}`,
     );
   for (const line of describeCloudBindings(cloudBindings)) console.log(`binding   ${line}`);
   if (undeclared.length > 0)
@@ -1464,7 +1477,12 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
   if (services.length > 0)
     console.log(`services  ${services.map((entry) => `${entry.binding} -> ${entry.service}`).join(", ")}`);
   if (secretValues) console.log(`secrets   ${Object.keys(secretValues).length} from ${secretsFile} (set, others kept)`);
-  if (fromSource) console.log(`build     in the Cloud, from your bundled source`);
+  if (fromSource)
+    console.log(
+      bundleUpload
+        ? `build     in the Cloud: your bundle and its metadata go up as they are, the Cloud emits and compiles them`
+        : `build     in the Cloud, from your bundled source${legacyWhy ? dim(`  (the legacy upload: ${legacyWhy})`) : ""}`,
+    );
   if (dryRun) {
     console.log("\n--dry-run: not uploading.");
     if (fromSource) console.log(dim("  A real deploy bundles your source, uploads it and has the Cloud build it."));
@@ -1530,34 +1548,51 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
     }
   };
   if (fromSource) {
-    const sourcePath = sourceUnit!;
-    console.log(`  Bundling   ${entryLabel(cfg)} (${formatKiB(Bun.file(sourcePath).size)})`);
+    const bundledBytes = bundleUpload
+      ? Buffer.byteLength(bundleUpload.modules[0]!.content, "utf8")
+      : Bun.file(sourceUnit!).size;
+    console.log(`  Bundling   ${entryLabel(cfg)} (${formatKiB(bundledBytes)})`);
     const controller = new AbortController();
     const interrupt = () => controller.abort();
     process.once("SIGINT", interrupt);
     try {
-      const result = await buildAndDeploy(
-        {
-          ...certWaitFromEnv(),
-          apiUrl,
-          token: session!.token,
-          tokenFromEnv,
-          project: name,
-          services,
-          cloudBindings,
-          compatibilityDate: cfg.compatibility_date,
-          limits: project.limits,
-          secrets: secretValues,
-          hosts,
-          unroute,
-          sourcePath,
-          cli: { version: CLI_VERSION },
-          assets,
-          noWait,
-        },
-        io,
-        controller.signal,
-      );
+      const send = (input: { bundle: BundleUpload } | { sourcePath: string }) =>
+        buildAndDeploy(
+          {
+            ...certWaitFromEnv(),
+            apiUrl,
+            token: session!.token,
+            tokenFromEnv,
+            project: name,
+            services,
+            cloudBindings,
+            compatibilityDate: cfg.compatibility_date,
+            limits: project.limits,
+            secrets: secretValues,
+            hosts,
+            unroute,
+            ...input,
+            cli: { version: CLI_VERSION },
+            assets,
+            noWait,
+          },
+          io,
+          controller.signal,
+        );
+      let result: Awaited<ReturnType<typeof send>>;
+      try {
+        result = await send(bundleUpload ? { bundle: bundleUpload } : { sourcePath: sourceUnit! });
+      } catch (error) {
+        if (!(error instanceof BundleKindUnavailable) || bundleUpload === undefined) throw error;
+        // An older Cloud, or one with no bundle builder yet: nothing was accepted, so the legacy upload goes ahead.
+        io.warn(
+          `! this Cloud does not take a bundle upload (${error.message}); uploading the legacy generated source instead`,
+        );
+        const unit = await emitStandaloneUnit(directory, undeclared);
+        const warning = unit.assetBake && assetBakeWarning(unit.assetBake);
+        if (warning) io.warn(`! ${warning}`);
+        result = await send({ sourcePath: unit.generatedPath });
+      }
       await printResult(result);
     } catch (error) {
       if (error instanceof Interrupted) {

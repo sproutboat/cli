@@ -10,6 +10,7 @@ import { APP_NAME_MAX } from "./wrangler-config";
 import { readAssetRules, walkAssets, type AssetEntry, type AssetManifest } from "./assets";
 import type { SproutboatConfig } from "./config";
 import { MAX_BINDINGS, type CloudBindings, type RecordBinding, type RecordQueueConsumer } from "./cloud-bindings";
+import type { BundleUpload } from "./bundle-deploy";
 import { authHeaders, CloudError, explainApiFailure, parseBody, type CloudIo } from "./cloud";
 import { isSafeInteger, isString, jsonObject, type JsonObject, type JsonValue } from "./json";
 import { dim, ok } from "./style";
@@ -323,6 +324,7 @@ async function sendWithHosts(
   const answer = await call({ ...first, ok: [...(first.ok ?? []), 400] });
   if (answer.status !== 400) return answer;
   const body = answer.body;
+  if (body?.path === "kind") throw new BundleKindUnavailable(String(body.error));
   if (body?.path !== "hosts_patch" || !String(body.error).startsWith("unknown key"))
     throw new CloudError(explainApiFailure(400, answer.text, plan.tokenFromEnv));
   io.log(dim("  hosts   this Cloud has no hosts_patch yet; sending its current routes back with this deploy's"));
@@ -561,6 +563,30 @@ export const SOURCE_MAX_BYTES = 8 * 1024 * 1024;
 
 export class Interrupted extends CloudError {}
 
+/** The Cloud does not take `kind: "bundle"` from this team right now (an older Cloud, the kind switched off, or no builder with the emitter yet): the legacy upload still works. */
+export class BundleKindUnavailable extends CloudError {}
+
+/** Code modules of a bundle upload and the legacy generated source are all UTF-8 text, sent as sources by digest. */
+type Upload = { name: string; type: string; bytes: Uint8Array<ArrayBuffer>; sha: string };
+function prepareUploads(plan: BuildPlan): Upload[] {
+  const sources: Omit<Upload, "sha">[] =
+    plan.bundle !== undefined
+      ? plan.bundle.modules.map((m) => ({ name: m.name, type: m.type, bytes: new TextEncoder().encode(m.content) }))
+      : [{ name: "sprout.generated.js", type: "generated", bytes: new Uint8Array(readFileSync(plan.sourcePath!)) }];
+  return sources.map((s) => {
+    if (s.bytes.byteLength > SOURCE_MAX_BYTES)
+      throw new CloudError(
+        `the bundled source is ${(s.bytes.byteLength / 1048576).toFixed(1)} MiB; the Cloud accepts at most 8 MiB`,
+      );
+    try {
+      new TextDecoder("utf-8", { fatal: true }).decode(s.bytes);
+    } catch {
+      throw new CloudError("the bundled source is not valid UTF-8");
+    }
+    return { ...s, sha: createHash("sha256").update(s.bytes).digest("hex") };
+  });
+}
+
 type BuildSpec = { assets_manifest_ref?: string } & HostsField & SpecAdditions;
 type BuildCli = { version: string; runtime?: string; toolchain?: string };
 
@@ -569,7 +595,10 @@ export type BuildPlan = CloudCredentials &
     project: string;
     hosts: string[];
     unroute?: string[];
-    sourcePath: string;
+    /** The legacy upload: the generated source the CLI emitted (`kind: "generated"`). */
+    sourcePath?: string;
+    /** The one deploy format: modules and Cloudflare-shaped metadata, emitted and compiled by the Cloud (`kind: "bundle"`). One of the two. */
+    bundle?: BundleUpload;
     cli: BuildCli;
     assets?: AssetBundle;
     noWait: boolean;
@@ -865,36 +894,35 @@ function explainBuildRefusal(result: CallResult): string {
 
 export async function buildAndDeploy(plan: BuildPlan, io: CloudIo, signal?: AbortSignal): Promise<BuildDeployResult> {
   const call = makeCall(plan);
-  const bytes = new Uint8Array(readFileSync(plan.sourcePath));
-  if (bytes.byteLength > SOURCE_MAX_BYTES)
-    throw new CloudError(
-      `the bundled source is ${(bytes.byteLength / 1048576).toFixed(1)} MiB; the Cloud accepts at most 8 MiB`,
-    );
-  try {
-    new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    throw new CloudError("the bundled source is not valid UTF-8");
-  }
-  const sha = createHash("sha256").update(bytes).digest("hex");
+  if ((plan.bundle === undefined) === (plan.sourcePath === undefined))
+    throw new CloudError("a build deploy needs a bundle or a generated source, and not both");
+  const uploads = prepareUploads(plan);
 
   // Everything that can refuse the deploy runs before the first upload or write.
   checkServiceBindings(plan.project, plan.services ?? [], plan.compatibilityDate);
   const secretNames = Object.keys(plan.secrets ?? {});
-  if (secretNames.length > 0 && plan.noWait)
+  // A bundle carries its secrets in the build (sealed by the Cloud, landed with it); the legacy upload sets them after.
+  if (secretNames.length > 0 && plan.noWait && plan.bundle === undefined)
     throw new CloudError(
       "--secrets-file is applied once the build is ready, so it cannot be combined with --no-wait; drop --no-wait, or set the secrets afterwards with `sproutboat secrets put`",
     );
-  const wiring = await resolveServiceBindings(call, plan.project, plan.services ?? []);
+  // The Cloud resolves a bundle's service bindings itself, inside the team.
+  const wiring =
+    plan.bundle === undefined ? await resolveServiceBindings(call, plan.project, plan.services ?? []) : undefined;
   const { created, assetsRef, hosts: liveHosts } = await resolveAssets(call, plan, io);
 
-  const missingBody = (await call({ method: "POST", path: "/v1/sources/missing", json: { sha256: [sha] } })).body
-    ?.missing;
-  const needed = Array.isArray(missingBody) && missingBody.includes(sha);
-  const label = `  Uploading  source ${sha.slice(0, 12)} (${formatKiB(bytes.byteLength)})`;
-  if (needed) {
-    io.log(label);
-    await call({ method: "PUT", path: `/v1/sources/${sha}`, body: bytes });
-  } else io.log(`${label}  unchanged`);
+  const missingBody = (
+    await call({ method: "POST", path: "/v1/sources/missing", json: { sha256: uploads.map((u) => u.sha) } })
+  ).body?.missing;
+  for (const upload of uploads) {
+    const needed = Array.isArray(missingBody) && missingBody.includes(upload.sha);
+    const what = plan.bundle === undefined ? "source" : upload.name;
+    const label = `  Uploading  ${what} ${upload.sha.slice(0, 12)} (${formatKiB(upload.bytes.byteLength)})`;
+    if (needed) {
+      io.log(label);
+      await call({ method: "PUT", path: `/v1/sources/${upload.sha}`, body: upload.bytes });
+    } else io.log(`${label}  unchanged`);
+  }
 
   const cli: BuildCli = { version: plan.cli.version };
   if (plan.cli.runtime) cli.runtime = plan.cli.runtime;
@@ -905,14 +933,26 @@ export async function buildAndDeploy(plan: BuildPlan, io: CloudIo, signal?: Abor
     const spec: BuildSpec = { ...hosts };
     if (assetsRef !== undefined) spec.assets_manifest_ref = assetsRef;
     // The build spec is stored in plaintext by the Cloud: secrets never go in it (they follow the build, below).
-    applyExtras(spec, wiring, undefined, plan.cloudBindings, plan.limits);
-    return {
-      method: "POST",
-      path: `/v1/apps/${plan.project}/builds`,
-      json: { source_sha256: sha, kind: "generated", build, spec },
-      ok: [429, 503],
-    };
+    if (plan.bundle === undefined) applyExtras(spec, wiring, undefined, plan.cloudBindings, plan.limits);
+    // A bundle's bindings, crons, queue consumers and services come from its metadata: the Cloud refuses them in the spec.
+    else if (plan.limits && Object.keys(plan.limits).length > 0) spec.limits = plan.limits;
+    const json =
+      plan.bundle === undefined
+        ? { source_sha256: uploads[0]!.sha, kind: "generated", build, spec }
+        : {
+            kind: "bundle",
+            bundle: {
+              main_module: plan.bundle.mainModule,
+              modules: plan.bundle.modules.map((m, i) => ({ name: m.name, type: m.type, sha256: uploads[i]!.sha })),
+              metadata: plan.bundle.metadata,
+            },
+            build,
+            spec,
+          };
+    return { method: "POST", path: `/v1/apps/${plan.project}/builds`, json, ok: [429, 503] };
   });
+  if (plan.bundle !== undefined && accepted.status === 503 && accepted.body?.reason === "no-bundle-builder")
+    throw new BundleKindUnavailable(explainBuildRefusal(accepted));
   if (accepted.status === 429 || accepted.status === 503) throw new CloudError(explainBuildRefusal(accepted));
   let view = parseBuildView(accepted.body);
   const url = plan.hosts[0] === undefined ? undefined : `https://${plan.hosts[0]}`;
@@ -958,7 +998,7 @@ export async function buildAndDeploy(plan: BuildPlan, io: CloudIo, signal?: Abor
   io.log(ok(formatBuildSummary(view)));
   let generation = view.recordGeneration;
   if (generation === undefined) throw new CloudError("the Cloud's reply carried no record generation");
-  if (secretNames.length > 0) {
+  if (secretNames.length > 0 && plan.bundle === undefined) {
     generation = await patchSecretsAfterBuild(call, plan.project, plan.secrets!, generation, io);
   }
   if (plan.noWait) return { created, generation, url, routes, applied: "skipped", buildId: view.id, build: view };

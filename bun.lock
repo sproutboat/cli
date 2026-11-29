@@ -8,6 +8,7 @@
         "@sproutboat/artifact": "^0.3.0",
         "@sproutboat/assets": "^0.4.0",
         "@sproutboat/config": "^0.7.0",
+        "@sproutboat/emit": "^0.1.0",
         "@sproutboat/runtime": "^0.51.4",
         "@sproutboat/toolchain": "^0.31.0",
         "@sproutboat/wire": "0.23.2",
@@ -257,6 +258,8 @@
 
     "@sproutboat/config": ["@sproutboat/config@0.7.0", "", {}, "sha512-FWxco9bzIDRUjnbIEvbEh4E8QmUXMqpQAznkjAd5zTWx61ktyXrynNAfVBT07Wl2mkooCGWe4+iHV+DLSQnKxg=="],
 
+    "@sproutboat/emit": ["@sproutboat/emit@0.1.0", "", { "dependencies": { "@sproutboat/assets": "^0.4.0", "@sproutboat/config": "^0.7.0", "@sproutboat/runtime": "^0.51.1", "meriyah": "7.4.3" } }, "sha512-hHZe9W470HSiQBMsx07jJOkT9EJiAwgTPwIsSaCFV58kvRZaSra6r7PODnaMd/NjFYJEQW99f1zLH2vKy6OxvQ=="],
+
     "@sproutboat/runtime": ["@sproutboat/runtime@0.51.4", "", {}, "sha512-qcPTteCLtBvSDMld33PY0mKwnGtI0wpEXw4hq5xDz8fcNvJgb8UkOJ6YzXrkChf/eC2Yzp/BZ41iMrwScjfY7A=="],
 
     "@sproutboat/toolchain": ["@sproutboat/toolchain@0.31.0", "", {}, "sha512-2H58qXZDwBmYS+RYDoVcxqnBqqNwi9GVRWIHR3QCm+TAEx2IJn36gG9mj8woFaNzKnva9MNAOCac22855b0PMg=="],
@@ -346,6 +349,8 @@
     "lefthook-windows-arm64": ["lefthook-windows-arm64@2.1.14", "", { "os": "win32", "cpu": "arm64" }, "sha512-q3JC6lBrYLzkhXEhfnmFxJF47gSd5JeDweH3aNrHoLGX/KkRiOrk9RSyoRwSuGq03EYxSkJhl1FLj2GUxF7VqQ=="],
 
     "lefthook-windows-x64": ["lefthook-windows-x64@2.1.14", "", { "os": "win32", "cpu": "x64" }, "sha512-WwIxdwW1lDAaJUU3ETcKlCtdqluGr3Cy+LjKvP4QIQnFf0FEXL78THstIkZ6k6qhfUn7/WvyqSIf0cbTAKw2nQ=="],
+
+    "meriyah": ["meriyah@7.4.3", "", {}, "sha512-XIqTw35yWAg02tem6pp9964KTihoi0HKqP5f9rzS1Ajq9OfxWeVbpWeIACCk64diXxGFmEPJOM7jlzz0cbpYaA=="],
 
     "miniflare": ["miniflare@5.20261110.2-beta", "", { "dependencies": { "@cspotcode/source-map-support": "0.8.1", "sharp": "0.35.5", "undici": "7.30.1", "workerd": "1.20261110.1", "ws": "8.21.0", "youch": "4.1.0-beta.10" }, "peerDependencies": { "kerberos": "^2.0.0" }, "optionalPeers": ["kerberos"] }, "sha512-vzUwcal5OtR/1nr5cmjCbZSrsR3QRA1cDnRUDVgET17HeDkdpQNG2QxeIkuHFLyszjdBqme59w8Nrrj4FkuFsQ=="],
 

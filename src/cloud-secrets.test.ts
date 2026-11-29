@@ -380,7 +380,7 @@ describe("the CLI end to end", () => {
     });
   });
 
-  test("deploy with a service binding to an undeployed app exits 1 naming it", async () => {
+  test("deploy with a service binding to an undeployed app exits 1 naming it, on the bundle upload (the Cloud resolves it)", async () => {
     await writeConfig(
       `"compatibility_date": "2026-11-18", "services": [{ "binding": "PEER", "service": "quote-service" }],`,
     );
@@ -388,16 +388,41 @@ describe("the CLI end to end", () => {
       const out = await run(["deploy", project], env(cloud.url));
       expect(out.code).toBe(1);
       expect(out.stderr).toContain('"quote-service"');
-      expect(nonGets(cloud)).toEqual([]);
+      expect(cloud.buildRequests).toHaveLength(0);
     });
   });
 
-  test("deploy with a resolvable service binding sends it", async () => {
+  test("deploy with a resolvable service binding sends it in the bundle's metadata, and the Cloud resolves it", async () => {
     await writeConfig(
       `"compatibility_date": "2026-11-18", "services": [{ "binding": "PEER", "service": "quote-service" }],`,
     );
     await withCloud({ teamKey: true, otherApps: ["quote-service"] }, async (cloud) => {
       const out = await run(["deploy", project], env(cloud.url));
+      expect(withoutNotice(out.stderr)).toBe("");
+      expect(out.code).toBe(0);
+      expect(sentSpec(cloud).services).toBeUndefined(); // the Cloud derives it from the metadata
+      expect(cloud.spec.services).toEqual({ PEER: fakeAppId("quote-service") });
+    });
+  });
+
+  test("[legacy upload] deploy with a service binding to an undeployed app exits 1 naming it", async () => {
+    await writeConfig(
+      `"compatibility_date": "2026-11-18", "services": [{ "binding": "PEER", "service": "quote-service" }],`,
+    );
+    await withCloud({ teamKey: true }, async (cloud) => {
+      const out = await run(["deploy", project], { ...env(cloud.url), SPROUTBOAT_UPLOAD: "generated" });
+      expect(out.code).toBe(1);
+      expect(out.stderr).toContain('"quote-service"');
+      expect(nonGets(cloud)).toEqual([]);
+    });
+  });
+
+  test("[legacy upload] deploy with a resolvable service binding sends it", async () => {
+    await writeConfig(
+      `"compatibility_date": "2026-11-18", "services": [{ "binding": "PEER", "service": "quote-service" }],`,
+    );
+    await withCloud({ teamKey: true, otherApps: ["quote-service"] }, async (cloud) => {
+      const out = await run(["deploy", project], { ...env(cloud.url), SPROUTBOAT_UPLOAD: "generated" });
       expect(withoutNotice(out.stderr)).toBe("");
       expect(out.code).toBe(0);
       expect(out.stdout).toContain("services  PEER -> quote-service");

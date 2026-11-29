@@ -10,6 +10,11 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+### Changed
+
+- **`sproutboat deploy` uploads your bundle, not a module it emitted itself ("one deploy format").** The CLI still bundles your project (resolving `node_modules` is better done here, as with Wrangler), then uploads the bundled module and Cloudflare-shaped metadata made from your config (`kind: "bundle"`, design 032); the Cloud emits and compiles it, so what a deploy compiles no longer depends on the CLI version that sent it. Secrets from `--secrets-file` ride in the same request and land with the build (no window where the app is live without them), so `--secrets-file` now works with `--no-wait`. Service bindings are resolved by the Cloud.
+- **The legacy upload (`kind: "generated"`) is kept for what a bundle cannot carry yet**: a worker that reads its assets under a `compatibility_date` before 2026-11-22, a bundle over 4 MiB of code, a Cloud with no bundle builder or that does not take the kind (the CLI says so in one line and falls back), and `SPROUTBOAT_UPLOAD=generated` (an escape hatch). Cloud docs: the legacy kind is deprecated and will be removed no earlier than 2027-03-01.
+
 ## [0.68.0] - 2026-11-27
 
 Pins: `@sproutboat/runtime` ^0.51.4 and `@sproutboat/toolchain` ^0.31.0 (`@sproutboat/wire` 0.23.2, `@sproutboat/config` ^0.7.0 and `@sproutboat/assets` ^0.4.0 unchanged). Release it together with the Cloud generation swap to Porffor alpha 26: the runtime and toolchain pins need no other Cloud change, but apps compiled by this CLI as standalone executables use alpha 26.
