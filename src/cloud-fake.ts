@@ -60,7 +60,17 @@ export type FakeBuildOptions = {
    * ready: 202 queued, then built. cached: 200 ready at once. failed / memory-cap: built and failed. hang: queued and
    * never finishes (until cancelled). disabled / no-builder: 503. queue-full: 429.
    */
-  mode?: "ready" | "cached" | "failed" | "memory-cap" | "hang" | "disabled" | "no-builder" | "queue-full";
+  mode?:
+    | "ready"
+    | "cached"
+    | "failed"
+    | "memory-cap"
+    | "hang"
+    | "disabled"
+    | "no-builder"
+    | "queue-full"
+    | "bundle-closed"
+    | "no-bundle-builder";
   logs?: string[];
   position?: number | null;
   waiting?: string;
@@ -312,7 +322,24 @@ export function startFakeCloud(options: FakeOptions = {}) {
       return;
     }
     b.state = "ready";
-    const sent = jsonObject(b.body.spec ?? null) ?? {};
+    const sent = { ...jsonObject(b.body.spec ?? null) };
+    // A bundle's service bindings and secret values come from its metadata (the Cloud resolves the first inside the team and seals the second).
+    const metadata = jsonObject(jsonObject(b.body.bundle ?? null)?.metadata ?? null);
+    const metaBindings = Array.isArray(metadata?.bindings) ? metadata.bindings.map((x) => jsonObject(x)) : [];
+    if (b.body.kind === "bundle") {
+      const services = metaBindings.filter((x) => x?.type === "service");
+      if (services.length > 0) {
+        sent.bindings = services.map((x) => ({
+          name: String(x?.name),
+          kind: "service",
+          resource_id: null,
+          config: {},
+        }));
+        sent.services = Object.fromEntries(services.map((x) => [String(x?.name), fakeAppId(String(x?.service))]));
+      }
+      for (const x of metaBindings)
+        if (x?.type === "secret_text" && isString(x.text)) secretStore.set(String(x.name), x.text);
+    }
     const refused = checkAndStore(sent, String(jsonObject(b.body.build ?? null)?.name ?? ""));
     if (refused) {
       b.state = "failed";
@@ -445,7 +472,51 @@ export function startFakeCloud(options: FakeOptions = {}) {
           return Response.json({ error: "secrets do not belong in a build spec" }, { status: 400 });
         const refusedHosts = checkHosts(buildSpec);
         if (refusedHosts) return refusedHosts;
-        if (!sources.has(sent.source_sha256))
+        if (sent.kind === "bundle") {
+          // What the real Cloud does with kind "bundle" (design 032): the team may not have it, no builder may carry the emitter, and the spec may not
+          // restate what the metadata says.
+          if (mode === "bundle-closed")
+            return Response.json(
+              {
+                error: 'kind must be "generated" (the bundle kind is not open to this team)',
+                reason: "invalid",
+                path: "kind",
+              },
+              { status: 400 },
+            );
+          if (mode === "no-bundle-builder")
+            return Response.json(
+              { error: "no builder carries the emitter", reason: "no-bundle-builder" },
+              { status: 503 },
+            );
+          for (const key of ["bindings", "crons", "queue_consumers", "services"])
+            if (key in buildSpec)
+              return Response.json(
+                {
+                  error: `spec.${key} is not accepted with kind "bundle": the Cloud derives it from bundle.metadata`,
+                  reason: "invalid",
+                  path: `spec.${key}`,
+                },
+                { status: 400 },
+              );
+          const metaBindings = jsonObject(jsonObject(sent.bundle ?? null)?.metadata ?? null)?.bindings;
+          for (const x of Array.isArray(metaBindings) ? metaBindings : []) {
+            const binding = jsonObject(x);
+            const target = isString(binding?.service) ? binding.service : undefined;
+            if (binding?.type === "service" && target !== undefined && !(options.otherApps ?? []).includes(target))
+              return Response.json(
+                {
+                  error: `service binding ${String(binding.name)}: this team has no app "${target}"`,
+                  reason: "service-not-found",
+                },
+                { status: 400 },
+              );
+          }
+          const modules = jsonObject(sent.bundle ?? null)?.modules;
+          const named = Array.isArray(modules) ? modules.map((m) => jsonObject(m)) : [];
+          if (named.length === 0 || named.some((m) => !isString(m?.sha256) || !sources.has(m.sha256)))
+            return Response.json({ error: "a module is not uploaded", reason: "source-missing" }, { status: 409 });
+        } else if (!sources.has(sent.source_sha256))
           return Response.json({ error: "source not uploaded", reason: "source-missing" }, { status: 409 });
         buildRequests.push(sent);
         lastProject = m[1]!;

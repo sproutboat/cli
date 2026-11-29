@@ -72,6 +72,7 @@
     "@sproutboat/artifact": "^0.3.0",
     "@sproutboat/assets": "^0.4.0",
     "@sproutboat/config": "^0.7.0",
+    "@sproutboat/emit": "^0.1.0",
     "@sproutboat/runtime": "^0.51.4",
     "@sproutboat/toolchain": "^0.31.0",
     "@sproutboat/wire": "0.23.2",

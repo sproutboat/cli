@@ -20,7 +20,7 @@ import {
   type BuildPlan,
   waitForCertificate,
 } from "./cloud-deploy";
-import type { JsonObject } from "./json";
+import { jsonObject, type JsonObject } from "./json";
 import { FAKE_KEY, startFakeCloud, type FakeOptions } from "./cloud-fake";
 
 const MiB = 1048576;
@@ -524,20 +524,53 @@ describe("the CLI end to end, building from source", () => {
     await rm(project, { recursive: true, force: true });
   });
 
-  test("deploy with no --module bundles, builds in the Cloud and prints the result", async () => {
+  test("deploy with no --module bundles, uploads the bundle and its metadata, builds in the Cloud and prints the result", async () => {
     const cloud = startFakeCloud({ teamKey: true });
     try {
       const out = await run(["deploy", project], { SPROUTBOAT_API_URL: cloud.url, SPROUTBOAT_API_TOKEN: FAKE_KEY });
       expect(withoutNotice(out.stderr)).toBe("");
       expect(out.code).toBe(0);
       expect(out.stdout).toMatch(/Bundling {3}src\/index\.js \(\d+ KiB\)/);
-      expect(out.stdout).toMatch(/Uploading {2}source [0-9a-f]{12} \(\d+ KiB\)/);
+      expect(out.stdout).toMatch(/Uploading {2}index\.js [0-9a-f]{12} \(\d+ KiB\)/);
+      expect(jsonObject(cloud.buildRequests[0] ?? null)?.kind).toBe("bundle");
       expect(out.stdout).toContain("  | porffor: compiled in 1.0 s");
       expect(out.stdout).toContain("✓ Built in 4.1 s · peak memory 742 MB (cap 1200 MB)");
       expect(out.stdout).toContain("Created hello");
       expect(out.stdout).toContain("https://hello.acme.sproutboat.app");
       expect(out.stdout).toContain("generation 1  ·  team acme");
       expect(cloud.modules.size).toBe(0);
+    } finally {
+      cloud.stop();
+    }
+  });
+
+  test("a Cloud that does not take the bundle kind gets the legacy upload, with one warning and nothing accepted twice", async () => {
+    for (const mode of ["bundle-closed", "no-bundle-builder"] as const) {
+      const cloud = startFakeCloud({ teamKey: true, build: { mode } });
+      try {
+        const out = await run(["deploy", project], { SPROUTBOAT_API_URL: cloud.url, SPROUTBOAT_API_TOKEN: FAKE_KEY });
+        expect(out.code, out.stderr).toBe(0);
+        expect(out.stderr).toContain("this Cloud does not take a bundle upload");
+        expect(out.stderr).toContain("uploading the legacy generated source instead");
+        expect(cloud.buildRequests.map((r) => jsonObject(r)?.kind)).toEqual(["generated"]);
+      } finally {
+        cloud.stop();
+      }
+    }
+  });
+
+  test("SPROUTBOAT_UPLOAD=generated sends the legacy upload (the escape hatch), and says why in the plan", async () => {
+    const cloud = startFakeCloud({ teamKey: true });
+    try {
+      const out = await run(["deploy", project], {
+        SPROUTBOAT_API_URL: cloud.url,
+        SPROUTBOAT_API_TOKEN: FAKE_KEY,
+        SPROUTBOAT_UPLOAD: "generated",
+      });
+      expect(out.code, out.stderr).toBe(0);
+      expect(out.stdout).toContain("the legacy upload: SPROUTBOAT_UPLOAD=generated");
+      expect(out.stdout).toMatch(/Uploading {2}source [0-9a-f]{12}/);
+      expect(jsonObject(cloud.buildRequests[0] ?? null)?.kind).toBe("generated");
     } finally {
       cloud.stop();
     }
@@ -574,7 +607,7 @@ describe("the CLI end to end, building from source", () => {
     try {
       const out = await run(["deploy", project, "--dry-run"], { SPROUTBOAT_API_URL: cloud.url });
       expect(out.code).toBe(0);
-      expect(out.stdout).toContain("build     in the Cloud, from your bundled source");
+      expect(out.stdout).toContain("build     in the Cloud: your bundle and its metadata go up as they are");
       expect(out.stdout).toContain("--dry-run: not uploading.");
       expect(out.stdout).toContain("has the Cloud build it");
       expect(cloud.calls.filter((c) => c.method !== "GET")).toEqual([]);
