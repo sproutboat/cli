@@ -10,13 +10,14 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
-### Changed
+## [0.71.0] - 2026-11-29
 
-- **`check` and `deploy` refuse a `wrangler.jsonc` project whose handler reads `env` as a global.** The warning from the entry below stopped nothing, and a handler written for `sproutboat.jsonc` fails on every request once the file is renamed. Now `check` reports it as an error (exit 1) and `deploy` stops before it logs in, creates storage or builds, with a message that says what is wrong, how to fix it (take `env` as the handler's second argument, `fetch(request, env, ctx)`, and `await` every binding call) and links to [the handler page](https://sproutboat.com/docs/concepts/handler). `--allow-legacy-env` on either command turns the error back into the warning, for a false positive; `build` and `dev` still only warn. A Git deploy's build runs the CLI without that flag, so a false positive there needs the code changed.
+`check` and `deploy` refuse a `wrangler.jsonc` handler that reads `env` as a global (`--allow-legacy-env` turns it back into a warning). Pins: no pin moves (`@sproutboat/emit` ^0.1.1, `@sproutboat/runtime` ^0.51.4, `@sproutboat/toolchain` ^0.31.0, `@sproutboat/wire` 0.23.2 as in 0.70.0).
 
 ### Added
 
-- **A `wrangler.jsonc` project whose handler is written for `sproutboat.jsonc` gets a warning.** Renaming the file switches the handler to Workers semantics (`fetch(request, env, ctx)`, bindings that return Promises), and a handler that reads `env` as a global breaks on every request. `check`, `build`, `dev` and `deploy` now print a warning when the entry file or a relative module it imports reads a free `env.X`. It stays quiet when `env` is a parameter, an import or a declaration anywhere it is read, and `build` and `dev` only warn (`check` and `deploy` refuse it, see Changed).
+- **`check` and `deploy` refuse a `wrangler.jsonc` project whose handler reads `env` as a global.** The warning in the next entry stopped nothing, and a handler written for `sproutboat.jsonc` fails on every request once the file is renamed. `check` now reports it as an error (exit 1) and `deploy` stops before it logs in, creates storage or builds, with a message that says what is wrong, how to fix it (take `env` as the handler's second argument, `fetch(request, env, ctx)`, and `await` every binding call) and links to [the handler page](https://sproutboat.com/docs/concepts/handler). `--allow-legacy-env` on either command turns the error back into the warning, for a false positive; `build` and `dev` still only warn. A Git deploy's build runs the CLI without that flag, so a false positive there needs the code changed.
+- **A `wrangler.jsonc` project whose handler is written for `sproutboat.jsonc` gets a warning.** Renaming the file switches the handler to Workers semantics (`fetch(request, env, ctx)`, bindings that return Promises), and a handler that reads `env` as a global breaks on every request. `check`, `build`, `dev` and `deploy` now print a warning when the entry file or a relative module it imports reads a free `env.X`. It stays quiet when `env` is a parameter, an import or a declaration anywhere it is read, and `build` and `dev` only warn (`check` and `deploy` refuse it, see the entry above).
 
 ## [0.70.0] - 2026-11-29
 
@@ -2087,7 +2088,8 @@ its own package.
 - Renamed the package to `sproutboat` (was `@sproutboat/cli`); dropped the
   `sprout` bin alias in favour of a user-defined shell alias.
 
-[Unreleased]: https://github.com/sproutboat/cli/compare/v0.70.0...HEAD
+[Unreleased]: https://github.com/sproutboat/cli/compare/v0.71.0...HEAD
+[0.71.0]: https://github.com/sproutboat/cli/compare/v0.70.0...v0.71.0
 [0.70.0]: https://github.com/sproutboat/cli/compare/v0.69.0...v0.70.0
 [0.69.0]: https://github.com/sproutboat/cli/compare/v0.68.0...v0.69.0
 [0.68.0]: https://github.com/sproutboat/cli/compare/v0.67.1...v0.68.0
