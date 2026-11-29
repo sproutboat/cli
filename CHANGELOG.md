@@ -10,6 +10,10 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+## [0.69.0] - 2026-11-29
+
+Pins: `@sproutboat/emit` ^0.1.1 (accepts the `exports` metadata field of Alchemy's Cloudflare provider); no other pin moves. Needs a Cloud that carries the emit unit (production has it since 2026-11-29); an older Cloud is handled by the fallback below.
+
 ### Changed
 
 - **`sproutboat deploy` uploads your bundle, not a module it emitted itself ("one deploy format").** The CLI still bundles your project (resolving `node_modules` is better done here, as with Wrangler), then uploads the bundled module and Cloudflare-shaped metadata made from your config (`kind: "bundle"`, design 032); the Cloud emits and compiles it, so what a deploy compiles no longer depends on the CLI version that sent it. Secrets from `--secrets-file` ride in the same request and land with the build (no window where the app is live without them), so `--secrets-file` now works with `--no-wait`. Service bindings are resolved by the Cloud.
@@ -2061,7 +2065,8 @@ its own package.
 - Renamed the package to `sproutboat` (was `@sproutboat/cli`); dropped the
   `sprout` bin alias in favour of a user-defined shell alias.
 
-[Unreleased]: https://github.com/sproutboat/cli/compare/v0.68.0...HEAD
+[Unreleased]: https://github.com/sproutboat/cli/compare/v0.69.0...HEAD
+[0.69.0]: https://github.com/sproutboat/cli/compare/v0.68.0...v0.69.0
 [0.68.0]: https://github.com/sproutboat/cli/compare/v0.67.1...v0.68.0
 [0.67.1]: https://github.com/sproutboat/cli/compare/v0.67.0...v0.67.1
 [0.67.0]: https://github.com/sproutboat/cli/compare/v0.66.0...v0.67.0
