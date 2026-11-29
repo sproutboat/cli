@@ -12,6 +12,7 @@ import {
   deployToCloud,
   formatBuildState,
   formatBuildSummary,
+  formatStepDuration,
   formatLogLines,
   hostFor,
   Interrupted,
@@ -50,18 +51,26 @@ const view = (extra: JsonObject = {}) =>
     position: null,
     error: null,
     record_generation: 7,
-    stats: { wall_ms: 4100, peak_memory_bytes: 742 * MiB, memory_cap_bytes: 1200 * MiB },
+    stats: { wall_ms: 4100, peak_memory_bytes: 742 * MiB },
     ...extra,
   });
 
 describe("build formatting", () => {
-  test("the summary shows time and peak memory against the cap", () => {
-    expect(formatBuildSummary(view())).toBe("Built in 4.1 s · peak memory 742 MB (cap 1200 MB)");
+  test("a step's time is rounded once: 119.6 s is 2 min, 59.6 s is 1 min", () => {
+    expect(formatStepDuration(400)).toBe("<1 s");
+    expect(formatStepDuration(4_100)).toBe("4.1 s");
+    expect(formatStepDuration(14_580)).toBe("15 s");
+    expect(formatStepDuration(59_400)).toBe("59 s");
+    expect(formatStepDuration(59_600)).toBe("1 min");
+    expect(formatStepDuration(75_000)).toBe("1 min 15 s");
+    expect(formatStepDuration(119_600)).toBe("2 min");
+    expect(formatStepDuration(125_400)).toBe("2 min 5 s");
+  });
+  test("the summary shows time and peak memory, never the cap", () => {
+    expect(formatBuildSummary(view())).toBe("Built in 4.1 s · peak memory 742 MB");
   });
   test("a null peak omits the memory part", () => {
-    expect(
-      formatBuildSummary(view({ stats: { wall_ms: 900, peak_memory_bytes: null, memory_cap_bytes: 1200 * MiB } })),
-    ).toBe("Built in 0.9 s");
+    expect(formatBuildSummary(view({ stats: { wall_ms: 900, peak_memory_bytes: null } }))).toBe("Built in 0.9 s");
     expect(formatBuildSummary(view({ stats: null }))).toBe("Built");
   });
   test("a cached build says so", () => {
@@ -153,8 +162,8 @@ describe("buildAndDeploy", () => {
         "  Building   queued (position 1)",
         "  Building   building",
         "  | porffor: compiled in 1.0 s",
-        "  | built in 4.1 s, peak memory 742 MB (cap 1200 MB)",
-        "✓ Built in 4.1 s · peak memory 742 MB (cap 1200 MB)",
+        "  | Compiled in 4.1 s",
+        "✓ Built in 4.1 s · peak memory 742 MB",
         "  record generation 1 written; waiting for a host to apply it",
       ]);
       expect(cloud.sources.get(sha256(source))).toBeDefined();
@@ -338,9 +347,7 @@ describe("buildAndDeploy", () => {
 
   test("the memory-cap message is shown verbatim", async () => {
     await withCloud({ build: { mode: "memory-cap" } }, async (cloud) => {
-      await expect(buildAndDeploy(plan(cloud.url), fakeIo().io)).rejects.toThrow(
-        "porffor stopped: hit the 1200 MB memory cap",
-      );
+      await expect(buildAndDeploy(plan(cloud.url), fakeIo().io)).rejects.toThrow("porffor stopped: ran out of memory");
     });
   });
 
@@ -358,8 +365,8 @@ describe("buildAndDeploy", () => {
   test("a failed build prints its peak memory", async () => {
     await withCloud({ build: { mode: "memory-cap" } }, async (cloud) => {
       const { io, lines } = fakeIo();
-      await expect(buildAndDeploy(plan(cloud.url), io)).rejects.toThrow("hit the 1200 MB memory cap");
-      expect(lines.at(-1)).toBe("  peak memory 1200 MB (cap 1200 MB)");
+      await expect(buildAndDeploy(plan(cloud.url), io)).rejects.toThrow("ran out of memory");
+      expect(lines.at(-1)).toBe("  peak memory 1200 MB");
     });
   });
 
@@ -419,8 +426,35 @@ describe("buildAndDeploy", () => {
       expect(cloud.eventRequests).toEqual(["?after=0", "?after=1"]);
       expect(lines.filter((l) => l.startsWith("  | "))).toEqual([
         "  | porffor: compiled in 1.0 s",
-        "  | built in 4.1 s, peak memory 742 MB (cap 1200 MB)",
+        "  | Compiled in 4.1 s",
       ]);
+    });
+  });
+
+  test("a Cloud that sends steps gets a heading when the log moves to a step and the times at the end; an older one prints as before", async () => {
+    await withCloud({ build: { steps: true, logs: ["$ astro build\n", "built in 4.1 s\n"] } }, async (cloud) => {
+      const { io, lines } = fakeIo();
+      await buildAndDeploy(plan(cloud.url), io);
+      const plain = lines.map((l) => l.replace(/\u001b\[[0-9;]*m/g, ""));
+      expect(
+        plain
+          .filter((l) => l.startsWith("▸") || l.startsWith("  | ") || l.startsWith("✓ ") || l.startsWith("✗ "))
+          .slice(0, 7),
+      ).toEqual([
+        "▸ Building application",
+        "  | $ astro build",
+        "▸ Compiling",
+        "  | built in 4.1 s",
+        "✓ Initializing build environment  9.0 s",
+        "✓ Building application  13 s",
+        "✓ Compiling  4.1 s",
+      ]);
+      expect(plain).toContain("✓ Deploying  <1 s");
+    });
+    await withCloud({}, async (cloud) => {
+      const { io, lines } = fakeIo();
+      await buildAndDeploy(plan(cloud.url), io);
+      expect(lines.some((l) => l.includes("▸"))).toBe(false);
     });
   });
 
@@ -534,7 +568,7 @@ describe("the CLI end to end, building from source", () => {
       expect(out.stdout).toMatch(/Uploading {2}index\.js [0-9a-f]{12} \(\d+ KiB\)/);
       expect(jsonObject(cloud.buildRequests[0] ?? null)?.kind).toBe("bundle");
       expect(out.stdout).toContain("  | porffor: compiled in 1.0 s");
-      expect(out.stdout).toContain("✓ Built in 4.1 s · peak memory 742 MB (cap 1200 MB)");
+      expect(out.stdout).toContain("✓ Built in 4.1 s · peak memory 742 MB");
       expect(out.stdout).toContain("Created hello");
       expect(out.stdout).toContain("https://hello.acme.sproutboat.app");
       expect(out.stdout).toContain("generation 1  ·  team acme");
@@ -581,7 +615,7 @@ describe("the CLI end to end, building from source", () => {
     try {
       const out = await run(["deploy", project], { SPROUTBOAT_API_URL: cloud.url, SPROUTBOAT_API_TOKEN: FAKE_KEY });
       expect(out.code).toBe(1);
-      expect(out.stderr).toContain("porffor stopped: hit the 1200 MB memory cap");
+      expect(out.stderr).toContain("porffor stopped: ran out of memory");
     } finally {
       cloud.stop();
     }
