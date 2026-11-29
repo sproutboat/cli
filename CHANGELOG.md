@@ -10,6 +10,14 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+## [0.70.0] - 2026-11-29
+
+Build steps in `deploy` output (a Cloud that sends them), `init` writes `wrangler.jsonc`, `versions`/`rollback` say plainly they are not on Cloud yet, and a warning for a declared secret with no value. Pins: no pin moves (`@sproutboat/emit` ^0.1.1, `@sproutboat/runtime` ^0.51.4, `@sproutboat/toolchain` ^0.31.0, `@sproutboat/wire` 0.23.2 as in 0.69.0).
+
+### Added
+
+- **`sproutboat deploy` prints a Cloud build's steps.** A Cloud that sends build steps (Initializing build environment through Deploying) now gets a heading in the log when the build moves to a step and, when the build is over, a summary of what each step took (rounded once, so 119.6 s is "2 min", never "1 min 60 s"). Peak-memory lines no longer show a memory cap. A Cloud that does not send steps prints exactly as before, and resuming a log by id is unchanged.
+
 ### Changed
 
 - **`sproutboat init` writes `wrangler.jsonc`, with the current compatibility date, and the next `check` is clean.** The hello starter and the four templates (`api-d1`, `jobs`, `realtime-room`, `site-api`) used to write the deprecated `sproutboat.jsonc`, so the first `check` after `init` warned about the file `init` had just made. They now write a Wrangler-shaped `wrangler.jsonc` (`compatibility_date` is 2026-11-23, the newest date this CLI gates a behavior on: handlers get `(request, env, ctx)` and the app's own code gets `process` and `Buffer`); the template READMEs say how to run them on Cloudflare. Existing `sproutboat.jsonc` projects are untouched and keep working.
@@ -2071,7 +2079,8 @@ its own package.
 - Renamed the package to `sproutboat` (was `@sproutboat/cli`); dropped the
   `sprout` bin alias in favour of a user-defined shell alias.
 
-[Unreleased]: https://github.com/sproutboat/cli/compare/v0.69.0...HEAD
+[Unreleased]: https://github.com/sproutboat/cli/compare/v0.70.0...HEAD
+[0.70.0]: https://github.com/sproutboat/cli/compare/v0.69.0...v0.70.0
 [0.69.0]: https://github.com/sproutboat/cli/compare/v0.68.0...v0.69.0
 [0.68.0]: https://github.com/sproutboat/cli/compare/v0.67.1...v0.68.0
 [0.67.1]: https://github.com/sproutboat/cli/compare/v0.67.0...v0.67.1
