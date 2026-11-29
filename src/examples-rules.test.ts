@@ -14,8 +14,14 @@ import {
   WORKERD_PARTIAL_SKIPS,
   WORKERD_SKIPS,
 } from "../examples/checks";
-import { DOGFOOD_DIR, EXAMPLES_DIR, projectDir, projects } from "../test/fixtures/lib/projects";
-import { parseConfig } from "./config";
+import {
+  configPathOf,
+  DOGFOOD_DIR,
+  EXAMPLES_DIR,
+  loadProjectConfig,
+  projectDir,
+  projects,
+} from "../test/fixtures/lib/projects";
 import { checkTypes, parseTypesArgs, planTypes } from "./types-cmd";
 
 const all = projects();
@@ -31,7 +37,7 @@ const NOT_TYPESCRIPT = new Map<string, string>([
 ]);
 
 const read = (example: string) => {
-  const parsed = parseConfig(readFileSync(join(projectDir(example), "sproutboat.jsonc"), "utf8"));
+  const parsed = loadProjectConfig(projectDir(example));
   if (!parsed.ok) throw new Error(`${example}: ${parsed.errors.join("; ")}`);
   return parsed.value;
 };
@@ -44,7 +50,7 @@ describe("which directories are examples", () => {
     for (const entry of readdirSync(EXAMPLES_DIR, { withFileTypes: true })) {
       if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
       if (entry.isDirectory()) {
-        const isExample = existsSync(join(EXAMPLES_DIR, entry.name, "sproutboat.jsonc"));
+        const isExample = configPathOf(join(EXAMPLES_DIR, entry.name)) !== undefined;
         const groups = examples.some((example) => example.startsWith(`${entry.name}/`));
         expect(
           isExample || groups,

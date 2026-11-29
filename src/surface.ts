@@ -165,19 +165,21 @@ export const COMMANDS: readonly Command[] = [
     name: "versions",
     group: "Ship",
     emoji: "📜",
-    short: "List or view deployed versions",
+    short: "List or view versions (self-hosted Community only)",
     args: "<list | view <version-id>> [project-dir] [--api-url <url>]",
     brief: "<list | view>",
-    summary: "List the project's deployed versions, or show one version's artifact and bindings.",
+    summary:
+      "List the project's deployed versions, or show one version's artifact and bindings. Self-hosted Community only: a Sproutboat Cloud endpoint has no version history yet, so the command says so and points to `deployments list`.",
   },
   {
     name: "rollback",
     group: "Ship",
     emoji: "⏪",
-    short: "Re-activate a previous version",
+    short: "Re-activate a previous version (self-hosted Community only)",
     args: "<version-id> [project-dir] [--api-url <url>]",
     brief: "<version-id>",
-    summary: "Re-activate a previous version.",
+    summary:
+      "Re-activate a previous version. Self-hosted Community only: a Sproutboat Cloud endpoint cannot roll back yet (a build's assets are not kept once the next deploy is live), so the command says so; to go back, check out the code you want live and deploy it again.",
   },
   {
     name: "tail",

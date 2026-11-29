@@ -6,9 +6,8 @@
  */
 import { existsSync, mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { parseConfig } from "../src/config";
 import { checkTypes, parseTypesArgs, planTypes } from "../src/types-cmd";
-import { groupRoots, projects, REPO } from "../test/fixtures/lib/projects";
+import { groupRoots, loadProjectConfig, projects, REPO } from "../test/fixtures/lib/projects";
 import { TSC } from "../test/fixtures/lib/workerd";
 
 for (const root of groupRoots()) {
@@ -29,7 +28,7 @@ for (const { name, dir } of wanted.length ? all.filter((project) => wanted.inclu
     console.log(`  skip  ${name}: no tsconfig.json (not a TypeScript project)`);
     continue;
   }
-  const parsed = parseConfig(await Bun.file(join(dir, "sproutboat.jsonc")).text());
+  const parsed = loadProjectConfig(dir);
   if (!parsed.ok) throw new Error(`${name}: ${parsed.errors.join("; ")}`);
   const args = parseTypesArgs([]);
   if ("error" in args) throw new Error(args.error);

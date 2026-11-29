@@ -77,7 +77,7 @@ export default {
     return new Response("not found\n", { status: 404 });
   },
 
-  // Runs on the cron expression in sproutboat.jsonc. The job id is the hour, so a trigger that fires twice for the
+  // Runs on the cron expression in wrangler.jsonc. The job id is the hour, so a trigger that fires twice for the
   // same hour (cron is at least once too) enqueues one job.
   async scheduled(controller, env) {
     const at = new Date(controller.scheduledTime);

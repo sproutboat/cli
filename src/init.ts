@@ -6,7 +6,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { parseConfig } from "./config";
+import { CURRENT_COMPAT_DATE, parseWranglerConfig } from "./wrangler-config";
 import {
   detectPackageManager,
   installCommand,
@@ -84,10 +84,9 @@ export function templateListing(): string {
 }
 
 const helloConfig = (name: string) => `{
-  "$schema": "https://sproutboat.com/schema.json",
   "name": "${name}",
   "main": "src/index.js",
-  "compatibility_date": "2026-09-28"
+  "compatibility_date": "${CURRENT_COMPAT_DATE}"
 }
 `;
 const helloHandler = `export default {
@@ -143,7 +142,7 @@ async function scaffold(options: InitOptions, io: InitIo): Promise<void> {
   const hello = template === DEFAULT_TEMPLATE;
   const files: TemplateFile[] = hello
     ? [
-        { path: "sproutboat.jsonc", content: helloConfig(name) },
+        { path: "wrangler.jsonc", content: helloConfig(name) },
         { path: "src/index.js", content: helloHandler },
       ]
     : // An existing .gitignore is not a sign this is not a fresh project (the name can collide with an unrelated
@@ -193,7 +192,7 @@ async function scaffold(options: InitOptions, io: InitIo): Promise<void> {
 
   // A TypeScript template ships without worker-configuration.d.ts: it is written here, for this project's name.
   if (existsSync(join(directory, "tsconfig.json"))) {
-    const config = parseConfig(await readFile(join(directory, "sproutboat.jsonc"), "utf8"));
+    const config = parseWranglerConfig(await readFile(join(directory, "wrangler.jsonc"), "utf8"), "wrangler-jsonc");
     const args = parseTypesArgs([]);
     if (!config.ok || "error" in args) throw new InitError(`could not write worker-configuration.d.ts for ${shown}`);
     const plan = await planTypes(args, config.value, directory, directory);

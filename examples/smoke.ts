@@ -4,14 +4,13 @@
  * (`SMOKE_CONCURRENCY`, default 4). The website's support table links each binding to its example, so one that no longer
  * builds would make the table claim something nobody checked. No broker or control plane needed, and the ops run end to end.
  */
-import { cpSync, readFileSync } from "node:fs";
+import { cpSync } from "node:fs";
 import { join } from "node:path";
 import { descendantPids, Harness, HarnessFailure } from "../test/fixtures/lib/harness";
 import { applyProjectMigrations } from "../test/fixtures/lib/migrations";
-import { FIXTURES_DIR, projectDir } from "../test/fixtures/lib/projects";
+import { FIXTURES_DIR, loadProjectConfig, projectDir } from "../test/fixtures/lib/projects";
 import { buildStandalone } from "../src/standalone-build";
 import { bundleHandler } from "../src/bundle";
-import { parseConfig } from "../src/config";
 import { CHECKS, SECRETS, STANDALONE_SKIPS, type Check, type Context, type Ok } from "./checks";
 import { prunePorfforBuilds } from "../src/compile";
 import { ensurePorfforA21, CURRENT_ALPHA } from "@sproutboat/toolchain/a21";
@@ -175,7 +174,7 @@ async function runExample(name: Name): Promise<Result> {
         : projectDir(example);
     const dir = compatDate ? join(workdir, "project") : source;
     if (compatDate) cpSync(source, dir, { recursive: true, filter: (path) => !path.includes("/.sproutboat") });
-    const parsed = parseConfig(readFileSync(join(dir, "sproutboat.jsonc"), "utf8"));
+    const parsed = loadProjectConfig(dir);
     if (!parsed.ok) throw new Error(`bad config: ${parsed.errors.join("; ")}`);
     const config = compatDate ? { ...parsed.value, compatibility_date: compatDate } : parsed.value;
 

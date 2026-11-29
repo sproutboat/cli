@@ -14,6 +14,9 @@ export type WranglerKind = "wrangler-json" | "wrangler-jsonc" | "wrangler-toml";
 /** From this date Sproutboat behaves like Workers in every way a Cloudflare file can rely on: the handler signature, Promise-returning bindings, Durable Object RPC, queues, service bindings. */
 export const WORKERS_COMPAT_FLOOR = "2026-11-22";
 
+/** The date `init` writes: the newest one this CLI gates a behavior on (2026-11-23: `process` and `Buffer` for the app's own code). A new project starts on the newest runtime, as `npm create cloudflare` does. */
+export const CURRENT_COMPAT_DATE = "2026-11-23";
+
 /** The longest app name: the daemon takes app ids of 64 characters, and an id is the name, "_" and 12 hex digits. */
 export const APP_NAME_MAX = 51;
 

@@ -167,3 +167,15 @@ export async function readSecretsFile(path: string): Promise<{ values: Record<st
   if (skipped.length > 0) warnings.push(`${path}: not sent, empty value: ${skipped.join(", ")}`);
   return { values, warnings };
 }
+
+/**
+ * Secrets the config declares (`secrets.required` in wrangler.jsonc, `secrets` in the legacy file) that the app holds no value for. Reading one of them fails at request time
+ * with "secret not set", where Cloudflare gives undefined, so a deploy says so up front and names the two ways to set it.
+ */
+export function unsetSecretWarnings(unset: string[]): string[] {
+  if (unset.length === 0) return [];
+  const names = unset.join(", ");
+  return [
+    `${unset.length === 1 ? "the secret" : "the secrets"} ${names} ${unset.length === 1 ? "is" : "are"} declared but not set: the app fails when it reads ${unset.length === 1 ? "it" : "one of them"} (Cloudflare gives undefined). Set ${unset.length === 1 ? "it" : "them"} with \`sproutboat secrets put <NAME>\` once this deploy is live, or deploy with --secrets-file <file>`,
+  ];
+}

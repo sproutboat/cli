@@ -1,7 +1,0 @@
-{
-  "$schema": "https://sproutboat.com/schema.json",
-  "name": "api-d1",
-  "main": "src/index.ts",
-  "compatibility_date": "2026-11-18",
-  "d1_databases": ["DB"],
-}

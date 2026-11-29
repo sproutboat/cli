@@ -2,7 +2,7 @@
 
 A chat room with presence, on Durable Objects and hibernating WebSockets. One object per room name; everyone connected to a room is connected to the same object.
 
-It is standard Cloudflare Workers TypeScript: the same files run on Cloudflare unchanged. `Env` comes from `worker-configuration.d.ts`, which `sproutboat types` writes from `sproutboat.jsonc`; run it again after you change the bindings.
+It is standard Cloudflare Workers TypeScript: the same files run on Cloudflare unchanged. `Env` comes from `worker-configuration.d.ts`, which `sproutboat types` writes from `wrangler.jsonc`; run it again after you change the bindings.
 
 ## What it shows
 
@@ -59,6 +59,6 @@ sproutboat deploy                    # prints https://realtime-room.<team>.sprou
 
 Before you put it in front of people, add what a public room needs: a rate limit per connection and per address (see the `ratelimit` example and the chat room in Sproutboat's own `kitchen-sink`), and a login so a name means someone.
 
-## Moving to Wrangler
+## Running it on Cloudflare
 
-The config is `sproutboat.jsonc` today. It uses only keys that exist in a `wrangler.jsonc` with the same meaning (`name`, `main`, `compatibility_date`, `durable_objects`), and nothing in `src/` is Sproutboat-specific, so converting is mechanical: `durable_objects` becomes a `bindings` list plus a `migrations` entry (`new_sqlite_classes: ["Room"]`). Sproutboat is making `wrangler.jsonc` a native config; `sproutboat migrate` will then do the conversion for you.
+The config is a plain `wrangler.jsonc` (`name`, `main`, `compatibility_date`, `durable_objects`, and a `migrations` entry with `new_sqlite_classes: ["Room"]`), and nothing in `src/` is Sproutboat-specific, so it deploys to Cloudflare as it is.

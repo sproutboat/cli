@@ -2,7 +2,7 @@
 
 Scheduled work with a queue in the middle: a cron trigger decides what to do and enqueues it, a queue consumer does it, and KV holds the state. Here the job is a daily digest: count the events recorded for a UTC date and store the totals.
 
-It is standard Cloudflare Workers TypeScript: the same files run on Cloudflare unchanged. `Env` comes from `worker-configuration.d.ts`, which `sproutboat types` writes from `sproutboat.jsonc`; run it again after you change the bindings.
+It is standard Cloudflare Workers TypeScript: the same files run on Cloudflare unchanged. `Env` comes from `worker-configuration.d.ts`, which `sproutboat types` writes from `wrangler.jsonc`; run it again after you change the bindings.
 
 ```
 cron (every hour)  ->  scheduled()  ->  JOBS queue  ->  queue()  ->  KV
@@ -41,7 +41,7 @@ curl localhost:8787/jobs/<id>                            # queued, then done, wi
 curl localhost:8787/digests/2026-11-13                   # {"total":2,"byName":{"signup":2},...}
 ```
 
-The cron expression is in `sproutboat.jsonc` (`"0 * * * *"`, every hour on the hour, UTC). Change it there; nothing in `src/` repeats it.
+The cron expression is in `wrangler.jsonc` (`"0 * * * *"`, every hour on the hour, UTC). Change it there; nothing in `src/` repeats it.
 
 ## Test it
 
@@ -60,8 +60,8 @@ sproutboat login
 sproutboat deploy                    # prints https://jobs.<team>.sproutboat.app
 ```
 
-The first deploy creates the KV namespace and the queue and writes their ids into `sproutboat.jsonc`; commit that change. A queue message that keeps failing is dropped after its attempts; if you cannot afford that, add a dead-letter queue and read it from a second consumer.
+The first deploy creates the KV namespace and the queue. A queue message that keeps failing is dropped after its attempts; if you cannot afford that, add a dead-letter queue and read it from a second consumer.
 
-## Moving to Wrangler
+## Running it on Cloudflare
 
-The config is `sproutboat.jsonc` today. It uses only keys that exist in a `wrangler.jsonc` with the same meaning (`name`, `main`, `compatibility_date`, `kv_namespaces`, `queues`, `triggers.crons`), and nothing in `src/` is Sproutboat-specific, so converting is mechanical: `queues` becomes a `producers` and a `consumers` list for the same queue, and `kv_namespaces` a list of `{ binding, id }`. Sproutboat is making `wrangler.jsonc` a native config; `sproutboat migrate` will then do the conversion for you.
+The config is a plain `wrangler.jsonc` (`name`, `main`, `compatibility_date`, `kv_namespaces`, `queues` with a producer and a consumer for the same queue, `triggers.crons`), and nothing in `src/` is Sproutboat-specific. To run it on Cloudflare, create the KV namespace and the queue there and add the KV `id` to its entry.

@@ -119,6 +119,7 @@ import {
   deleteCloudSecret,
   listCloudSecrets,
   storedSecretNames,
+  unsetSecretWarnings,
   patchCloudSecrets,
   putCloudSecret,
   secretWarningLines,
@@ -151,6 +152,7 @@ import {
   type ObjectTarget,
 } from "./r2-objects";
 import {
+  cloudNoVersions,
   COMMUNITY_TAIL,
   DeploymentsUsageError,
   fetchDeployments,
@@ -1402,6 +1404,14 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
     ? await storedSecretNames({ apiUrl, token: session.token, tokenFromEnv: session.source !== "stored login" }, name)
     : { names: [], warning: undefined };
   if (stored.warning) io.warn(`! ${stored.warning}`);
+  // A declared secret with no value makes env.NAME throw when the app reads it (Cloudflare gives undefined), so say so before the deploy goes live rather than at the first request.
+  // A warning, not a refusal: `secrets put` needs the app to exist, so a first deploy can only name its secrets in --secrets-file or set them just after. With no listing (no login, no secret:list) nothing is known.
+  if (session && !stored.warning) {
+    const unset = declaredSecrets.filter(
+      (secret) => !stored.names.includes(secret) && !(secretValues && secret in secretValues),
+    );
+    for (const warning of unsetSecretWarnings(unset)) io.warn(`! ${warning}`);
+  }
   const undeclared = [...new Set([...stored.names, ...Object.keys(secretValues ?? {})])].filter(
     (secret) => !declaredSecrets.includes(secret),
   );
@@ -1755,6 +1765,7 @@ async function versions(args: string[]) {
     );
   }
   args.shift();
+  if ((await deployKind((await resolveApiUrl()).apiUrl, false)) === "cloud") return fail(cloudNoVersions("versions"));
 
   if (sub === "view") {
     const id = args.shift();
@@ -1805,6 +1816,7 @@ async function versions(args: string[]) {
 async function rollback(args: string[]) {
   const id = args[0];
   if (!id) usageError("rollback: missing <version-id>", "rollback <version-id> [project-dir]");
+  if ((await deployKind((await resolveApiUrl()).apiUrl, false)) === "cloud") return fail(cloudNoVersions("rollback"));
   const [project, { apiUrl, token }] = await Promise.all([readProjectConfig(args[1]), apiCredentials()]);
   const response = await fetch(`${apiUrl}/api/projects/${project.config.name}/deployments/${id}/activate`, {
     method: "POST",

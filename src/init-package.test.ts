@@ -101,7 +101,7 @@ test("init refuses an unreadable package.json before writing anything", () =>
     const { code, stderr } = await init(dir, "hello");
     expect(code).toBe(1);
     expect(stderr).toContain("package.json");
-    expect(await Bun.file(join(dir, "hello", "sproutboat.jsonc")).exists()).toBe(false);
+    expect(await Bun.file(join(dir, "hello", "wrangler.jsonc")).exists()).toBe(false);
     expect(await Bun.file(join(dir, "hello", "package.json")).text()).toBe("{ not json");
   }));
 

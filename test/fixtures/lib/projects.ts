@@ -3,8 +3,27 @@
  * `templates/`, `dogfood/` and the plain-Workers fixtures under `test/fixtures/`. A project's name is its path under its
  * group's directory, prefixed with the group's name unless the group is `examples`.
  */
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseConfig, type SproutboatConfig } from "../../../src/config";
+import { parseWranglerConfig } from "../../../src/wrangler-config";
+
+/** The file that configures a project: its wrangler.jsonc, or the legacy sproutboat.jsonc some examples still use. */
+export function configPathOf(dir: string): string | undefined {
+  for (const file of ["wrangler.jsonc", "sproutboat.jsonc"]) if (existsSync(join(dir, file))) return join(dir, file);
+  return undefined;
+}
+
+/** A project's config, normalized, whichever of the two files it has. */
+export function loadProjectConfig(
+  dir: string,
+): { ok: true; value: SproutboatConfig; path: string } | { ok: false; errors: string[] } {
+  const path = configPathOf(dir);
+  if (!path) return { ok: false, errors: [`no wrangler.jsonc or sproutboat.jsonc in ${dir}`] };
+  const text = readFileSync(path, "utf8");
+  const parsed = path.endsWith("wrangler.jsonc") ? parseWranglerConfig(text, "wrangler-jsonc") : parseConfig(text);
+  return parsed.ok ? { ok: true, value: parsed.value, path } : { ok: false, errors: parsed.errors };
+}
 
 export const REPO = join(import.meta.dir, "../../..");
 export const EXAMPLES_DIR = join(REPO, "examples");
@@ -36,7 +55,7 @@ function configDirs(root: string, only?: readonly string[]): string[] {
   const found: string[] = [];
   const visit = (relative: string, depth: number) => {
     const dir = join(root, relative);
-    if (existsSync(join(dir, "sproutboat.jsonc"))) {
+    if (configPathOf(dir)) {
       found.push(relative);
       return;
     }
