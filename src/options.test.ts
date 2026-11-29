@@ -44,7 +44,9 @@ describe("checkOptions", () => {
     expect(bad("deploy", ["--bogus"])).toContain("unknown option --bogus");
     expect(bad("deploy", ["--dry-runn"])).toContain("did you mean --dry-run?");
     expect(bad("deploy", ["--acount=acme"])).toContain("did you mean --account?");
-    expect(bad("check", ["-x"])).toContain("`check` takes no options");
+    expect(bad("check", ["-x"])).toContain("unknown option -x");
+    expect(ok("check", ["--allow-legacy-env"])).toEqual(["--allow-legacy-env"]);
+    expect(ok("deploy", ["--allow-legacy-env"])).toEqual(["--allow-legacy-env"]);
     expect(bad("tail", ["-z"])).toContain("unknown option -z");
   });
 
