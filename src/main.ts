@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { isBoolean, isSafeInteger, isString, jsonObject, parseJsonValue, type JsonObject } from "./json";
 import type { AssetFiles } from "./assets";
 import { isBindingName, pinBindingId, resourceRefs, type SproutboatConfig } from "./config";
+import { legacyHandlerWarning, scanForGlobalEnv } from "./legacy-handler";
 import { validateHttpSyncSource } from "./source";
 import { buildArtifact, emitGenerated } from "./build";
 import { LEGACY_TYPES_FILE, TYPES_FILE } from "./types-gen";
@@ -550,6 +551,13 @@ async function readProject(directory?: string) {
   }
   const supported = validateHttpSyncSource(bundle.code, project.config.compatibility_date);
   if (!supported.ok) fail(supported.errors.join("\n"));
+  if (project.dialect === "wrangler" && project.config.main !== ASSETS_ONLY_MAIN && !noticed.has("legacy-handler")) {
+    const legacy = scanForGlobalEnv(sourcePath, project.directory);
+    if (legacy !== undefined) {
+      noticed.add("legacy-handler");
+      for (const line of legacyHandlerWarning(legacy, project.configFile)) console.warn(amber(line));
+    }
+  }
   return { ...project, sourcePath, source, bundle };
 }
 

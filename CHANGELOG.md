@@ -10,6 +10,10 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+### Added
+
+- **A `wrangler.jsonc` project whose handler is written for `sproutboat.jsonc` gets a warning.** Renaming the file switches the handler to Workers semantics (`fetch(request, env, ctx)`, bindings that return Promises), and a handler that reads `env` as a global breaks on every request. `check`, `build`, `dev` and `deploy` now print a warning when the entry file or a relative module it imports reads a free `env.X`. It stays quiet when `env` is a parameter, an import or a declaration anywhere it is read, and it never stops a command.
+
 ## [0.70.0] - 2026-11-29
 
 Build steps in `deploy` output (a Cloud that sends them), `init` writes `wrangler.jsonc`, `versions`/`rollback` say plainly they are not on Cloud yet, and a warning for a declared secret with no value. Pins: no pin moves (`@sproutboat/emit` ^0.1.1, `@sproutboat/runtime` ^0.51.4, `@sproutboat/toolchain` ^0.31.0, `@sproutboat/wire` 0.23.2 as in 0.69.0).
