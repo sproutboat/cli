@@ -172,3 +172,11 @@ export function tailSummary(view: BuildView): string {
   if (view.state === "canceled") return `${dim("canceled")}${view.error ? `: ${view.error.message}` : ""}`;
   return `${rose("failed")}: ${view.error?.message.split("\n").at(-1) ?? "no reason given"}`;
 }
+
+/**
+ * `versions` and `rollback` read and write a Community server's version history. A Cloud has no such routes yet: its deployments are builds, and a build's
+ * assets are not kept after the next deploy, so re-activating an old one could not put the whole app back. Say so, and name what works.
+ */
+export function cloudNoVersions(command: "versions" | "rollback"): string {
+  return `${command} is not available on Sproutboat Cloud yet. \`sproutboat deployments list\` shows the project's recent builds and what is live. To go back, check out the code you want live (a previous commit) and deploy it again.`;
+}

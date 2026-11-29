@@ -209,7 +209,7 @@ The everyday loop:
 | `dev [--port <n>] [--ip <address>]` | Run it here against a real broker, rebuilding on save; `--ip 0.0.0.0` makes it reachable on your network |
 | `deploy` | Build, provision bindings, upload, wait until the URL serves |
 | `tail [filters]` | Live request events, console output and exceptions, like `wrangler tail` |
-| `rollback <id>` | Re-activate a previous version |
+| `rollback <id>` | Re-activate a previous version (self-hosted Community; not on Cloud yet) |
 
 Then `check`, `build`, `versions`, `delete`, `login` / `logout` / `whoami`, and
 one command per storage product — `kv`, `d1`, `r2`, `queues`, `secrets`,

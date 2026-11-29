@@ -1,4 +1,5 @@
 import { withoutNotice } from "./test-notice";
+import { WORKERS_COMPAT_FLOOR } from "./wrangler-config";
 import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -65,8 +66,11 @@ test("management commands work without application source or build artifacts", a
       }
     }
     expect(requests).toEqual([
+      "GET /v1/config", // `versions` and `rollback` ask which kind of control plane this is: a Cloud has no version history, so it answers without a request
       "GET /api/projects/management-test/deployments",
+      "GET /v1/config",
       "GET /api/projects/management-test/deployments/v1",
+      "GET /v1/config",
       "POST /api/projects/management-test/deployments/v1/activate",
       "GET /v1/config", // `tail` asks which kind of control plane this is (a Cloud has its own routes), then takes the Community ones
       "GET /api/projects/management-test/logs/recent",
@@ -79,7 +83,7 @@ test("management commands work without application source or build artifacts", a
   }
 }, 30000);
 
-test("init scaffolds a sproutboat.jsonc pointing at the published schema", async () => {
+test("init scaffolds a wrangler.jsonc with the current compatibility date, and the next check is clean", async () => {
   const directory = await mkdtemp(join(tmpdir(), "sb-init-"));
   try {
     const child = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), "init", "hello"], {
@@ -89,15 +93,26 @@ test("init scaffolds a sproutboat.jsonc pointing at the published schema", async
       stderr: "pipe",
     });
     expect(await child.exited).toBe(0);
-    const config = JSON.parse(await Bun.file(join(directory, "hello", "sproutboat.jsonc")).text());
-    // #196 — sproutboat.com/schema.json used to 404; this only regresses if the
-    // published schema is ever pulled without updating the scaffold to match.
-    expect(config.$schema).toBe("https://sproutboat.com/schema.json");
-    // #272 — the starter uses the first compatibility date that passes
-    // (request, env, ctx) and a handler that declares all three.
-    expect(config.compatibility_date).toBe("2026-09-28");
+    // The deprecated sproutboat.jsonc is not written: `check` used to warn about the file `init` had just made.
+    expect(await Bun.file(join(directory, "hello", "sproutboat.jsonc")).exists()).toBe(false);
+    const config = JSON.parse(await Bun.file(join(directory, "hello", "wrangler.jsonc")).text());
+    // The starter uses the date from which handlers get (request, env, ctx) and bindings behave like Workers, so `check` has nothing to say about it.
+    expect(config.compatibility_date).toBe(WORKERS_COMPAT_FLOOR);
     const handler = await Bun.file(join(directory, "hello", "src", "index.js")).text();
     expect(handler).toContain("fetch(request, env, ctx)");
+    const check = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), "check", join(directory, "hello")], {
+      env: { ...process.env, SPROUTBOAT_NO_UPDATE_CHECK: "1" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [code, stdout, stderr] = await Promise.all([
+      check.exited,
+      new Response(check.stdout).text(),
+      new Response(check.stderr).text(),
+    ]);
+    expect({ code, stderr: withoutNotice(stderr) }).toEqual({ code: 0, stderr: "" });
+    expect(stdout).toContain("check passed");
+    expect(stdout).not.toContain("deprecated");
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

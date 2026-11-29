@@ -2,7 +2,7 @@
 
 A small JSON API on D1: tasks you can create, list, read, update and delete, with the schema in migrations and every input validated.
 
-It is standard Cloudflare Workers TypeScript: the same files run on Cloudflare unchanged. `Env` comes from `worker-configuration.d.ts`, which `sproutboat types` writes from `sproutboat.jsonc`; run it again after you change the bindings.
+It is standard Cloudflare Workers TypeScript: the same files run on Cloudflare unchanged. `Env` comes from `worker-configuration.d.ts`, which `sproutboat types` writes from `wrangler.jsonc`; run it again after you change the bindings.
 
 ## What it shows
 
@@ -57,8 +57,8 @@ sproutboat deploy                    # prints https://api-d1.<team>.sproutboat.a
 sproutboat d1 migrations apply DB --remote
 ```
 
-The first deploy creates the D1 database and writes its id into `sproutboat.jsonc`; commit that change. There is no authentication here: put one in front of the write routes before you expose it.
+The first deploy creates the D1 database. There is no authentication here: put one in front of the write routes before you expose it.
 
-## Moving to Wrangler
+## Running it on Cloudflare
 
-The config is `sproutboat.jsonc` today. It uses only keys that exist in a `wrangler.jsonc` with the same meaning (`name`, `main`, `compatibility_date`, `d1_databases`), and nothing in `src/` is Sproutboat-specific, so converting is mechanical: `d1_databases` becomes a list of `{ binding, database_name, database_id }`. The migrations are the same files; Wrangler reads `migrations/` too. Sproutboat is making `wrangler.jsonc` a native config; `sproutboat migrate` will then do the conversion for you.
+The config is a plain `wrangler.jsonc` (`name`, `main`, `compatibility_date`, `d1_databases`), and nothing in `src/` is Sproutboat-specific. To run it on Cloudflare, create the database there and add its `database_id` to the `d1_databases` entry. The migrations are the same files; Wrangler reads `migrations/` too.

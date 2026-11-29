@@ -300,3 +300,50 @@ describe("a deploy binds every stored secret", () => {
     });
   });
 });
+
+describe("a deploy says which declared secrets have no value", () => {
+  async function dryRun(options: FakeOptions, declared: string[], extra: string[] = []) {
+    let out: Awaited<ReturnType<typeof cli>> | undefined;
+    await withCloud(options, async (_cloud, env) => {
+      const dir = project();
+      writeFileSync(
+        join(dir, "wrangler.jsonc"),
+        `{ "name": "hello", "main": "src/index.js", "compatibility_date": "2026-11-23", "secrets": { "required": ${JSON.stringify(declared)} } }`,
+      );
+      rmSync(join(dir, "sproutboat.jsonc"));
+      mkdirSync(join(dir, "src"));
+      writeFileSync(
+        join(dir, "src", "index.js"),
+        "export default { fetch(request, env) { return new Response('ok'); } };\n",
+      );
+      out = await cli(dir, ["deploy", "--dry-run", ...extra], env);
+    });
+    return out!;
+  }
+
+  test("an unset required secret is a warning before the deploy, not a request-time throw; the deploy goes on", async () => {
+    const run = await dryRun({ existingSecrets: { HELD: "x" } }, ["HELD", "MY_SECRET"]);
+    expect(run.code).toBe(0);
+    expect(run.stderr).toContain("the secret MY_SECRET is declared but not set");
+    expect(run.stderr).toContain("sproutboat secrets put <NAME>");
+    expect(run.stderr).not.toContain("HELD is declared");
+    expect(run.stderr).not.toMatch(/"x"/);
+  });
+
+  test("a secret that --secrets-file sets, or that the app already holds, is not reported", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sb-secrets-file-"));
+    roots.push(dir);
+    const file = join(dir, ".env");
+    writeFileSync(file, "MY_SECRET=value-one\n");
+    const run = await dryRun({ existingSecrets: { HELD: "x" } }, ["HELD", "MY_SECRET"], ["--secrets-file", file]);
+    expect(run.code).toBe(0);
+    expect(run.stderr).not.toContain("declared but not set");
+  });
+
+  test("with no secret:list nothing is known, so no unset-secret claim is made", async () => {
+    const run = await dryRun({ denyPermissions: ["secret:list"] }, ["MY_SECRET"]);
+    expect(run.code).toBe(0);
+    expect(run.stderr).toContain("lacks secret:list");
+    expect(run.stderr).not.toContain("declared but not set");
+  });
+});

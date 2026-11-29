@@ -31,8 +31,7 @@ export function templateFiles(template: string, name: string, cliVersion: string
   const source = EMBEDDED_TEMPLATES[template];
   if (!source) throw new Error(`no embedded template "${template}"`);
   return Object.entries(source.files).map(([path, content]) => {
-    if (path === "sproutboat.jsonc")
-      return { path, content: content.replace(/("name"\s*:\s*")[^"]*(")/, `$1${name}$2`) };
+    if (path === "wrangler.jsonc") return { path, content: content.replace(/("name"\s*:\s*")[^"]*(")/, `$1${name}$2`) };
     if (path === "package.json") {
       const pkg = jsonObject(parseJsonValue(content));
       if (!pkg) throw new Error(`templates/${template}/package.json is not an object`);

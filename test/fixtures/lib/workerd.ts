@@ -4,10 +4,9 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { parseConfig } from "../../../src/config";
 import { toWranglerConfig, type WranglerConfig } from "./wrangler-config";
 import { descendantPids } from "./harness";
-import { projectDir, REPO } from "./projects";
+import { loadProjectConfig, projectDir, REPO } from "./projects";
 
 export const WRANGLER = join(REPO, "node_modules/.bin/wrangler");
 export const WORKERD = join(REPO, "node_modules/.bin/workerd");
@@ -21,10 +20,9 @@ export function workerdCompatibilityDate(): string {
 }
 
 export function readConfig(example: string) {
-  const path = join(projectDir(example), "sproutboat.jsonc");
-  const parsed = parseConfig(readFileSync(path, "utf8"));
+  const parsed = loadProjectConfig(projectDir(example));
   if (!parsed.ok) throw new Error(`${example}: ${parsed.errors.join("; ")}`);
-  return { config: parsed.value, path };
+  return { config: parsed.value, path: parsed.path };
 }
 
 export function writeWranglerProject(

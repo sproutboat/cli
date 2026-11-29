@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readTemplates, render } from "../scripts/embed-templates";
 import { projects, TEMPLATES_DIR } from "../test/fixtures/lib/projects";
-import { parseConfig } from "./config";
+import { parseWranglerConfig } from "./wrangler-config";
 import { InitError, parseInitArgs, runInit, templateListing, type InitIo, type InitOptions } from "./init";
 import { jsonObject, parseJsonValue, type JsonValue } from "./json";
 import { listTemplates, firstRunTemplates } from "./templates";
@@ -19,7 +19,7 @@ import { checkTypes, parseTypesArgs, planTypes } from "./types-cmd";
 const obj = (value: JsonValue | undefined) => (value === undefined ? undefined : jsonObject(value));
 
 const names = readdirSync(TEMPLATES_DIR, { withFileTypes: true })
-  .filter((entry) => entry.isDirectory() && existsSync(join(TEMPLATES_DIR, entry.name, "sproutboat.jsonc")))
+  .filter((entry) => entry.isDirectory() && existsSync(join(TEMPLATES_DIR, entry.name, "wrangler.jsonc")))
   .map((entry) => entry.name)
   .sort();
 
@@ -57,6 +57,7 @@ describe("each template", () => {
     "durable_objects",
     "triggers",
     "assets",
+    "migrations",
   ]);
 
   for (const name of names) {
@@ -90,17 +91,19 @@ describe("each template", () => {
         ])
           expect(existsSync(join(dir, file)), file).toBe(true);
         expect(readdirSync(join(dir, "test")).some((file) => file.endsWith(".test.ts"))).toBe(true);
-        const config = parseConfig(readFileSync(join(dir, "sproutboat.jsonc"), "utf8"));
+        const config = parseWranglerConfig(readFileSync(join(dir, "wrangler.jsonc"), "utf8"), "wrangler-jsonc");
         expect(config.ok && config.value.main).toMatch(/\.ts$/);
       });
 
-      test("says how to move to Wrangler, and uses only config keys a wrangler.jsonc has", () => {
+      test("says how to run on Cloudflare, and is a wrangler.jsonc that loads without a warning", () => {
         const readme = readFileSync(join(dir, "README.md"), "utf8");
-        expect(readme).toContain("## Moving to Wrangler");
-        expect(readme).toContain("sproutboat migrate");
+        expect(readme).toContain("## Running it on Cloudflare");
+        expect(readme).not.toContain("sproutboat.jsonc");
+        const loaded = parseWranglerConfig(readFileSync(join(dir, "wrangler.jsonc"), "utf8"), "wrangler-jsonc");
+        expect(loaded.ok && loaded.warnings, name).toEqual([]);
         const loose = jsonObject(
           parseJsonValue(
-            readFileSync(join(dir, "sproutboat.jsonc"), "utf8")
+            readFileSync(join(dir, "wrangler.jsonc"), "utf8")
               .replace(/^\s*\/\/.*$/gm, "")
               .replace(/,(\s*[}\]])/g, "$1"),
           ),
@@ -213,9 +216,9 @@ describe("init --template", () => {
 
       for (const path of Object.keys(EMBEDDED_TEMPLATES[name]!.files))
         expect(existsSync(join(dir, path)), path).toBe(true);
-      const config = parseConfig(read(join(dir, "sproutboat.jsonc")));
+      const config = parseWranglerConfig(read(join(dir, "wrangler.jsonc")), "wrangler-jsonc");
       expect(config.ok && config.value.name).toBe("my-app");
-      expect(read(join(dir, "sproutboat.jsonc"))).not.toContain(`"${name}"`);
+      expect(config.ok && config.value.name).not.toBe(name);
 
       const pkg = jsonObject(parseJsonValue(read(join(dir, "package.json"))));
       expect(pkg?.name).toBe("my-app");
@@ -244,14 +247,14 @@ describe("init --template", () => {
   test("a directory path makes the app named for its last segment", async () => {
     const cwd = tmp();
     await runInit(options({ name: "apps/blog", template: "site-api" }), fakeIo(cwd));
-    const config = parseConfig(read(join(cwd, "apps/blog/sproutboat.jsonc")));
+    const config = parseWranglerConfig(read(join(cwd, "apps/blog/wrangler.jsonc")), "wrangler-jsonc");
     expect(config.ok && config.value.name).toBe("blog");
   });
 
   test("without a name the project is named for the template", async () => {
     const cwd = tmp();
     await runInit(options({ template: "jobs" }), fakeIo(cwd));
-    expect(existsSync(join(cwd, "jobs/sproutboat.jsonc"))).toBe(true);
+    expect(existsSync(join(cwd, "jobs/wrangler.jsonc"))).toBe(true);
   });
 
   test("refuses an unknown template, listing the real ones, and writes nothing", async () => {
@@ -270,7 +273,7 @@ describe("init --template", () => {
     const failure = await runInit(options({ name: "taken", template: "jobs" }), fakeIo(cwd)).catch((error) => error);
     expect(failure.message).toBe("taken already contains src/index.ts");
     expect(read(join(cwd, "taken/src/index.ts"))).toBe("mine");
-    expect(existsSync(join(cwd, "taken/sproutboat.jsonc"))).toBe(false);
+    expect(existsSync(join(cwd, "taken/wrangler.jsonc"))).toBe(false);
   });
 
   test("keeps an existing .gitignore", async () => {
@@ -293,7 +296,7 @@ describe("init without a template", () => {
   test("is the hello starter it always was", async () => {
     const cwd = tmp();
     await runInit(options({ name: "hello" }), fakeIo(cwd));
-    expect(readdirSync(join(cwd, "hello")).sort()).toEqual([".gitignore", "package.json", "sproutboat.jsonc", "src"]);
+    expect(readdirSync(join(cwd, "hello")).sort()).toEqual([".gitignore", "package.json", "src", "wrangler.jsonc"]);
     expect(read(join(cwd, "hello/src/index.js"))).toContain("hello from Sproutboat");
     expect(existsSync(join(cwd, "hello/worker-configuration.d.ts"))).toBe(false);
   });

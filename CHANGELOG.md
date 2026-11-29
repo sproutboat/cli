@@ -10,6 +10,12 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+### Changed
+
+- **`sproutboat init` writes `wrangler.jsonc`, with the current compatibility date, and the next `check` is clean.** The hello starter and the four templates (`api-d1`, `jobs`, `realtime-room`, `site-api`) used to write the deprecated `sproutboat.jsonc`, so the first `check` after `init` warned about the file `init` had just made. They now write a Wrangler-shaped `wrangler.jsonc` (`compatibility_date` is the floor, 2026-11-22, so handlers get `(request, env, ctx)`); the template READMEs say how to run them on Cloudflare. Existing `sproutboat.jsonc` projects are untouched and keep working.
+- **`versions` and `rollback` say plainly that a Sproutboat Cloud has no version history yet.** They only ever worked against a self-hosted Community server; on a Cloud they ended in `404 not found`. They now stop before any request with one line that names `sproutboat deployments list` and says to check out the code you want live and deploy it again, and `--help` and the README mark them as self-hosted Community only. A Cloud rollback needs the build's assets to be kept after the next deploy, and they are not (they are removed once nothing live refers to them).
+- **A deploy warns about a declared secret that has no value.** A name in `secrets.required` (or the legacy `secrets` list) that the app does not hold and `--secrets-file` does not set used to deploy silently and throw `secret not set` at the first request that read it. The deploy now prints a warning naming it and the two ways to set it. It is a warning, not a refusal, because `secrets put` needs the app to exist, so a first deploy can only set its secrets with `--secrets-file` or just after. With a key that lacks `secret:list` nothing is known, so nothing is claimed.
+
 ## [0.69.0] - 2026-11-29
 
 Pins: `@sproutboat/emit` ^0.1.1 (accepts the `exports` metadata field of Alchemy's Cloudflare provider); no other pin moves. Needs a Cloud that carries the emit unit (production has it since 2026-11-29); an older Cloud is handled by the fallback below.

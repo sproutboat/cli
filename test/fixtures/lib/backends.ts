@@ -7,7 +7,8 @@ import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Harness, type HarnessError } from "./harness";
 import { loadPrelude, wrapNativeFetchHandler, type Bindings } from "../../../src/compile";
-import { parseConfig, resourceRefs, type SproutboatConfig } from "../../../src/config";
+import { resourceRefs, type SproutboatConfig } from "../../../src/config";
+import { loadProjectConfig } from "./projects";
 import { createBroker, listen } from "../../../src/broker";
 import { walkAssets, type AssetManifest } from "../../../src/assets";
 import { buildStandalone } from "../../../src/standalone-build";
@@ -63,7 +64,7 @@ function startUpstream() {
 }
 
 function readConfig(dir: string): SproutboatConfig {
-  const parsed = parseConfig(readFileSync(join(dir, "sproutboat.jsonc"), "utf8"));
+  const parsed = loadProjectConfig(dir);
   if (!parsed.ok) throw new Error("bad fixture config: " + parsed.errors.join("; "));
   return parsed.value;
 }

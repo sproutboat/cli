@@ -1,0 +1,12 @@
+{
+  "name": "jobs",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-22",
+  "kv_namespaces": [{ "binding": "STATE" }],
+  "queues": {
+    "producers": [{ "binding": "JOBS", "queue": "jobs" }],
+    "consumers": [{ "queue": "jobs" }],
+  },
+  // Every hour, on the hour (UTC).
+  "triggers": { "crons": ["0 * * * *"] },
+}

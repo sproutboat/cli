@@ -2,11 +2,11 @@
 
 A static front end and its API in one Worker: the files in `public/` are served as they are, and `/api/*` goes to the handler. The page is a small sign-up form that stores addresses in KV.
 
-It is standard Cloudflare Workers TypeScript: the same files run on Cloudflare unchanged. `Env` comes from `worker-configuration.d.ts`, which `sproutboat types` writes from `sproutboat.jsonc`; run it again after you change the bindings.
+It is standard Cloudflare Workers TypeScript: the same files run on Cloudflare unchanged. `Env` comes from `worker-configuration.d.ts`, which `sproutboat types` writes from `wrangler.jsonc`; run it again after you change the bindings.
 
 ## What it shows
 
-- `assets` with `run_sprout_first: ["/api/*"]`: the handler runs first for the API routes, so a file can never shadow one, and every other path is a file.
+- `assets` with `run_worker_first: ["/api/*"]`: the handler runs first for the API routes, so a file can never shadow one, and every other path is a file.
 - `env.ASSETS.fetch(request)` to hand a request on to the files, and `not_found_handling: "404-page"` to answer a path with no file with `public/404.html` and a 404.
 - A form that posts JSON to the same origin, with no CORS to set up.
 - KV for the list: one key per address, so a repeated sign-up is a read and not a write, and a counter that cannot lose an update because there is none.
@@ -55,8 +55,8 @@ sproutboat login
 sproutboat deploy                    # prints https://site-api.<team>.sproutboat.app
 ```
 
-The first deploy creates the KV namespace and writes its id into `sproutboat.jsonc`; commit that change.
+The first deploy creates the KV namespace.
 
-## Moving to Wrangler
+## Running it on Cloudflare
 
-The config is `sproutboat.jsonc` today. It uses only keys that exist in a `wrangler.jsonc` with the same meaning (`name`, `main`, `compatibility_date`, `kv_namespaces`, `assets`), and nothing in `src/` is Sproutboat-specific, so converting is mechanical. Two spellings change: `kv_namespaces` becomes a list of `{ binding, id }`, and `run_sprout_first` becomes `run_worker_first`. Sproutboat is making `wrangler.jsonc` a native config; `sproutboat migrate` will then do the conversion for you.
+The config is a plain `wrangler.jsonc` (`name`, `main`, `compatibility_date`, `kv_namespaces`, `assets`), and nothing in `src/` is Sproutboat-specific. To run it on Cloudflare, create the KV namespace there and add its `id` to the `kv_namespaces` entry.

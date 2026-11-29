@@ -237,6 +237,28 @@ describe("deployments on self-hosted Community", () => {
   });
 });
 
+describe("versions and rollback on the Cloud", () => {
+  test("both say plainly that the Cloud has no version history yet and name what works; neither calls a versions route", async () => {
+    await withCloud({}, async (cloud, dir) => {
+      await deploy(dir, cloud, 2);
+      const before = cloud.calls.length;
+      for (const args of [
+        ["versions", "list"],
+        ["versions", "view", "bld_1"],
+        ["rollback", "bld_1"],
+      ]) {
+        const run = await cli(dir, args, env(cloud.url));
+        expect(run.code, args.join(" ")).toBe(1);
+        expect(run.stderr).toContain(`${args[0]} is not available on Sproutboat Cloud yet`);
+        expect(run.stderr).toContain("sproutboat deployments list");
+      }
+      expect(cloud.calls.slice(before).filter((c) => /versions|rollback|activate|deployments/.test(c.path))).toEqual(
+        [],
+      );
+    });
+  });
+});
+
 describe("global flags and unknown options", () => {
   test("--profile, --api-url=<url>, -c and --cwd all reach the right app and endpoint", async () => {
     await withCloud({}, async (cloud, dir) => {
