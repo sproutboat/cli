@@ -1,5 +1,6 @@
 import { withoutNotice } from "./test-notice";
-import { WORKERS_COMPAT_FLOOR } from "./wrangler-config";
+import { CURRENT_COMPAT_DATE } from "./wrangler-config";
+import { PROCESS_GLOBAL_DATE } from "./bundle";
 import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -96,8 +97,9 @@ test("init scaffolds a wrangler.jsonc with the current compatibility date, and t
     // The deprecated sproutboat.jsonc is not written: `check` used to warn about the file `init` had just made.
     expect(await Bun.file(join(directory, "hello", "sproutboat.jsonc")).exists()).toBe(false);
     const config = JSON.parse(await Bun.file(join(directory, "hello", "wrangler.jsonc")).text());
-    // The starter uses the date from which handlers get (request, env, ctx) and bindings behave like Workers, so `check` has nothing to say about it.
-    expect(config.compatibility_date).toBe(WORKERS_COMPAT_FLOOR);
+    // The starter uses the newest date the CLI knows, from which handlers get (request, env, ctx) and bindings behave like Workers, so `check` has nothing to say about it.
+    expect(config.compatibility_date).toBe(CURRENT_COMPAT_DATE);
+    expect(CURRENT_COMPAT_DATE >= PROCESS_GLOBAL_DATE).toBe(true); // the newest gate the CLI knows
     const handler = await Bun.file(join(directory, "hello", "src", "index.js")).text();
     expect(handler).toContain("fetch(request, env, ctx)");
     const check = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), "check", join(directory, "hello")], {

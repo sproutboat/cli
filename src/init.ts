@@ -6,7 +6,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { parseWranglerConfig, WORKERS_COMPAT_FLOOR } from "./wrangler-config";
+import { CURRENT_COMPAT_DATE, parseWranglerConfig } from "./wrangler-config";
 import {
   detectPackageManager,
   installCommand,
@@ -86,7 +86,7 @@ export function templateListing(): string {
 const helloConfig = (name: string) => `{
   "name": "${name}",
   "main": "src/index.js",
-  "compatibility_date": "${WORKERS_COMPAT_FLOOR}"
+  "compatibility_date": "${CURRENT_COMPAT_DATE}"
 }
 `;
 const helloHandler = `export default {
