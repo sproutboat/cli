@@ -10,6 +10,10 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+## [0.72.0] - 2026-12-01
+
+The CLI works with a Sproutboat Cloud only (the Community endpoint kind is removed), `kv`, `r2`, `d1` and `queues` use Wrangler 4's spellings and `kv key`, `kv bulk`, `r2 object` and `d1 execute` print what Wrangler 4.170.0 prints (breaking: local dev storage by default, `--remote` is the deployed store), and `secrets.required` is enforced by `deploy`. **Deploy the Cloud first:** a Cloud that predates `secrets.required` refuses the key by name, and the CLI stops rather than send the deploy without the guard. Pins: `@sproutboat/runtime` ^0.51.5 (a bound secret with no value reads `undefined`, an empty one `""`), `@sproutboat/toolchain` ^0.31.1 (Porffor patches P18 and P19), `@sproutboat/wire` 0.23.3; `@sproutboat/emit` ^0.1.1 as in 0.71.0.
+
 ### Added
 
 - **`secrets.required` (Wrangler's list of secrets a Worker cannot run without) is enforced.** In a `wrangler.jsonc` or `wrangler.toml` (each `env.<name>` says its own list; it is not inherited), `deploy` stops before anything is built or uploaded when a required name is neither stored on the app nor in `--secrets-file`, with Wrangler's message ("The following required secrets have not been set: ..."; a first deploy, which has no app to put a secret on, is told to use `--secrets-file`; an empty value in the file counts, as in Wrangler). An unset secret reads `undefined` (as on Cloudflare), so app code can fail open; this is the guard. The list is sent in the spec (`required_secrets`; `deploy --prepare-out` writes it into spec.json for a Git push), so the Cloud refuses the same deploy from any client, and refuses `secrets delete` of a name the live version requires (a deploy that no longer lists it lifts that). `dev` follows `wrangler dev`: with `secrets` in the config (`secrets: {}` counts) only the required names (and a name that overrides a var) are read from `.dev.vars` or `.env`, the process environment is read in the `.env` branch and a non-empty value there beats the file's (as `CLOUDFLARE_INCLUDE_PROCESS_ENV=true` does for a declared name without `secrets`), and a missing one warns "Missing required secrets: ...". `types` already writes the required names of the `--env` asked for (differences from `wrangler types`: with no `secrets` anywhere this CLI does not infer secret names from `.dev.vars`, and with environments but no `--env` it writes the top-level interface, where Wrangler writes one per environment). `deploy --dry-run` never fails on a missing required secret (it warns), as in Wrangler. `--secrets-file` takes JSON `{"NAME": "value"}` as well as dotenv (a null leaves the name out), and an empty value is sent and counts as set, as in Wrangler (a deploy used to skip it with a warning). The `--module` / `--sproutd` upload always sends the list, so one that stops requiring clears it. With no `secret:list` permission the deploy goes up and the Cloud's answer is shown in the same words. The legacy `sproutboat.jsonc` `secrets` list stays a warning. **Deploy the Cloud first:** one that predates the rule refuses the key by name, and the CLI stops rather than send the deploy without the guard.
@@ -2119,7 +2123,8 @@ its own package.
 - Renamed the package to `sproutboat` (was `@sproutboat/cli`); dropped the
   `sprout` bin alias in favour of a user-defined shell alias.
 
-[Unreleased]: https://github.com/sproutboat/cli/compare/v0.71.0...HEAD
+[Unreleased]: https://github.com/sproutboat/cli/compare/v0.72.0...HEAD
+[0.72.0]: https://github.com/sproutboat/cli/compare/v0.71.0...v0.72.0
 [0.71.0]: https://github.com/sproutboat/cli/compare/v0.70.0...v0.71.0
 [0.70.0]: https://github.com/sproutboat/cli/compare/v0.69.0...v0.70.0
 [0.69.0]: https://github.com/sproutboat/cli/compare/v0.68.0...v0.69.0
