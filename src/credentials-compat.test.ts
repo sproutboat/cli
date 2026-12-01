@@ -70,7 +70,7 @@ const team = (slug: string, token: string) => ({
 
 describe("an older CLI after the new one writes", () => {
   test("login: the active endpoint and its token", async () => {
-    await saveToken(LOCAL, "community-token", "community");
+    await saveToken(LOCAL, "community-token");
     await saveTeam(CLOUD, "acme", team("acme", "cloud-token"));
     const old = await oldView();
     expect(old.active).toBe(LOCAL);
@@ -174,7 +174,7 @@ describe("migration from version 1", () => {
   const v1 = JSON.stringify({
     version: 1,
     activeApiUrl: LOCAL,
-    profiles: { [LOCAL]: { token: "community-token", kind: "community" }, [CLOUD]: { token: "cloud-token" } },
+    profiles: { [LOCAL]: { token: "community-token" }, [CLOUD]: { token: "cloud-token" } },
   });
 
   test("reading rewrites nothing; the default profile is the active endpoint", async () => {
@@ -275,9 +275,17 @@ describe("through the CLI", () => {
     Bun.serve({
       port: 0,
       fetch(request) {
-        if (new URL(request.url).pathname === "/api/account")
-          return request.headers.get("x-api-key") === `${username}-token`
-            ? Response.json({ profile: { username }, user: { email: `${username}@example.com` } })
+        const path = new URL(request.url).pathname;
+        if (path === "/v1/config") return Response.json({ ingress: { domain: "example.test" } });
+        if (path === "/v1/keys/self" && request.method === "DELETE") return new Response(null, { status: 204 });
+        if (path === "/v1/whoami")
+          return request.headers.get("authorization") === `Bearer ${username}-token`
+            ? Response.json({
+                organization: "org_1",
+                organization_slug: username,
+                organization_name: username,
+                key: { id: "k", name: "CLI" },
+              })
             : new Response("no", { status: 401 });
         return new Response("not found", { status: 404 });
       },
@@ -306,7 +314,7 @@ describe("through the CLI", () => {
       JSON.stringify({
         version: 1,
         activeApiUrl: A,
-        profiles: { [A]: { token: "alice-token", kind: "community" }, [B]: { token: "bob-token", kind: "community" } },
+        profiles: { [A]: { token: "alice-token", kind: "cloud" }, [B]: { token: "bob-token", kind: "cloud" } },
       }),
     );
   });
@@ -351,8 +359,8 @@ describe("through the CLI", () => {
 
     // commands that only read, with --profile: nothing changes for an older CLI
     const before = await readFile(join(configDir, "sproutboat", "credentials.json"), "utf8");
-    expect((await cli(["whoami", "--profile", "bob"])).stdout).toContain("account   bob");
-    const dry = await cli(["deploy", project, "--profile", "bob", "--dry-run", "--artifact", join(cliRoot, "missing")]);
+    expect((await cli(["whoami", "--profile", "bob"])).stdout).toContain("team      bob");
+    const dry = await cli(["deploy", project, "--profile", "bob", "--dry-run"]);
     expect(dry.stdout).toContain(`endpoint  ${B}`);
     expect(await readFile(join(configDir, "sproutboat", "credentials.json"), "utf8")).toBe(before);
 

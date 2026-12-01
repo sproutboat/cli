@@ -1,7 +1,7 @@
 /**
  * Which endpoint and stored profile a command talks to: the flags (`--api-url`, `--profile`), then the environment, then
  * the machine's active profile, then the default endpoint. A flag beats the other kind of variable. A profile fixes its
- * endpoint, so a profile next to a different URL is an error, never a quiet pick: a stored Community login must not deploy there.
+ * endpoint, so a profile next to a different URL is an error, never a quiet pick: a stored login must not deploy there.
  */
 import { PROFILE_NAME } from "./credentials";
 

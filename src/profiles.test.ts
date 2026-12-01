@@ -38,7 +38,7 @@ const v1File = (activeApiUrl: string | undefined) =>
     version: 1,
     activeApiUrl,
     profiles: {
-      [LOCAL]: { token: "community-token", kind: "community" },
+      [LOCAL]: { token: "community-token" },
       [CLOUD]: {
         token: "cloud-token",
         kind: "cloud",
@@ -92,7 +92,7 @@ describe("migrating the credentials written before profiles", () => {
 
   test("a stored profile round-trips", async () => {
     await saveToken(CLOUD, "t1", "cloud");
-    await saveToken(LOCAL, "t2", "community");
+    await saveToken(LOCAL, "t2");
     expect((await listProfiles()).map((entry) => [entry.name, entry.active])).toEqual([
       ["default", true],
       ["localhost-8787", false],

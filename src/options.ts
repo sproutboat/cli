@@ -48,8 +48,8 @@ export const COMMAND_OPTIONS = {
   },
   toolchain: { flag: ["--json"] },
   deploy: {
-    value: ["--account", "--artifact", "--module", "--sproutd", "--generation", "--secrets-file", "--prepare-out"],
-    flag: ["--dry-run", "--no-wait", "--no-provision", "--allow-legacy-env"],
+    value: ["--account", "--module", "--sproutd", "--generation", "--secrets-file", "--prepare-out"],
+    flag: ["--dry-run", "--no-wait", "--allow-legacy-env"],
   },
   versions: {},
   deployments: {

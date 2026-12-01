@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import {
   formatDeployment,
   formatStatus,
-  parseCommunityVersions,
   parseDeployments,
   parseDeploymentsArgs,
   parseLive,
@@ -114,15 +113,6 @@ test("status says what is live, whether a host applied it, and what is not deplo
     "failed (module failed to load)",
   );
   expect(formatStatus("hello", null, undefined)).toContain("hello is not deployed yet");
-});
-
-test("Community versions are parsed from the project's deployments", () => {
-  expect(
-    parseCommunityVersions([
-      { id: "d1", artifact: "a".repeat(64), deployedAt: "2026-11-01", active: true },
-      { id: "d2" },
-    ]),
-  ).toEqual([{ id: "d1", artifact: "a".repeat(64), deployedAt: "2026-11-01", active: true }]);
 });
 
 test("tail summaries for each end state", () => {

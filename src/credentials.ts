@@ -3,11 +3,12 @@ import { homedir, platform } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { isString, jsonObject } from "./json";
 
-export type EndpointKind = "cloud" | "community";
+/** Only a Sproutboat Cloud has a kind. A profile stored by an older CLI for a self-hosted Community server has none: `logout` still forgets it. */
+export type EndpointKind = "cloud";
 
 export type StoredTeam = { token: string; id: string; name: string; role: string; keyId: string; keyName: string };
 
-/** One named profile: an endpoint, its credential and the default team. `token` is the default team's key (or the only credential of a Community endpoint). */
+/** One named profile: an endpoint, its credential and the default team. `token` is the default team's key. */
 export type Profile = {
   apiUrl: string;
   token: string;
@@ -61,7 +62,7 @@ function parseCredential(value: JsonValue | undefined): Credential | undefined {
     const team = parseTeam(teamValue);
     if (team) teams[slug] = team;
   }
-  const kind = input.kind === "cloud" || input.kind === "community" ? input.kind : undefined;
+  const kind = input.kind === "cloud" ? input.kind : undefined;
   return { token, kind, team: str(input.team), teams };
 }
 

@@ -1,7 +1,6 @@
 /**
- * `sproutboat deployments list | status | tail <id>`. On the Cloud a deployment is a build, and `tail` follows one build's
- * event stream server-side (what a deploy detached with Ctrl-C needs). On Community it is a version of the project, and
- * there is nothing to follow.
+ * `sproutboat deployments list | status | tail <id>`. A deployment is a build, and `tail` follows one build's
+ * event stream server-side (what a deploy detached with Ctrl-C needs).
  */
 import { makeCall, parseBuildView, type BuildView, type CloudCredentials } from "./cloud-deploy";
 import { isSafeInteger, isString, jsonObject, type JsonObject } from "./json";
@@ -145,27 +144,6 @@ export function formatStatus(project: string, live: Live | null, latest: CloudDe
   return lines.join("\n");
 }
 
-export type CommunityVersion = { id: string; artifact: string; deployedAt: string; active: boolean };
-
-export function parseCommunityVersions(value: JsonObject[]): CommunityVersion[] {
-  return value.flatMap((item) =>
-    isString(item.id) && isString(item.artifact) && isString(item.deployedAt)
-      ? [{ id: item.id, artifact: item.artifact, deployedAt: item.deployedAt, active: item.active === true }]
-      : [],
-  );
-}
-
-export function formatCommunityVersion(item: CommunityVersion): string {
-  return [
-    `${bold("Deployment:")}  ${item.id}${item.active ? `  ${ok("active")}` : ""}`,
-    `Created:     ${item.deployedAt}`,
-    `Artifact:    ${item.artifact.slice(0, 12)}`,
-  ].join("\n");
-}
-
-export const COMMUNITY_TAIL =
-  "deployments tail is not supported on self-hosted Community: a deploy there finishes before `sproutboat deploy` returns, so there is nothing to follow (see `sproutboat versions list` for past deploys)";
-
 export function tailSummary(view: BuildView): string {
   if (view.state === "ready")
     return `${ok("ready")}${view.recordGeneration !== undefined ? `; record generation ${view.recordGeneration}` : ""}`;
@@ -174,7 +152,7 @@ export function tailSummary(view: BuildView): string {
 }
 
 /**
- * `versions` and `rollback` read and write a Community server's version history. A Cloud has no such routes yet: its deployments are builds, and a build's
+ * `versions` and `rollback` were a self-hosted server's version history. A Cloud has no such routes yet: its deployments are builds, and a build's
  * assets are not kept after the next deploy, so re-activating an old one could not put the whole app back. Say so, and name what works.
  */
 export function cloudNoVersions(command: "versions" | "rollback"): string {

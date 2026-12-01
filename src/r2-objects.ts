@@ -1,7 +1,6 @@
 /**
- * `sproutboat r2 object get | put | delete <bucket>/<key>`, with Wrangler's flags. On a Cloud endpoint `<bucket>` is the
- * binding name and the object lives in the app's own bucket on its host; self-hosted Community can read an object but
- * has no route to write or delete one (its 404 is reported as not supported yet).
+ * `sproutboat r2 object get | put | delete <bucket>/<key>`, with Wrangler's flags. `<bucket>` is the
+ * binding name and the object lives in the app's own bucket on its host.
  */
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -202,7 +201,6 @@ export type ObjectIo = {
 };
 
 export type ObjectTarget = {
-  community: boolean;
   bucket: string;
   app: string;
   request(
@@ -215,16 +213,6 @@ export type ObjectTarget = {
 async function explain(target: ObjectTarget, response: Response, method: string, key: string): Promise<never> {
   const text = await response.text().catch(() => "");
   const body = parseBody(text);
-  if (target.community) {
-    if (response.status === 404) {
-      if (method !== "GET")
-        throw new CloudError(
-          `${method === "PUT" ? "writing" : "deleting"} R2 objects is not supported on self-hosted Community yet (this endpoint has no such route); read-only: r2 object get`,
-        );
-      throw new CloudError(isString(body?.error) ? `${key}: not found` : `no R2 bucket "${target.bucket}"`);
-    }
-    throw new CloudError(explainApiFailure(response.status, text, false));
-  }
   const message = dataErrorMessage(
     { status: response.status, body, headers: response.headers },
     { project: target.app, product: "R2", noun: "bucket", name: target.bucket, write: method !== "GET" },
@@ -319,7 +307,6 @@ export async function deleteObject(target: ObjectTarget, key: string, io: Object
  */
 export function cloudTarget(apiUrl: string, token: string, app: string, bucket: string): ObjectTarget {
   return {
-    community: false,
     bucket,
     app,
     request: (method, key, init = {}) => {
@@ -333,20 +320,5 @@ export function cloudTarget(apiUrl: string, token: string, app: string, bucket: 
         decompress: false,
       });
     },
-  };
-}
-
-export function communityTarget(apiUrl: string, token: string, app: string, bucket: string, id: string): ObjectTarget {
-  return {
-    community: true,
-    bucket,
-    app,
-    request: (method, key, init = {}) =>
-      fetch(`${apiUrl}/api/r2/${id}/objects/${encodeURIComponent(key)}`, {
-        method,
-        headers: { "x-api-key": token, ...init.headers },
-        body: init.body === undefined ? undefined : init.body,
-        decompress: false,
-      }),
   };
 }

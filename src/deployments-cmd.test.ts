@@ -198,42 +198,31 @@ describe("deployments on the Cloud", () => {
   });
 });
 
-describe("deployments on self-hosted Community", () => {
-  async function withCommunity(run: (url: string, dir: string) => Promise<void>) {
+describe("an endpoint that is not a Cloud", () => {
+  test("every deployments subcommand names the problem and does not call a project route", async () => {
+    const calls: string[] = [];
     const server = Bun.serve({
       port: 0,
       fetch(request) {
-        const url = new URL(request.url);
-        if (url.pathname === "/api/projects/hello/deployments")
-          return Response.json([
-            { id: "d2", artifact: "b".repeat(64), deployedAt: "2026-11-02T00:00:00Z", active: true },
-            { id: "d1", artifact: "a".repeat(64), deployedAt: "2026-11-01T00:00:00Z", active: false },
-          ]);
+        calls.push(new URL(request.url).pathname);
         return new Response("not found", { status: 404 });
       },
     });
     try {
-      await run(`http://127.0.0.1:${server.port}`, project());
+      const env = { SPROUTBOAT_API_URL: `http://127.0.0.1:${server.port}`, SPROUTBOAT_TOKEN: "tok" };
+      for (const args of [
+        ["deployments", "list"],
+        ["deployments", "status"],
+        ["deployments", "tail", "d2"],
+      ]) {
+        const run = await cli(project(), args, env);
+        expect(run.code, args.join(" ")).toBe(1);
+        expect(run.stderr).toContain("is not a Sproutboat Cloud endpoint");
+      }
+      expect(calls.filter((path) => path.startsWith("/api/"))).toEqual([]);
     } finally {
       server.stop(true);
     }
-  }
-  const community = (url: string) => ({ SPROUTBOAT_API_URL: url, SPROUTBOAT_TOKEN: "tok" });
-
-  test("list and status read the project's versions; tail has nothing to follow", async () => {
-    await withCommunity(async (url, dir) => {
-      const list = await cli(dir, ["deployments", "list"], community(url));
-      expect(list.code).toBe(0);
-      expect(list.stdout).toContain("d2  ✓ active");
-      expect(list.stdout).toContain("d1");
-      expect(JSON.parse((await cli(dir, ["deployments", "status", "--json"], community(url))).stdout)).toMatchObject({
-        id: "d2",
-        active: true,
-      });
-      const tail = await cli(dir, ["deployments", "tail", "d2"], community(url));
-      expect(tail.code).toBe(1);
-      expect(tail.stderr).toContain("not supported on self-hosted Community");
-    });
   });
 });
 

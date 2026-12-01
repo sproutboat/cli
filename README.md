@@ -110,9 +110,9 @@ preselects the team on the approval page.
 - **Which target.** Like Wrangler, there is one target, chosen by your
   credentials: the endpoint you are logged in to (`--api-url`, then
   `SPROUTBOAT_API_URL`, then the saved active endpoint, then the default).
-  The CLI asks the endpoint what it is (`GET /v1/config`) and deploys the Cloud
-  way to a Cloud and the Community way to a self-hosted box. There is no
-  `--cloud` flag.
+  The CLI asks the endpoint what it is (`GET /v1/config`) and works with a
+  Sproutboat Cloud only: any other endpoint is refused, and a self-hosted
+  Community server is no longer supported. There is no `--cloud` flag.
 - **CI.** `SPROUTBOAT_API_TOKEN` (an account API key, like `CLOUDFLARE_API_TOKEN`)
   always wins over a stored login. `SPROUTBOAT_TOKEN` is the older name. With no
   terminal and no token, `deploy` fails and names `SPROUTBOAT_API_TOKEN`; in a
@@ -172,7 +172,7 @@ preselects the team on the approval page.
   `PATCH /v1/apps/<app>/secrets`, and the deploy waits for that newer
   generation. On a first deploy the app is briefly live before its secrets
   land, and `--secrets-file` cannot be combined with `--no-wait`. A deploy never reads `.dev.vars` on its
-  own (the Community deploy does not either): name the file. Production
+  own: name the file. Production
   values do not belong in `.dev.vars`; keep a separate file.
 - **Service bindings.** `services: [{ "binding": "PEER", "service": "quote-service" }]`
   binds to the Cloud app of that name in the same team. `deploy` looks the app
@@ -196,8 +196,8 @@ preselects the team on the approval page.
   `deploy --dry-run` lists what would be sent. Storage itself is created by the host on first
   use and survives deploys.
 
-For self-hosted (Community) endpoints, `login` keeps the browser flow, and for
-CI or an agent you can skip it and set `SPROUTBOAT_API_URL` + `SPROUTBOAT_API_TOKEN`.
+A profile an older CLI stored for a self-hosted Community server stays in your
+config; `sproutboat logout --api-url <url>` forgets it.
 
 ## Commands
 
@@ -209,7 +209,7 @@ The everyday loop:
 | `dev [--port <n>] [--ip <address>]` | Run it here against a real broker, rebuilding on save; `--ip 0.0.0.0` makes it reachable on your network |
 | `deploy` | Build, provision bindings, upload, wait until the URL serves |
 | `tail [filters]` | Live request events, console output and exceptions, like `wrangler tail` |
-| `rollback <id>` | Re-activate a previous version (self-hosted Community; not on Cloud yet) |
+| `rollback <id>` | Re-activate a previous version (not on Cloud yet) |
 
 Then `check`, `build`, `versions`, `delete`, `login` / `logout` / `whoami`, and
 one command per storage product — `kv`, `d1`, `r2`, `queues`, `secrets`,

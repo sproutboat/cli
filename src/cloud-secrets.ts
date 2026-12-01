@@ -146,7 +146,7 @@ export async function deleteCloudSecret(
 
 /**
  * The values of `deploy --secrets-file <file>`: a `.dev.vars` or `.env` file, read with `dev`'s dotenv parser. Only the
- * file named is read; `.dev.vars` is never picked up implicitly on a deploy, as with the Community deploy. Names
+ * file named is read; `.dev.vars` is never picked up implicitly on a deploy, as with a Wrangler deploy. Names
  * only in every message.
  */
 export async function readSecretsFile(path: string): Promise<{ values: Record<string, string>; warnings: string[] }> {

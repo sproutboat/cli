@@ -157,28 +157,30 @@ describe("secret bulk", () => {
   });
 });
 
-describe("self-hosted Community", () => {
-  test("bulk is one call per name and says it applies on the next deploy", async () => {
+describe("an endpoint that is not a Cloud", () => {
+  test("put, bulk and list are refused without a request to the project's secrets", async () => {
     const calls: string[] = [];
     const server = Bun.serve({
       port: 0,
       async fetch(request) {
-        const url = new URL(request.url);
-        if (url.pathname === "/v1/config") return new Response("not found", { status: 404 });
-        calls.push(`${request.method} ${url.pathname}`);
-        return Response.json({ ok: true });
+        calls.push(`${request.method} ${new URL(request.url).pathname}`);
+        return new Response("not found", { status: 404 });
       },
     });
     try {
       const dir = project();
       writeFileSync(join(dir, "s.json"), `{ "A_KEY": "1", "B_KEY": null }`);
-      const run = await cli(dir, ["secret", "bulk", "s.json", "--no-deploy"], {
-        SPROUTBOAT_API_URL: `http://127.0.0.1:${server.port}`,
-        SPROUTBOAT_TOKEN: "tok",
-      });
-      expect(run.code).toBe(0);
-      expect(calls).toEqual(["PUT /api/projects/hello/secrets/A_KEY", "DELETE /api/projects/hello/secrets/B_KEY"]);
-      expect(run.stdout).toContain("applies them on the next deploy or restart of the app");
+      const env = { SPROUTBOAT_API_URL: `http://127.0.0.1:${server.port}`, SPROUTBOAT_TOKEN: "tok" };
+      for (const args of [
+        ["secret", "bulk", "s.json", "--no-deploy"],
+        ["secrets", "put", "A_KEY", "--value", "1"],
+        ["secrets", "list"],
+      ]) {
+        const run = await cli(dir, args, env);
+        expect(run.code, args.join(" ")).toBe(1);
+        expect(run.stderr).toContain("is not a Sproutboat Cloud endpoint");
+      }
+      expect(calls.filter((call) => call.includes("/api/"))).toEqual([]);
     } finally {
       server.stop(true);
     }
@@ -240,28 +242,23 @@ describe("global flags and unknown options", () => {
     });
   });
 
-  test("--api-url reaches a Community control plane for put as well as bulk", async () => {
-    const calls: string[] = [];
-    const server = Bun.serve({
-      port: 0,
-      fetch(request) {
-        const url = new URL(request.url);
-        if (url.pathname === "/v1/config") return new Response("not found", { status: 404 });
-        calls.push(`${request.method} ${url.pathname}`);
-        return Response.json({ ok: true });
-      },
-    });
+  test("--api-url reaches the Cloud it names for put as well as bulk", async () => {
+    const cloud = startFakeCloud({ appExists: true });
     try {
       const dir = project();
-      const run = await cli(
+      writeFileSync(join(dir, "s.json"), `{ "B_KEY": "2" }`);
+      const env = { SPROUTBOAT_API_URL: "", SPROUTBOAT_TOKEN: FAKE_KEY };
+      const put = await cli(
         dir,
-        ["secrets", "put", "A_KEY", "--value", "1", "--api-url", `http://127.0.0.1:${server.port}`],
-        { SPROUTBOAT_API_URL: "", SPROUTBOAT_TOKEN: "tok" },
+        ["secrets", "put", "A_KEY", "--value", "1", "--no-deploy", "--api-url", cloud.url],
+        env,
       );
-      expect(run.code, run.stderr).toBe(0);
-      expect(calls).toEqual(["PUT /api/projects/hello/secrets/A_KEY"]);
+      expect(put.code, put.stderr).toBe(0);
+      const bulk = await cli(dir, ["secrets", "bulk", "s.json", "--no-deploy", "--api-url", cloud.url], env);
+      expect(bulk.code, bulk.stderr).toBe(0);
+      expect(cloud.secrets).toMatchObject({ A_KEY: "1", B_KEY: "2" });
     } finally {
-      server.stop(true);
+      cloud.stop();
     }
   });
 });

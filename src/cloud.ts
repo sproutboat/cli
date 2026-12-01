@@ -47,15 +47,23 @@ async function fetchOrExplain(apiUrl: string, url: string, init: RequestInit): P
   }
 }
 
+/** What a command says when the endpoint is not a Sproutboat Cloud. */
+export function notCloudMessage(apiUrl: string): string {
+  return `${apiUrl} is not a Sproutboat Cloud endpoint. This CLI works with Sproutboat Cloud only: self-hosted Community servers are retired and no longer supported. \`sproutboat logout --api-url ${apiUrl}\` forgets a stored login for it`;
+}
+
+export class NotCloudError extends CloudError {}
+
 /**
- * Cloud or Community? The Cloud answers GET /v1/config; the Community control plane has no such route.
- * Throws when the endpoint cannot be reached at all.
+ * Is this a Cloud? The Cloud answers GET /v1/config with its ingress; anything else is not one.
+ * Throws a NotCloudError for an endpoint that answers but is not a Cloud, and a CloudError when it cannot be reached at all.
  */
 export async function detectKind(apiUrl: string): Promise<EndpointKind> {
   const response = await fetchOrExplain(apiUrl, `${apiUrl}/v1/config`, { signal: AbortSignal.timeout(8000) });
-  if (!response.ok) return "community";
+  if (!response.ok) throw new NotCloudError(notCloudMessage(apiUrl));
   const body = parseBody(await response.text());
-  return body !== undefined && "ingress" in body ? "cloud" : "community";
+  if (body !== undefined && "ingress" in body) return "cloud";
+  throw new NotCloudError(notCloudMessage(apiUrl));
 }
 
 export type DeviceLoginResult = { token: string; keyId: string; keyName: string; slug: string; team: StoredTeam };
