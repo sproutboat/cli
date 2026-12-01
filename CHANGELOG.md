@@ -10,6 +10,10 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+### Changed
+
+- **A Cloud build that ends in `abi_rejected` prints the Cloud's whole explanation, a sentence to a line,** instead of one headline: what differs from the generation, the shared units when the builder reports them, the likely cause, and that no CLI version causes it (the shared runtime of an app is the generation's own, whichever CLI emitted the app). Every other failure keeps its one-line headline.
+
 ## [0.71.0] - 2026-11-29
 
 `check` and `deploy` refuse a `wrangler.jsonc` handler that reads `env` as a global (`--allow-legacy-env` turns it back into a warning). Pins: no pin moves (`@sproutboat/emit` ^0.1.1, `@sproutboat/runtime` ^0.51.4, `@sproutboat/toolchain` ^0.31.0, `@sproutboat/wire` 0.23.2 as in 0.70.0).
