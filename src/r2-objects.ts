@@ -1,6 +1,6 @@
 /**
- * `sproutboat r2 object get | put | delete <bucket>/<key>`, with Wrangler's flags. `<bucket>` is the
- * binding name and the object lives in the app's own bucket on its host.
+ * `r2 object get | put | delete <bucket>/<key>`, with Wrangler's flags: local dev storage unless `--remote`. On a Cloud
+ * `<bucket>` is a binding name and the object lives in the app's own bucket on its host.
  */
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -9,10 +9,10 @@ import { dataErrorMessage } from "./data-errors";
 import { isString } from "./json";
 import { dim, ok } from "./style";
 
-export const GET_USAGE = "r2 object get <bucket>/<key> [--file <path> | --pipe]";
-export const PUT_USAGE =
-  "r2 object put <bucket>/<key> (--file <path> | --pipe) [--content-type <type>] [--cache-control <v>] [--content-disposition <v>] [--content-encoding <v>] [--content-language <v>] [--expires <date>]";
-export const DELETE_USAGE = "r2 object delete <bucket>/<key>";
+const WHERE = "[--local | --remote] [--persist-to <dir>]";
+export const GET_USAGE = `r2 object get <bucket>/<key> [--file <path> | --pipe] ${WHERE}`;
+export const PUT_USAGE = `r2 object put <bucket>/<key> (--file <path> | --pipe) [--content-type <type>] [--cache-control <v>] [--content-disposition <v>] [--content-encoding <v>] [--content-language <v>] [--expires <date>] ${WHERE}`;
+export const DELETE_USAGE = `r2 object delete <bucket>/<key> ${WHERE}`;
 /** What one object may be through the Cloud API (a PUT is refused over it before any host is called). */
 export const OBJECT_MAX_BYTES = 64 * 1024 * 1024;
 export const KEY_MAX_BYTES = 1024;
@@ -36,6 +36,10 @@ export type ObjectFlags = {
   cacheControl?: string;
   expires?: string;
   account?: string;
+  /** `--remote`: the Cloud's bucket. Without it, local dev storage. */
+  remote?: boolean;
+  /** `--persist-to <dir>`: the local state directory, in place of .sproutboat/dev. */
+  persistTo?: string;
 };
 
 export type ObjectPath = { bucket: string; key: string };
@@ -99,7 +103,8 @@ export async function readCapped(
 }
 
 export function parseObjectArgs(args: readonly string[], usage: string) {
-  const flags: ObjectFlags = { pipe: false };
+  const flags: ObjectFlags = { pipe: false, remote: false };
+  let local = false;
   const positional: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
@@ -148,23 +153,27 @@ export function parseObjectArgs(args: readonly string[], usage: string) {
         flags.account = value();
         break;
       case "--remote":
+        flags.remote = true;
         break;
       case "--local":
-        throw new R2UsageError(
-          "--local is not supported for R2 objects yet (dev keeps them in its broker store); objects are read and written on the Cloud, so --remote is the only mode",
-          usage,
-        );
+        local = true;
+        break;
+      case "--persist-to":
+        flags.persistTo = value();
+        break;
       case "--jurisdiction":
       case "-J":
       case "--storage-class":
       case "-s":
-      case "--persist-to":
         throw new R2UsageError(`${name} is not supported`, usage);
       default:
         if (arg.startsWith("-")) throw new R2UsageError(`unknown option ${name}`, usage);
         positional.push(arg);
     }
   }
+  if (local && flags.remote) throw new R2UsageError("--local and --remote are mutually exclusive", usage);
+  if (flags.persistTo !== undefined && flags.remote)
+    throw new R2UsageError("--persist-to is for local storage; drop --remote", usage);
   return { positional, flags };
 }
 
@@ -273,7 +282,7 @@ export async function putObject(
     if (!existsSync(path) || !statSync(path).isFile()) throw new CloudError(`${flags.file}: no such file`);
     if (statSync(path).size > OBJECT_MAX_BYTES)
       throw new CloudError(
-        `${flags.file} is larger than ${OBJECT_MAX_BYTES / 1024 / 1024} MiB, the most the Cloud takes`,
+        `${flags.file} is larger than ${OBJECT_MAX_BYTES / 1024 / 1024} MiB, the most an object can be`,
       );
     bytes = new Uint8Array(readFileSync(path));
     fileType = Bun.file(path).type.split(";")[0];
@@ -282,7 +291,7 @@ export async function putObject(
     bytes = await readStdin();
     if (bytes.byteLength > OBJECT_MAX_BYTES)
       throw new CloudError(
-        `the piped object is larger than ${OBJECT_MAX_BYTES / 1024 / 1024} MiB, the most the Cloud takes`,
+        `the piped object is larger than ${OBJECT_MAX_BYTES / 1024 / 1024} MiB, the most an object can be`,
       );
   }
   const headers = metadataHeaders(flags, fileType);

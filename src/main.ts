@@ -4,7 +4,7 @@ import { existsSync, rmSync } from "node:fs";
 import { isIP } from "node:net";
 import { basename, dirname, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { isString, jsonObject, parseJsonValue, type JsonObject } from "./json";
+import { isString } from "./json";
 import { isBindingName, type SproutboatConfig } from "./config";
 import { ALLOW_LEGACY_ENV_FLAG, legacyHandlerRefusal, legacyHandlerWarning, scanForGlobalEnv } from "./legacy-handler";
 import { validateHttpSyncSource } from "./source";
@@ -30,7 +30,6 @@ import {
   PROFILE_NAME,
   savedProfile,
   savedProfileName,
-  savedToken,
   selectProfile,
   useProfile,
 } from "./credentials";
@@ -149,6 +148,7 @@ import {
   R2UsageError,
   type ObjectTarget,
 } from "./r2-objects";
+import { localKvBinding, localKvBulk, localKvKey, localObjectTarget, openLocalStore, type KvIo } from "./local-storage";
 import {
   cloudNoVersions,
   DeploymentsUsageError,
@@ -163,17 +163,16 @@ import {
   tailSummary,
 } from "./deployments-cli";
 import { hostname as osHostname, platform as osPlatform, arch as osArch } from "node:os";
+import { CLI_NAME, COMMANDS, helpText, resolveCommand } from "./surface";
 import {
-  CLI_NAME,
-  COMMANDS,
-  helpText,
-  resolveCommand,
-  STORAGE_PRODUCTS,
-  STORAGE_VERBS,
-  type StorageProduct,
-} from "./surface";
+  cloudUnavailable,
+  positionalIndexes,
+  routeStorage,
+  StorageUsageError,
+  type KvContents,
+  type StorageName,
+} from "./storage-cli";
 import { notifyIfOutdated } from "./update-check";
-import { controlVersionWarning } from "./api-version";
 import { amber, bold, dim, leaf, ok, rose } from "./style";
 import { InitError, parseInitArgs, runInit, terminalInitIo } from "./init";
 import { pathToFileURL } from "node:url";
@@ -253,24 +252,6 @@ async function printTarget(target: Target): Promise<void> {
   const sourceLabel =
     target.source === "profile" ? `profile ${profile?.name}` : target.source === "default" ? "default" : target.source;
   console.log(`endpoint  ${target.apiUrl}  ${dim(`(${sourceLabel})`)}`);
-}
-
-/** Warn at most once per run: one command makes several calls, and every response carries the headers. */
-let skewWarned = false;
-
-async function responseText(response: Response, failure: string): Promise<string> {
-  // Checked here rather than at each call site: every control-plane response
-  // funnels through this helper, including the failures — and a version-skew
-  // 400 is exactly when the user most needs to be told which side is old.
-  if (!skewWarned) {
-    const warning = controlVersionWarning(response, CLI_VERSION);
-    if (warning) {
-      skewWarned = true;
-      console.warn(amber(`! ${warning}`));
-    }
-  }
-  if (response.ok) return response.text();
-  fail(`${failure} (${response.status}): ${await response.text()}`);
 }
 
 function fail(message: string): never {
@@ -1359,13 +1340,6 @@ function certWaitFromEnv() {
   return { certWaitMs: read("SPROUTBOAT_CERT_WAIT_MS"), certPollMs: read("SPROUTBOAT_CERT_POLL_MS") };
 }
 
-async function apiCredentials(explicitApiUrl?: string) {
-  const { apiUrl, source } = await resolveApiUrl(explicitApiUrl);
-  const token = envToken()?.token || (await savedToken(apiUrl));
-  if (!token) fail("not logged in; run sproutboat login or set SPROUTBOAT_API_TOKEN for this command");
-  return { apiUrl, token, source };
-}
-
 /**
  * `deployments list | status | tail <id>`. A deployment is a build. `tail` follows a
  * build server-side and never cancels it, which is what a deploy detached with Ctrl-C needs.
@@ -1784,14 +1758,14 @@ async function d1Contents(args: string[]) {
   }
 }
 
-/** `r2 object get | put | delete <bucket>/<key>`: remote only; on the Cloud the bucket is a binding of the project. */
+/** `r2 object get | put | delete <bucket>/<key>`: local dev storage unless `--remote`; on the Cloud the bucket is a binding of the project. */
 async function r2Object(args: string[]) {
   args.shift();
   const sub = args.shift();
   if (sub !== "get" && sub !== "put" && sub !== "delete")
     usageError(
       sub ? `r2 object: unknown subcommand "${sub}"` : "r2 object: missing subcommand",
-      "r2 object <get | put | delete> <bucket>/<key>",
+      "r2 object <get | put | delete> <bucket>/<key> [--local | --remote]",
     );
   const usage = sub === "get" ? R2_GET_USAGE : sub === "put" ? R2_PUT_USAGE : R2_DELETE_USAGE;
   try {
@@ -1800,37 +1774,55 @@ async function r2Object(args: string[]) {
     const { bucket, key } = parseObjectPath(positional[0], usage);
     const project = await readProjectConfig();
     const app = project.config.name;
-    const { apiUrl: targetUrl } = await resolveApiUrl();
-    await requireCloud(targetUrl);
     const bindings = (project.config.r2_buckets ?? []).map((entry) => (isString(entry) ? entry : entry.binding));
-    if (!bindings.includes(bucket))
+    const unbound = () =>
       fail(
         bindings.length === 0
           ? `sproutboat.jsonc has no r2_buckets, so there is no bucket "${bucket}" (add "r2_buckets": ["${bucket}"])`
           : `no R2 binding "${bucket}" in sproutboat.jsonc (it has: ${bindings.join(", ")})`,
       );
-    const credentials = await guard(() => cloudCredentials(targetUrl, flags.account ?? project.account));
-    const target: ObjectTarget = cloudTarget(credentials.apiUrl, credentials.token, app, bucket);
     const io = {
       log: (line: string) => console.log(line),
       note: (line: string) => console.error(line),
       stdout: { write: (bytes: Uint8Array) => void process.stdout.write(bytes) },
     };
-    await guard(async () => {
-      if (sub === "get") await getObject(target, key, flags, io, process.cwd());
-      else if (sub === "delete") await deleteObject(target, key, io);
-      else
-        await putObject(target, key, flags, io, process.cwd(), () =>
-          readCapped(
-            Bun.stdin.stream(),
-            OBJECT_MAX_BYTES,
-            () =>
-              new CloudError(
-                `the piped object is larger than ${OBJECT_MAX_BYTES / 1024 / 1024} MiB, the most the Cloud takes`,
-              ),
-          ),
-        );
-    });
+    const run = (target: ObjectTarget) =>
+      guard(async () => {
+        if (sub === "get") await getObject(target, key, flags, io, process.cwd());
+        else if (sub === "delete") await deleteObject(target, key, io);
+        else
+          await putObject(target, key, flags, io, process.cwd(), () =>
+            readCapped(
+              Bun.stdin.stream(),
+              OBJECT_MAX_BYTES,
+              () =>
+                new CloudError(
+                  `the piped object is larger than ${OBJECT_MAX_BYTES / 1024 / 1024} MiB, the most an object can be`,
+                ),
+            ),
+          );
+      });
+    if (!flags.remote) {
+      // Like Wrangler 4: the local files `sproutboat dev` uses, with no credentials and no network.
+      if (!bindings.includes(bucket)) unbound();
+      const store = openLocalStore({
+        projectDir: project.directory,
+        config: project.config,
+        persistTo: flags.persistTo,
+      });
+      try {
+        console.error(dim(`Resource location: local (${store.directory}); --remote for the Cloud`));
+        await run(localObjectTarget(store, app, bucket));
+      } finally {
+        store.close();
+      }
+      return;
+    }
+    const { apiUrl: targetUrl } = await resolveApiUrl();
+    await requireCloud(targetUrl);
+    if (!bindings.includes(bucket)) unbound();
+    const credentials = await guard(() => cloudCredentials(targetUrl, flags.account ?? project.account));
+    await run(cloudTarget(credentials.apiUrl, credentials.token, app, bucket));
   } catch (error) {
     if (error instanceof R2UsageError) usageError(error.message, error.usage);
     throw error;
@@ -1838,96 +1830,23 @@ async function r2Object(args: string[]) {
 }
 
 /**
- * #79: one command per storage product (`kv`, `d1`, `r2`, `queues`) with the same five verbs. Wrangler nests two of its
- * four (`kv namespace create`) and leaves the others flat; ours are uniform, and contents take their own noun.
+ * `kv`, `d1`, `r2` and `queues`: Wrangler's spellings and the older ones are told apart in storage-cli.ts. The resource
+ * verbs and the KV key commands have no Cloud API yet; on a Cloud they answer with a sentence (exit 1) before any
+ * credential is read or any `/api/*` route is called.
  */
-async function storageRows(base: string, auth: Record<string, string>, product: StorageProduct): Promise<JsonObject[]> {
-  const body = await responseText(await fetch(base, { headers: auth }), `could not list ${product.plural}`);
-  const parsed = jsonObject(parseJsonValue(body));
-  return (parsed && Array.isArray(parsed.resources) ? parsed.resources : [])
-    .map((entry) => jsonObject(entry))
-    .filter((entry): entry is JsonObject => Boolean(entry));
-}
-
-function idForName(rows: JsonObject[], name: string, product: StorageProduct): string {
-  const match = rows.find((row) => row.name === name);
-  if (!match || !isString(match.id)) fail(`no ${product.noun} named "${name}"`);
-  return String(match.id);
-}
-
-async function storage(key: string, args: string[]) {
-  const product = STORAGE_PRODUCTS.find((entry) => entry.name === key)!;
-  const sub = args[0] && STORAGE_VERBS.some((verb) => verb === args[0]) ? args.shift()! : "list";
-  // The five verbs take names, never options (the contents commands and `checkOptions` handle the others).
-  const stray = args.find((arg) => arg.startsWith("-") && arg !== "-");
-  if (stray) usageError(`${key}: unknown option ${stray.split("=")[0]}`, usageOf(key));
-  const { apiUrl, token } = await apiCredentials();
-  const base = `${apiUrl}/api/${product.name}`;
-  const auth = { "x-api-key": token };
-
-  if (sub === "list") {
-    const rows = await storageRows(base, auth, product);
-    if (rows.length === 0) {
-      console.log(`no ${product.plural}`);
-      return;
-    }
-    for (const row of rows) {
-      const bound = Array.isArray(row.projects) ? row.projects.filter(isString) : [];
-      console.log(
-        `${String(row.id).padEnd(30)} ${String(row.name).padEnd(24)} ${bound.length ? bound.join(", ") : dim("unbound")}`,
-      );
-    }
-    return;
+async function storageRoute(product: StorageName, args: string[]) {
+  let route: ReturnType<typeof routeStorage>;
+  try {
+    route = routeStorage(product, args);
+  } catch (error) {
+    if (error instanceof StorageUsageError) return usageError(error.message, error.usage);
+    throw error;
   }
-
-  const name = args.shift();
-  if (!name) usageError(`${key} ${sub}: missing <name>`, `${key} ${sub} <name>`);
-
-  if (sub === "create") {
-    const body = await responseText(
-      await fetch(base, {
-        method: "POST",
-        headers: { ...auth, "content-type": "application/json" },
-        body: JSON.stringify({ name }),
-      }),
-      "create rejected",
-    );
-    const record = jsonObject(jsonObject(parseJsonValue(body))?.resource ?? null);
-    if (!record || !isString(record.id)) fail("create response was not a resource");
-    console.log(ok(`created ${product.noun} ${bold(String(record.name))}`));
-    console.log(record.id);
-    return;
-  }
-
-  const rows = await storageRows(base, auth, product);
-  const id = idForName(rows, name, product);
-
-  if (sub === "info") {
-    const row = rows.find((entry) => entry.id === id)!;
-    const bound = Array.isArray(row.projects) ? row.projects.filter(isString) : [];
-    console.log(`${bold(String(row.name))}  ${dim(String(row.id))}`);
-    console.log(`  created  ${String(row.createdAt)}`);
-    console.log(`  bound to ${bound.length ? bound.join(", ") : "nothing"}`);
-    return;
-  }
-
-  if (sub === "rename") {
-    const next = args.shift();
-    if (!next) usageError(`${key} rename: missing <new-name>`, `${key} rename <name> <new-name>`);
-    await responseText(
-      await fetch(`${base}/${id}`, {
-        method: "PATCH",
-        headers: { ...auth, "content-type": "application/json" },
-        body: JSON.stringify({ name: next }),
-      }),
-      "rename rejected",
-    );
-    console.log(ok(`renamed ${name} → ${next}`));
-    return;
-  }
-
-  await responseText(await fetch(`${base}/${id}`, { method: "DELETE", headers: auth }), "delete rejected");
-  console.log(ok(`deleted ${product.noun} ${name}`));
+  if (route.kind === "passthrough") return route.handler === "d1-contents" ? d1Contents(args) : r2Object(args);
+  if (route.kind === "kv-contents" && !route.remote) return kvContentsLocal(route);
+  // Every other route needs a Cloud API that does not exist yet: say so, and what works instead.
+  const unavailable = cloudUnavailable(route);
+  if (unavailable !== undefined) fail(unavailable);
 }
 
 function option(args: string[], name: string): string | undefined {
@@ -1967,155 +1886,49 @@ async function writeAtomic(
   }
 }
 
-async function kvContents(args: string[]): Promise<void> {
-  const area = args.shift();
-  if (!area || !["key", "bulk", "export"].includes(area))
-    usageError("kv: unknown contents command", "kv <key | bulk | export> ...");
-  const namespace = area === "export" ? args.shift() : args[1];
-  if (!namespace) usageError(`kv ${area}: missing <namespace>`, `kv ${area} <namespace> ...`);
-  const { apiUrl, token } = await apiCredentials();
-  const rows = await storageRows(`${apiUrl}/api/kv`, { "x-api-key": token }, STORAGE_PRODUCTS[0]);
-  const id = idForName(rows, namespace, STORAGE_PRODUCTS[0]);
-  const base = `${apiUrl}/api/kv/${id}`;
-  const auth = { "x-api-key": token };
+/** The first argument that is neither a flag nor a flag's value, removed from `args`. */
+function takePositional(args: string[]): string | undefined {
+  const at = positionalIndexes(args)[0];
+  return at === undefined ? undefined : args.splice(at, 1)[0];
+}
 
-  if (area === "key") {
-    const verb = args.shift();
-    args.shift();
-    if (!verb || !["list", "get", "put", "delete"].includes(verb))
-      usageError("kv key: unknown operation", "kv key <list | get | put | delete> <namespace> ...");
-    if (verb === "list") {
-      const query = new URLSearchParams();
-      for (const flag of ["--prefix", "--cursor", "--limit"] as const) {
-        const value = option(args, flag);
-        if (value !== undefined) query.set(flag.slice(2), value);
+/**
+ * `kv key | bulk` without `--remote`: local dev storage, the files `sproutboat dev` keeps (local-storage.ts). No credentials
+ * are read and no endpoint is called. The namespace has to be a `kv_namespaces` binding of the project in the current directory.
+ */
+async function kvContentsLocal(route: KvContents): Promise<void> {
+  const args = [...route.args];
+  const verb = args.shift();
+  const project = await readProjectConfig();
+  const io: KvIo = {
+    log: (line) => console.log(line),
+    note: (line) => console.error(line),
+    writeFile: (path, parts, force) => writeAtomic(path, parts, force),
+    readText: (path) => readFile(resolve(path), "utf8"),
+    stdinText: () => Bun.stdin.text(),
+  };
+  await guard(async () => {
+    const ns = localKvBinding(project.config, route.selector);
+    const store = openLocalStore({ projectDir: project.directory, config: project.config, persistTo: route.persistTo });
+    try {
+      console.error(dim(`Resource location: local (${store.directory}); --remote for the Cloud`));
+      if (route.area === "key") {
+        if (verb === "delete" || verb === "put" || verb === "get" || verb === "list")
+          await localKvKey(store, ns, verb, args, io, { option, takePositional });
+      } else {
+        const input = takePositional(args);
+        if (!input || (verb !== "get" && verb !== "put" && verb !== "delete"))
+          usageError(
+            "kv bulk: expected an operation, a namespace and a JSON file",
+            "kv bulk <get | put | delete> <file> --binding <BINDING>",
+          );
+        if (verb === "delete" && !args.includes("--yes")) fail("bulk deletion requires --yes");
+        await localKvBulk(store, ns, verb, input, args, io, option);
       }
-      const body = await responseText(await fetch(`${base}/keys?${query}`, { headers: auth }), "list rejected");
-      console.log(body);
-      return;
+    } finally {
+      store.close();
     }
-    const key = args.shift();
-    if (!key) usageError(`kv key ${verb}: missing <key>`, `kv key ${verb} <namespace> <key>`);
-    const url = `${base}/keys/${encodeURIComponent(key)}`;
-    if (verb === "get") {
-      const body = await responseText(await fetch(url, { headers: auth }), "get rejected");
-      const record = jsonObject(parseJsonValue(body));
-      if (!record || !isString(record.value)) fail("get response did not contain a value");
-      const output = option(args, "--output");
-      if (output) await writeAtomic(output, [record.value], args.includes("--force"));
-      else console.log(args.includes("--text") ? record.value : JSON.stringify({ key, value: record.value }, null, 2));
-      return;
-    }
-    if (verb === "put") {
-      const path = option(args, "--path");
-      const positional = args.find((arg, index) => !arg.startsWith("-") && args[index - 1] !== "--path");
-      if (path && positional)
-        usageError(
-          "kv key put: use a value or --path, not both",
-          "kv key put <namespace> <key> [value] [--path <file>]",
-        );
-      const value = path ? await readFile(resolve(path), "utf8") : (positional ?? (await Bun.stdin.text()));
-      await responseText(
-        await fetch(url, {
-          method: "PUT",
-          headers: { ...auth, "content-type": "application/json" },
-          body: JSON.stringify({ value }),
-        }),
-        "put rejected",
-      );
-      console.log(ok(`set ${key}`));
-      return;
-    }
-    if (!args.includes("--yes")) fail(`this permanently deletes "${key}"; re-run with --yes`);
-    await responseText(await fetch(url, { method: "DELETE", headers: auth }), "delete rejected");
-    console.log(ok(`deleted ${key}`));
-    return;
-  }
-
-  if (area === "bulk") {
-    const verb = args.shift();
-    args.shift();
-    const input = args.shift();
-    if (!verb || !["get", "put", "delete"].includes(verb) || !input)
-      usageError(
-        "kv bulk: expected an operation, namespace, and JSON file",
-        "kv bulk <get | put | delete> <namespace> <file>",
-      );
-    if (verb === "delete" && !args.includes("--yes")) fail("bulk deletion requires --yes");
-    const parsed = parseJsonValue(await readFile(resolve(input), "utf8"));
-    if (!Array.isArray(parsed) || parsed.length === 0) fail("bulk input must be a non-empty JSON array");
-    const responses: unknown[] = [];
-    let changed = 0;
-    const failures: unknown[] = [];
-    for (let start = 0; start < parsed.length; start += 100) {
-      const body = await responseText(
-        await fetch(`${base}/bulk/${verb}`, {
-          method: "POST",
-          headers: { ...auth, "content-type": "application/json" },
-          body: JSON.stringify(parsed.slice(start, start + 100)),
-        }),
-        `bulk ${verb} rejected`,
-      );
-      const result = parseJsonValue(body);
-      if (verb === "get" && Array.isArray(result)) responses.push(...result);
-      else {
-        const summary = jsonObject(result);
-        changed += Number(summary?.written ?? summary?.deleted ?? 0);
-        if (Array.isArray(summary?.failures)) failures.push(...summary.failures);
-      }
-    }
-    const result = verb === "get" ? responses : { [verb === "put" ? "written" : "deleted"]: changed, failures };
-    const output = option(args, "--output");
-    if (output) await writeAtomic(output, [JSON.stringify(result, null, 2) + "\n"], args.includes("--force"));
-    else console.log(JSON.stringify(result, null, 2));
-    return;
-  }
-
-  const output = option(args, "--output");
-  if (!output)
-    usageError(
-      "kv export: missing --output <file>",
-      "kv export <namespace> --output <dump.json> [--prefix <prefix>] [--force]",
-    );
-  const prefix = option(args, "--prefix") ?? "";
-  async function* dump(): AsyncGenerator<string> {
-    yield "[\n";
-    let cursor = "";
-    let first = true;
-    do {
-      const query = new URLSearchParams({ prefix, limit: "100" });
-      if (cursor) query.set("cursor", cursor);
-      const listed = jsonObject(
-        parseJsonValue(
-          await responseText(await fetch(`${base}/keys?${query}`, { headers: auth }), "export list rejected"),
-        ),
-      );
-      const keys = Array.isArray(listed?.keys) ? listed.keys.filter(isString) : [];
-      if (keys.length) {
-        const values = parseJsonValue(
-          await responseText(
-            await fetch(`${base}/bulk/get`, {
-              method: "POST",
-              headers: { ...auth, "content-type": "application/json" },
-              body: JSON.stringify(keys),
-            }),
-            "export read rejected",
-          ),
-        );
-        if (!Array.isArray(values)) fail("export response was not an array");
-        for (const entry of values) {
-          const record = jsonObject(entry);
-          if (!record || !isString(record.key) || !isString(record.value)) continue;
-          yield `${first ? "" : ",\n"}  ${JSON.stringify({ key: record.key, value: record.value })}`;
-          first = false;
-        }
-      }
-      cursor = isString(listed?.cursor) ? listed.cursor : "";
-    } while (cursor);
-    yield "\n]\n";
-  }
-  await writeAtomic(output, dump(), args.includes("--force"));
-  console.log(ok(`exported ${namespace} to ${output}`));
+  });
 }
 
 /** A yes/no that defaults to no (Wrangler's delete asks the same way); anything but y or yes is a no. */
@@ -2380,19 +2193,11 @@ switch (resolveCommand(command)) {
     await secrets(args);
     break;
   case "kv":
-    if (["key", "bulk", "export"].includes(args[0] ?? "")) await kvContents(args);
-    else await storage(command, args);
-    break;
   case "d1":
-    if (["execute", "migrations"].includes(args[0] ?? "")) await d1Contents(args);
-    else await storage(command, args);
-    break;
   case "r2":
-    if (args[0] === "object") await r2Object(args);
-    else await storage(command, args);
-    break;
   case "queues":
-    await storage(command, args);
+    // SAFETY: the four case labels above are the four StorageName values.
+    await storageRoute(resolveCommand(command) as StorageName, args);
     break;
   case "tail":
     await tail(args);

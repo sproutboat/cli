@@ -1,3 +1,4 @@
+import { remoteArgs } from "./remote-args";
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,7 +24,7 @@ function project(extra = `"r2_buckets": ["FILES"]`): string {
 }
 
 async function cli(dir: string, args: string[], env: Record<string, string>, stdin?: Uint8Array<ArrayBuffer>) {
-  const child = Bun.spawn([process.execPath, MAIN, ...args], {
+  const child = Bun.spawn([process.execPath, MAIN, ...remoteArgs(args)], {
     cwd: dir,
     env: {
       ...process.env,
@@ -124,9 +125,7 @@ describe("r2 object on a Cloud endpoint", () => {
       const dir = project();
       expect((await cli(dir, ["r2", "object", "get", "FILES"], env)).code).toBe(2);
       expect((await cli(dir, ["r2", "object", "put", "FILES/a"], env)).stderr).toContain("either --file or --pipe");
-      expect((await cli(dir, ["r2", "object", "get", "FILES/a", "--local"], env)).stderr).toContain(
-        "--local is not supported for R2 objects yet",
-      );
+      expect((await cli(dir, ["r2", "object", "get", "FILES/a", "--local", "--remote"], env)).code).toBe(2);
       expect((await cli(dir, ["r2", "object", "wat"], env)).code).toBe(2);
       const unknown = await cli(dir, ["r2", "object", "get", "OTHER/a", "--pipe"], env);
       expect(unknown.code).toBe(1);

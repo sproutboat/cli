@@ -213,7 +213,14 @@ The everyday loop:
 
 Then `check`, `build`, `versions`, `delete`, `login` / `logout` / `whoami`, and
 one command per storage product — `kv`, `d1`, `r2`, `queues`, `secrets`,
-`domains` — each with the same five verbs.
+`domains`. The storage commands use Wrangler's spellings (`kv namespace create`, `kv key put <key> --binding X`,
+`r2 bucket create`, `d1 create`, `queues create`); the names this CLI had before (`kv create`, `r2 create`,
+`kv key put <namespace> <key>`, and `rename`) still work and are left out of the help.
+
+On Sproutboat Cloud an app's storage is created by `deploy` from the bindings in its config, so the resource verbs
+(`create`, `list`, `info`, `delete`), `kv export` and `kv key` / `kv bulk` with `--remote` answer that they are not
+available on Cloud yet, and what works instead, without calling anything. Like Wrangler 4, `kv key`, `kv bulk`, `r2 object` and
+`d1 execute` act on local dev storage unless `--remote`; `d1 migrations` and `r2 object --remote` work as before.
 
 Run `sproutboat` with no arguments for the grouped list.
 
@@ -265,19 +272,29 @@ BearSSL inputs, cache locations, active overrides, and host compiler
 prerequisites. It never downloads a toolchain or starts a compiler. Use
 `sproutboat toolchain doctor --json` for CI or support tooling.
 
-### KV data and waitlist export
+### KV and R2 data
 
-Manage one namespace by its account-level name:
+Manage one namespace by a `kv_namespaces` binding of the project (`--binding`) or by an id that binding pins in
+`sproutboat.jsonc` (`--namespace-id`; Cloudflare ids in a Wrangler file are ignored, so use `--binding` there). As in
+Wrangler 4, `kv key`, `kv bulk` and `r2 object get | put | delete` act on **local** dev storage by default: the same
+files `sproutboat dev` uses in `.sproutboat/dev` (or the directory of `--persist-to <dir>`), so what you write is what
+the dev server reads, and nothing is sent anywhere. `--local` is accepted and says the same; `--remote` addresses a
+deployed store, which for KV keys on Sproutboat Cloud says it is not available yet. `--preview`, `--ttl`,
+`--expiration` and `--metadata` are refused with a reason. A key is deleted without asking, as in Wrangler, and a bulk
+delete needs `-y`, `-f` or `--yes`. `kv export` has no local form, and on Sproutboat Cloud says it is not available yet.
 
 ```sh
-sproutboat kv key list registrations --prefix email:
-sproutboat kv key get registrations email:person@example.com --text
-sproutboat kv key put registrations email:person@example.com joined
-sproutboat kv key delete registrations email:person@example.com --yes
-sproutboat kv export registrations --prefix email: --output registrations.json
+sproutboat kv key list --binding REGISTRATIONS --prefix email:
+sproutboat kv key get email:person@example.com --binding REGISTRATIONS --text
+sproutboat kv key put email:person@example.com joined --binding REGISTRATIONS
+sproutboat kv key delete email:person@example.com --binding REGISTRATIONS
+sproutboat r2 object put UPLOADS/logo.png --file logo.png  # local; --remote for the Cloud's bucket
 ```
 
-Bulk put, and therefore exported dumps, use the version 1 text-value format:
+The spelling that takes the namespace's account-level name first still works:
+`sproutboat kv key get registrations email:person@example.com --text`.
+
+Bulk put uses the version 1 text-value format:
 
 ```json
 [
@@ -286,10 +303,7 @@ Bulk put, and therefore exported dumps, use the version 1 text-value format:
 ```
 
 `kv bulk get` and `kv bulk delete` accept a JSON array of key strings. `kv bulk
-put` accepts the entry array above. The CLI sends large inputs in bounded
-batches. Export pages through the namespace and writes incrementally to a
-permission-restricted temporary file, then renames it into place only after a
-complete export. Existing output files require `--force`.
+put` accepts the entry array above.
 
 ## Config
 
