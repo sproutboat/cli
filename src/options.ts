@@ -3,6 +3,8 @@
  * an error, never a quiet no-op (`deploy --api-url=<url>` used to be ignored and deployed to the saved endpoint). The table
  * is documentation too: `surface.test.ts` fails when a flag in a command's grammar (surface.ts) is not here.
  */
+import { UNSUPPORTED_FLAGS } from "./storage-cli";
+
 export type Options = {
   readonly value?: readonly string[];
   readonly flag?: readonly string[];
@@ -15,6 +17,11 @@ export type Options = {
    */
   readonly own?: true;
 };
+
+const unsupported = (takesValue: boolean) =>
+  [...UNSUPPORTED_FLAGS].filter(([, entry]) => entry.takesValue === takesValue).map(([flag]) => flag);
+const STORAGE_UNSUPPORTED_VALUE = unsupported(true);
+const STORAGE_UNSUPPORTED_FLAG = unsupported(false);
 
 /**
  * Flags that existed and were removed: the command answers with where the capability went instead of "unknown option".
@@ -79,11 +86,35 @@ export const COMMAND_OPTIONS = {
   domains: { value: ["--account"] },
   // `secret` is the same command (surface.ts); `list | put | delete | bulk` share these, `--value` is put's.
   secrets: { value: ["--value", "--account"], flag: ["--no-deploy"] },
+  // The storage commands take Wrangler's flags (storage-cli.ts) next to the ones this CLI had. The Wrangler flags it does
+  // not honour (UNSUPPORTED_FLAGS) are listed so the command answers with its own reason instead of "unknown option".
   kv: {
-    value: ["--output", "--path", "--prefix", "--cursor", "--limit"],
-    flag: ["--force", "--text", "--yes"],
+    value: [
+      "--output",
+      "--path",
+      "--prefix",
+      "--cursor",
+      "--limit",
+      "--binding",
+      "--namespace-id",
+      "--new-name",
+      ...STORAGE_UNSUPPORTED_VALUE,
+    ],
+    flag: [
+      "--force",
+      "-f",
+      "--text",
+      "--yes",
+      "-y",
+      "--skip-confirmation",
+      "--json",
+      "--remote",
+      ...STORAGE_UNSUPPORTED_FLAG,
+    ],
   },
   d1: {
+    value: [...STORAGE_UNSUPPORTED_VALUE],
+    flag: ["--json", "-y", "--skip-confirmation", ...STORAGE_UNSUPPORTED_FLAG],
     sub: {
       execute: {
         value: ["--command", "--file", "--persist-to", "--account"],
@@ -97,6 +128,8 @@ export const COMMAND_OPTIONS = {
   // The Wrangler flags that are not supported yet (--local, --jurisdiction, -J, --storage-class, -s, --persist-to) are
   // listed so the command answers with its own reason instead of "unknown option".
   r2: {
+    value: [...STORAGE_UNSUPPORTED_VALUE],
+    flag: ["--json", "-y", "--skip-confirmation", ...STORAGE_UNSUPPORTED_FLAG],
     sub: {
       "object get": {
         value: ["--file", "-f", "--account", "--jurisdiction", "-J", "--storage-class", "-s", "--persist-to"],
@@ -132,7 +165,10 @@ export const COMMAND_OPTIONS = {
       },
     },
   },
-  queues: {},
+  queues: {
+    value: [...STORAGE_UNSUPPORTED_VALUE],
+    flag: ["--json", "-y", "--skip-confirmation", ...STORAGE_UNSUPPORTED_FLAG],
+  },
   login: { value: ["--token", "--account"] },
   logout: { value: ["--account"] },
   whoami: { value: ["--account"] },

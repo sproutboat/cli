@@ -117,7 +117,8 @@ describe("checkOptions", () => {
     expect(bad("d1", ["migrations", "list", "DB", "--json"])).toContain("unknown option --json");
     expect(bad("d1", ["migrations", "create", "DB", "name", "--local"])).toContain("takes no options");
     expect(bad("d1", ["execute", "DB", "--comand", "x"])).toContain("did you mean --command?");
-    expect(bad("d1", ["list", "--json"])).toContain("`d1` takes no options");
+    expect(ok("d1", ["list", "--json"])).toEqual(["list", "--json"]);
+    expect(bad("d1", ["list", "--nope"])).toContain("unknown option --nope");
     expect(bad("d1", ["execute", "https://example.com"])).toContain("looks like a URL");
   });
 
@@ -162,7 +163,15 @@ describe("checkOptions", () => {
     expect(bad("r2", ["object", "put", "ASSETS/a.txt", "--cache-controll", "x"])).toContain(
       "did you mean --cache-control?",
     );
-    expect(bad("r2", ["list", "--json"])).toContain("`r2` takes no options");
+    expect(ok("r2", ["bucket", "info", "b", "--json", "-J", "eu"])).toEqual([
+      "bucket",
+      "info",
+      "b",
+      "--json",
+      "-J",
+      "eu",
+    ]);
+    expect(bad("r2", ["bucket", "list", "--nope"])).toContain("unknown option --nope");
   });
 
   test("a command that is not in the table is not checked", () => {

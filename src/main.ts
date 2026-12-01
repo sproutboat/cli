@@ -163,15 +163,17 @@ import {
   tailSummary,
 } from "./deployments-cli";
 import { hostname as osHostname, platform as osPlatform, arch as osArch } from "node:os";
+import { CLI_NAME, COMMANDS, helpText, resolveCommand, STORAGE_PRODUCTS, type StorageProduct } from "./surface";
 import {
-  CLI_NAME,
-  COMMANDS,
-  helpText,
-  resolveCommand,
-  STORAGE_PRODUCTS,
-  STORAGE_VERBS,
-  type StorageProduct,
-} from "./surface";
+  cloudUnavailable,
+  positionalIndexes,
+  routeStorage,
+  StorageUsageError,
+  type KvContents,
+  type Resource,
+  type Selector,
+  type StorageName,
+} from "./storage-cli";
 import { notifyIfOutdated } from "./update-check";
 import { controlVersionWarning } from "./api-version";
 import { amber, bold, dim, leaf, ok, rose } from "./style";
@@ -1838,8 +1840,8 @@ async function r2Object(args: string[]) {
 }
 
 /**
- * #79: one command per storage product (`kv`, `d1`, `r2`, `queues`) with the same five verbs. Wrangler nests two of its
- * four (`kv namespace create`) and leaves the others flat; ours are uniform, and contents take their own noun.
+ * #79: one command per storage product (`kv`, `d1`, `r2`, `queues`). Wrangler's spellings are the primary names (`kv namespace
+ * create`, `r2 bucket create`, `d1 create`) and the earlier ones are hidden aliases; storage-cli.ts tells them apart.
  */
 async function storageRows(base: string, auth: Record<string, string>, product: StorageProduct): Promise<JsonObject[]> {
   const body = await responseText(await fetch(base, { headers: auth }), `could not list ${product.plural}`);
@@ -1855,18 +1857,61 @@ function idForName(rows: JsonObject[], name: string, product: StorageProduct): s
   return String(match.id);
 }
 
-async function storage(key: string, args: string[]) {
-  const product = STORAGE_PRODUCTS.find((entry) => entry.name === key)!;
-  const sub = args[0] && STORAGE_VERBS.some((verb) => verb === args[0]) ? args.shift()! : "list";
-  // The five verbs take names, never options (the contents commands and `checkOptions` handle the others).
-  const stray = args.find((arg) => arg.startsWith("-") && arg !== "-");
-  if (stray) usageError(`${key}: unknown option ${stray.split("=")[0]}`, usageOf(key));
+/**
+ * `kv`, `d1`, `r2` and `queues`: Wrangler's spellings and the older ones are told apart in storage-cli.ts. The resource
+ * verbs and the KV key commands have no Cloud API yet; on a Cloud they answer with a sentence (exit 1) before any
+ * credential is read or any `/api/*` route is called.
+ */
+async function storageRoute(product: StorageName, args: string[]) {
+  let route: ReturnType<typeof routeStorage>;
+  try {
+    route = routeStorage(product, args);
+  } catch (error) {
+    if (error instanceof StorageUsageError) return usageError(error.message, error.usage);
+    throw error;
+  }
+  if (route.kind === "passthrough") return route.handler === "d1-contents" ? d1Contents(args) : r2Object(args);
+  const unavailable = cloudUnavailable(route);
+  if (unavailable !== undefined) return fail(unavailable);
+  return route.kind === "kv-contents" ? kvContents(route) : storage(route);
+}
+
+/** The id of the namespace a command means: by id as given, by name from the control plane's list, or by a binding of this project. */
+async function namespaceId(base: string, auth: Record<string, string>, selector: Selector): Promise<string> {
+  if (selector.by === "id") return selector.id;
+  const product = STORAGE_PRODUCTS[0];
+  let name: string;
+  if (selector.by === "name") name = selector.name;
+  else {
+    const project = await readProjectConfig();
+    const refs = resourceRefs(project.config.kv_namespaces);
+    const ref = refs.find((entry) => entry.binding === selector.binding);
+    if (!ref)
+      fail(
+        refs.length === 0
+          ? `the config has no kv_namespaces, so there is no binding "${selector.binding}"`
+          : `no KV binding "${selector.binding}" in the config (it has: ${refs.map((entry) => entry.binding).join(", ")})`,
+      );
+    // A pinned id is this control plane's own (`kv_` and 24 hex digits); a wrangler file's is Cloudflare's, and means nothing here.
+    if (ref.id !== undefined && /^kv_[0-9a-f]{24}$/.test(ref.id)) return ref.id;
+    name = ref.binding;
+  }
+  return idForName(await storageRows(base, auth, product), name, product);
+}
+
+async function storage(route: Resource) {
+  const product = STORAGE_PRODUCTS.find((entry) => entry.name === route.product)!;
+  const sub = route.verb;
   const { apiUrl, token } = await apiCredentials();
   const base = `${apiUrl}/api/${product.name}`;
   const auth = { "x-api-key": token };
 
   if (sub === "list") {
     const rows = await storageRows(base, auth, product);
+    if (route.json) {
+      console.log(JSON.stringify(rows, null, 2));
+      return;
+    }
     if (rows.length === 0) {
       console.log(`no ${product.plural}`);
       return;
@@ -1880,8 +1925,9 @@ async function storage(key: string, args: string[]) {
     return;
   }
 
-  const name = args.shift();
-  if (!name) usageError(`${key} ${sub}: missing <name>`, `${key} ${sub} <name>`);
+  const name =
+    route.name ??
+    (route.selector?.by === "id" ? route.selector.id : route.selector?.by === "binding" ? route.selector.binding : "");
 
   if (sub === "create") {
     const body = await responseText(
@@ -1899,11 +1945,17 @@ async function storage(key: string, args: string[]) {
     return;
   }
 
-  const rows = await storageRows(base, auth, product);
-  const id = idForName(rows, name, product);
+  const id = route.selector
+    ? await namespaceId(base, auth, route.selector)
+    : idForName(await storageRows(base, auth, product), name, product);
 
   if (sub === "info") {
-    const row = rows.find((entry) => entry.id === id)!;
+    const row = (await storageRows(base, auth, product)).find((entry) => entry.id === id);
+    if (!row) fail(`no ${product.noun} with id "${id}"`);
+    if (route.json) {
+      console.log(JSON.stringify(row, null, 2));
+      return;
+    }
     const bound = Array.isArray(row.projects) ? row.projects.filter(isString) : [];
     console.log(`${bold(String(row.name))}  ${dim(String(row.id))}`);
     console.log(`  created  ${String(row.createdAt)}`);
@@ -1912,8 +1964,7 @@ async function storage(key: string, args: string[]) {
   }
 
   if (sub === "rename") {
-    const next = args.shift();
-    if (!next) usageError(`${key} rename: missing <new-name>`, `${key} rename <name> <new-name>`);
+    const next = route.newName!;
     await responseText(
       await fetch(`${base}/${id}`, {
         method: "PATCH",
@@ -1967,23 +2018,23 @@ async function writeAtomic(
   }
 }
 
-async function kvContents(args: string[]): Promise<void> {
-  const area = args.shift();
-  if (!area || !["key", "bulk", "export"].includes(area))
-    usageError("kv: unknown contents command", "kv <key | bulk | export> ...");
-  const namespace = area === "export" ? args.shift() : args[1];
-  if (!namespace) usageError(`kv ${area}: missing <namespace>`, `kv ${area} <namespace> ...`);
+/** The first argument that is neither a flag nor a flag's value, removed from `args`. */
+function takePositional(args: string[]): string | undefined {
+  const at = positionalIndexes(args)[0];
+  return at === undefined ? undefined : args.splice(at, 1)[0];
+}
+
+/** `kv key | bulk | export`, already parsed by storage-cli.ts: `route.args` is the operation and its arguments, with the namespace taken out. */
+async function kvContents(route: KvContents): Promise<void> {
+  const { area } = route;
+  const args = [...route.args];
   const { apiUrl, token } = await apiCredentials();
-  const rows = await storageRows(`${apiUrl}/api/kv`, { "x-api-key": token }, STORAGE_PRODUCTS[0]);
-  const id = idForName(rows, namespace, STORAGE_PRODUCTS[0]);
-  const base = `${apiUrl}/api/kv/${id}`;
   const auth = { "x-api-key": token };
+  const id = await namespaceId(`${apiUrl}/api/kv`, auth, route.selector);
+  const base = `${apiUrl}/api/kv/${id}`;
 
   if (area === "key") {
     const verb = args.shift();
-    args.shift();
-    if (!verb || !["list", "get", "put", "delete"].includes(verb))
-      usageError("kv key: unknown operation", "kv key <list | get | put | delete> <namespace> ...");
     if (verb === "list") {
       const query = new URLSearchParams();
       for (const flag of ["--prefix", "--cursor", "--limit"] as const) {
@@ -1994,8 +2045,8 @@ async function kvContents(args: string[]): Promise<void> {
       console.log(body);
       return;
     }
-    const key = args.shift();
-    if (!key) usageError(`kv key ${verb}: missing <key>`, `kv key ${verb} <namespace> <key>`);
+    const key = takePositional(args);
+    if (!key) usageError(`kv key ${verb}: missing <key>`, `kv key ${verb} <key> --binding <BINDING>`);
     const url = `${base}/keys/${encodeURIComponent(key)}`;
     if (verb === "get") {
       const body = await responseText(await fetch(url, { headers: auth }), "get rejected");
@@ -2008,11 +2059,11 @@ async function kvContents(args: string[]): Promise<void> {
     }
     if (verb === "put") {
       const path = option(args, "--path");
-      const positional = args.find((arg, index) => !arg.startsWith("-") && args[index - 1] !== "--path");
+      const positional = takePositional(args);
       if (path && positional)
         usageError(
           "kv key put: use a value or --path, not both",
-          "kv key put <namespace> <key> [value] [--path <file>]",
+          "kv key put <key> [value] --binding <BINDING> [--path <file>]",
         );
       const value = path ? await readFile(resolve(path), "utf8") : (positional ?? (await Bun.stdin.text()));
       await responseText(
@@ -2034,12 +2085,11 @@ async function kvContents(args: string[]): Promise<void> {
 
   if (area === "bulk") {
     const verb = args.shift();
-    args.shift();
-    const input = args.shift();
+    const input = takePositional(args);
     if (!verb || !["get", "put", "delete"].includes(verb) || !input)
       usageError(
-        "kv bulk: expected an operation, namespace, and JSON file",
-        "kv bulk <get | put | delete> <namespace> <file>",
+        "kv bulk: expected an operation, a namespace and a JSON file",
+        "kv bulk <get | put | delete> <file> --binding <BINDING>",
       );
     if (verb === "delete" && !args.includes("--yes")) fail("bulk deletion requires --yes");
     const parsed = parseJsonValue(await readFile(resolve(input), "utf8"));
@@ -2071,6 +2121,8 @@ async function kvContents(args: string[]): Promise<void> {
     return;
   }
 
+  args.shift();
+  const exportName = route.selector.by === "name" ? route.selector.name : id;
   const output = option(args, "--output");
   if (!output)
     usageError(
@@ -2115,7 +2167,7 @@ async function kvContents(args: string[]): Promise<void> {
     yield "\n]\n";
   }
   await writeAtomic(output, dump(), args.includes("--force"));
-  console.log(ok(`exported ${namespace} to ${output}`));
+  console.log(ok(`exported ${exportName} to ${output}`));
 }
 
 /** A yes/no that defaults to no (Wrangler's delete asks the same way); anything but y or yes is a no. */
@@ -2380,19 +2432,11 @@ switch (resolveCommand(command)) {
     await secrets(args);
     break;
   case "kv":
-    if (["key", "bulk", "export"].includes(args[0] ?? "")) await kvContents(args);
-    else await storage(command, args);
-    break;
   case "d1":
-    if (["execute", "migrations"].includes(args[0] ?? "")) await d1Contents(args);
-    else await storage(command, args);
-    break;
   case "r2":
-    if (args[0] === "object") await r2Object(args);
-    else await storage(command, args);
-    break;
   case "queues":
-    await storage(command, args);
+    // SAFETY: the four case labels above are the four StorageName values.
+    await storageRoute(resolveCommand(command) as StorageName, args);
     break;
   case "tail":
     await tail(args);

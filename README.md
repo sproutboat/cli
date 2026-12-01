@@ -213,7 +213,14 @@ The everyday loop:
 
 Then `check`, `build`, `versions`, `delete`, `login` / `logout` / `whoami`, and
 one command per storage product — `kv`, `d1`, `r2`, `queues`, `secrets`,
-`domains` — each with the same five verbs.
+`domains`. The storage commands use Wrangler's spellings (`kv namespace create`, `kv key put <key> --binding X`,
+`r2 bucket create`, `d1 create`, `queues create`); the names this CLI had before (`kv create`, `r2 create`,
+`kv key put <namespace> <key>`, and `rename`) still work and are left out of the help.
+
+On Sproutboat Cloud an app's storage is created by `deploy` from the bindings in its config, so the resource verbs
+(`create`, `list`, `info`, `delete`) and the `kv key`, `kv bulk` and `kv export` commands answer that they are not
+available on Cloud yet, and what works instead, without calling anything. `d1 execute --remote`, `d1 migrations` and
+`r2 object` work as before.
 
 Run `sproutboat` with no arguments for the grouped list.
 
@@ -265,17 +272,23 @@ BearSSL inputs, cache locations, active overrides, and host compiler
 prerequisites. It never downloads a toolchain or starts a compiler. Use
 `sproutboat toolchain doctor --json` for CI or support tooling.
 
-### KV data and waitlist export
+### KV data and waitlist export (self-hosted)
 
-Manage one namespace by its account-level name:
+Manage one namespace by a `kv_namespaces` binding of the project (`--binding`) or by its id (`--namespace-id`), as in
+Wrangler. These commands always act on the deployed store (`--remote` is accepted; `--local`, `--preview`, `--ttl`,
+`--expiration` and `--metadata` are refused with a reason). A key is deleted only with `-y` or `--yes`, and a bulk
+delete with `-y`, `-f` or `--yes`. On Sproutboat Cloud they say they are not available yet.
 
 ```sh
-sproutboat kv key list registrations --prefix email:
-sproutboat kv key get registrations email:person@example.com --text
-sproutboat kv key put registrations email:person@example.com joined
-sproutboat kv key delete registrations email:person@example.com --yes
-sproutboat kv export registrations --prefix email: --output registrations.json
+sproutboat kv key list --binding REGISTRATIONS --prefix email:
+sproutboat kv key get email:person@example.com --binding REGISTRATIONS --text
+sproutboat kv key put email:person@example.com joined --binding REGISTRATIONS
+sproutboat kv key delete email:person@example.com --binding REGISTRATIONS --yes
+sproutboat kv export REGISTRATIONS --prefix email: --output registrations.json
 ```
+
+The spelling that takes the namespace's account-level name first still works:
+`sproutboat kv key get registrations email:person@example.com --text`.
 
 Bulk put, and therefore exported dumps, use the version 1 text-value format:
 

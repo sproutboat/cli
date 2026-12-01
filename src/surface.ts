@@ -23,8 +23,9 @@ export type Command = {
   summary: string;
 };
 
-/** The storage products: each is its own command with the same five verbs over its own `/api/<segment>` collection.
- * Wrangler nests two of its four (`kv namespace create`); ours are uniform, and contents take their own noun. */
+/** The storage products, with Wrangler 4's spellings as the primary names: `kv namespace create`, `r2 bucket create`, and
+ * `d1 create` and `queues create` flat, as Wrangler has them. The older `kv create`, `r2 create` and `rename` still work as
+ * hidden aliases (storage-cli.ts), so neither the help nor the grammar below lists them. */
 export type StorageProduct = {
   name: "kv" | "d1" | "r2" | "queues";
   noun: string;
@@ -39,9 +40,16 @@ export const STORAGE_PRODUCTS: readonly StorageProduct[] = [
   { name: "queues", noun: "queue", plural: "queues", emoji: "📨" },
 ];
 
+/** The verbs the hidden aliases take (`kv create`, `r2 delete`, `d1 rename`, ...). */
 export const STORAGE_VERBS = ["list", "create", "info", "rename", "delete"] as const;
 
-const STORAGE_ARGS = "<list | create <name> | info <name> | rename <name> <new> | delete <name>>";
+const KV_SELECT = "(--binding <BINDING> | --namespace-id <id>)";
+const STORAGE_ARGS = {
+  kv: `namespace <create <title> | list | delete (<name> | --namespace-id <id> | --binding <BINDING>) | rename <name> --new-name <new-name>> | key <put <key> [value] [--path <file>] | get <key> [--text] [--output <file>] | list [--prefix <p>] | delete <key> [-y]> ${KV_SELECT} | bulk <put | get | delete> <file> ${KV_SELECT} | export <namespace> --output <file> [--prefix <p>] [--force]`,
+  d1: "<create <name> | list [--json] | info <name> [--json] | delete <name>",
+  r2: "<bucket <create <name> | list | info <name> [--json] | delete <name>>",
+  queues: "<create <name> | list [--json] | info <name> [--json] | delete <name>>",
+} satisfies Record<StorageProduct["name"], string>;
 
 const STORAGE_SHORT = {
   kv: "Manage KV namespaces, keys, bulk data and exports",
@@ -57,14 +65,14 @@ const storageCommands: readonly Command[] = STORAGE_PRODUCTS.map((product) => ({
   short: STORAGE_SHORT[product.name],
   args:
     product.name === "kv"
-      ? `${STORAGE_ARGS} | <key | bulk | export> ...`
+      ? `<${STORAGE_ARGS.kv}>`
       : product.name === "d1"
-        ? `${STORAGE_ARGS} | execute <database> (--command <sql> | --file <path>) [--json] [--local | --remote] | migrations <create | list | apply> <database> ...`
+        ? `${STORAGE_ARGS.d1} | execute <database> (--command <sql> | --file <path>) [--json] [--local | --remote] | migrations <create | list | apply> <database> ...>`
         : product.name === "r2"
-          ? `${STORAGE_ARGS} | object <get <bucket>/<key> [--file <path> | --pipe] | put <bucket>/<key> (--file <path> | --pipe) [--content-type <t>] [--cache-control <v>] ... | delete <bucket>/<key>>`
-          : STORAGE_ARGS,
+          ? `${STORAGE_ARGS.r2.slice(0, -1)} | object <get <bucket>/<key> [--file <path> | --pipe] | put <bucket>/<key> (--file <path> | --pipe) [--content-type <t>] [--cache-control <v>] ... | delete <bucket>/<key>>>`
+          : STORAGE_ARGS.queues,
   brief: "<command>",
-  summary: `${product.plural[0].toUpperCase()}${product.plural.slice(1)}. \`create\` prints the id to bind from sproutboat.jsonc${product.name === "kv" ? "; key and bulk operations manage contents, and export writes a restorable JSON dump" : ""}${product.name === "d1" ? `; \`execute\` runs SQL against the local dev database (.sproutboat/dev/d1/<BINDING>.sqlite) unless --remote, as in Wrangler, and prints JSON when stdout is not a terminal; \`migrations create <database> <name>\` writes migrations/NNNN_<name>.sql (migrations_dir in sproutboat.jsonc changes the folder), \`migrations list\` shows the ones not applied, and \`migrations apply\` applies them in order, each with its row in the d1_migrations table in one transaction, after a confirmation in a terminal. <database> is the binding name from d1_databases, or the database_name of a wrangler.jsonc entry. --remote needs a Sproutboat Cloud endpoint (app:write to change data, app:read for SELECT only)` : ""}${product.name === "r2" ? "; `object get | put | delete <bucket>/<key>` read and write the objects of a Cloud app's bucket (<bucket> is the binding name from r2_buckets) with Wrangler's flags (--file, --pipe, --content-type, --content-disposition, --content-encoding, --content-language, --cache-control, --expires; `get` without --file writes ./<key>), 64 MiB per object, remote only (--local is refused). A key is 1 to 1024 bytes with no control character, backslash, or empty, . or .. segment, checked before anything is sent. The key needs the data:read grant to get and data:write to put or delete (the error says which it lacks and how to get it)" : ""}${product.name === "queues" ? "; consumers deliver in batches with retries, and stop after 5 attempts" : ""}.`,
+  summary: `${product.plural[0].toUpperCase()}${product.plural.slice(1)}, with Wrangler's command names. On Sproutboat Cloud an app's storage is created by \`deploy\` from the bindings in its config, so ${product.name === "kv" ? "`namespace create | list | delete | rename`, `key`, `bulk` and `export`" : "`create`, `list`, `info` and `delete`"} say they are not available on Cloud yet, and what works instead, rather than run. Wrangler flags that Sproutboat does not honour (\`--local\` on a deployed store, \`--jurisdiction\`, \`--ttl\`, ...) are refused with a reason.${product.name === "d1" ? `; \`execute\` runs SQL against the local dev database (.sproutboat/dev/d1/<BINDING>.sqlite) unless --remote, as in Wrangler, and prints JSON when stdout is not a terminal; \`migrations create <database> <name>\` writes migrations/NNNN_<name>.sql (migrations_dir in sproutboat.jsonc changes the folder), \`migrations list\` shows the ones not applied, and \`migrations apply\` applies them in order, each with its row in the d1_migrations table in one transaction, after a confirmation in a terminal. <database> is the binding name from d1_databases, or the database_name of a wrangler.jsonc entry. --remote needs a Sproutboat Cloud endpoint (app:write to change data, app:read for SELECT only)` : ""}${product.name === "r2" ? "; `object get | put | delete <bucket>/<key>` read and write the objects of a Cloud app's bucket (<bucket> is the binding name from r2_buckets) with Wrangler's flags (--file, --pipe, --content-type, --content-disposition, --content-encoding, --content-language, --cache-control, --expires; `get` without --file writes ./<key>), 64 MiB per object, remote only (--local is refused). A key is 1 to 1024 bytes with no control character, backslash, or empty, . or .. segment, checked before anything is sent. The key needs the data:read grant to get and data:write to put or delete (the error says which it lacks and how to get it)" : ""}${product.name === "queues" ? "; consumers deliver in batches with retries, and stop after 5 attempts" : ""}.`,
 }));
 
 export const resolveCommand = (name: string): string =>

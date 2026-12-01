@@ -6,16 +6,8 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import {
-  CLI_NAME,
-  COMMANDS,
-  ENV_VARS,
-  GLOBAL_FLAGS,
-  STORAGE_PRODUCTS,
-  STORAGE_VERBS,
-  helpText,
-  usageLine,
-} from "./surface";
+import { CLI_NAME, COMMANDS, ENV_VARS, GLOBAL_FLAGS, STORAGE_PRODUCTS, helpText, usageLine } from "./surface";
+import { PRIMARY_VERBS, type StorageName } from "./storage-cli";
 import { ARTIFACT_SCHEMA_VERSION, CAPABILITY_PROFILE, RUNTIME } from "./manifest";
 import { ZIG_VERSION, toolchainStamp } from "./toolchain";
 import { CLI_VERSION as version } from "./report";
@@ -131,8 +123,14 @@ test("every storage product is a command with the same verbs", () => {
   const documented = new Set(COMMANDS.filter((c) => c.group === "Storage").map((c) => c.name));
   expect([...documented].sort()).toEqual(STORAGE_PRODUCTS.map((p) => p.name).sort());
 
+  // Wrangler's spellings are the documented ones; the older `kv create`, `r2 create` and `rename` are hidden aliases.
   for (const command of COMMANDS.filter((c) => c.group === "Storage")) {
-    for (const verb of STORAGE_VERBS) expect(command.args, `${command.name} must offer ${verb}`).toContain(verb);
+    // SAFETY: the Storage group holds exactly the four storage products (checked above).
+    const primary = PRIMARY_VERBS[command.name as StorageName];
+    if (primary.noun) expect(command.args, `${command.name} must offer ${primary.noun}`).toContain(`${primary.noun} <`);
+    for (const verb of primary.verbs) expect(command.args, `${command.name} must offer ${verb}`).toContain(verb);
+    expect(command.args, `${command.name} hides the alias \`rename <name> <new>\``).not.toContain("<new>");
+    expect(command.summary).not.toContain("alias");
   }
 });
 
