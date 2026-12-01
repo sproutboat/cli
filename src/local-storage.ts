@@ -9,7 +9,7 @@ import { resolve } from "node:path";
 import { createBroker, encodeV1, type Bindings, type Frame } from "./broker";
 import { CloudError } from "./cloud";
 import { resourceRefs, type SproutboatConfig } from "./config";
-import { isBoolean, isSafeInteger, isString, jsonObject, parseJsonValue, type JsonValue } from "./json";
+import { isSafeInteger, isString, jsonObject, parseJsonValue, type JsonValue } from "./json";
 import type { Selector } from "./storage-cli";
 import type { ObjectTarget } from "./r2-objects";
 
