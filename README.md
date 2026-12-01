@@ -281,22 +281,20 @@ files `sproutboat dev` uses in `.sproutboat/dev` (or the directory of `--persist
 the dev server reads, and nothing is sent anywhere. `--local` is accepted and says the same; `--remote` addresses a
 deployed store, which for KV keys on Sproutboat Cloud says it is not available yet. `--preview`, `--ttl`,
 `--expiration` and `--metadata` are refused with a reason. A key is deleted without asking, as in Wrangler, and a bulk
-delete needs `-y`, `-f` or `--yes`. `kv export` has no local form and reads a deployed namespace.
+delete needs `-y`, `-f` or `--yes`. `kv export` has no local form, and on Sproutboat Cloud says it is not available yet.
 
 ```sh
 sproutboat kv key list --binding REGISTRATIONS --prefix email:
 sproutboat kv key get email:person@example.com --binding REGISTRATIONS --text
 sproutboat kv key put email:person@example.com joined --binding REGISTRATIONS
 sproutboat kv key delete email:person@example.com --binding REGISTRATIONS
-sproutboat kv key list --binding REGISTRATIONS --remote   # the deployed store (self-hosted Community only)
 sproutboat r2 object put UPLOADS/logo.png --file logo.png  # local; --remote for the Cloud's bucket
-sproutboat kv export --binding REGISTRATIONS --prefix email: --output registrations.json
 ```
 
 The spelling that takes the namespace's account-level name first still works:
 `sproutboat kv key get registrations email:person@example.com --text`.
 
-Bulk put, and therefore exported dumps, use the version 1 text-value format:
+Bulk put uses the version 1 text-value format:
 
 ```json
 [
@@ -305,10 +303,7 @@ Bulk put, and therefore exported dumps, use the version 1 text-value format:
 ```
 
 `kv bulk get` and `kv bulk delete` accept a JSON array of key strings. `kv bulk
-put` accepts the entry array above. The CLI sends large inputs in bounded
-batches. Export pages through the namespace and writes incrementally to a
-permission-restricted temporary file, then renames it into place only after a
-complete export. Existing output files require `--force`.
+put` accepts the entry array above.
 
 ## Config
 

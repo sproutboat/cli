@@ -1,4 +1,4 @@
-/** Tests of the Cloud and Community paths: `kv key | bulk` and `r2 object` are local unless `--remote`, so these add it. */
+/** Tests of the Cloud paths: `kv key | bulk` and `r2 object` are local unless `--remote`, so these add it. */
 export function remoteArgs(args: string[]): string[] {
   const kv = args.indexOf("kv");
   const r2 = args.indexOf("r2");

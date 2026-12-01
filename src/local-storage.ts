@@ -240,7 +240,6 @@ export async function localKvBulk(
 /** An R2 bucket (a binding of the project) in the local store, as the object commands see it: the answers a Cloud bucket gives. */
 export function localObjectTarget(store: LocalStore, app: string, bucket: string): ObjectTarget {
   return {
-    community: false,
     bucket,
     app,
     async request(method, key, init = {}) {
