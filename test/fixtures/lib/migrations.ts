@@ -18,6 +18,6 @@ export async function applyProjectMigrations(
   if (!existsSync(dir)) return;
   for (const binding of d1Bindings(config)) {
     const runner = localRunner(localDatabasePath(projectDir, binding, dataDir));
-    await applyMigrations(runner, dir, { log() {}, note() {}, interactive: false, confirm: async () => true });
+    await applyMigrations(runner, dir, { log() {}, interactive: false, tty: false, confirm: async () => true });
   }
 }

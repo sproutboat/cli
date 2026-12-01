@@ -199,7 +199,8 @@ const URL_REFUSED = new Set(Object.keys(COMMAND_OPTIONS).filter((name) => name !
 
 const URL_WITH_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 
-export type OptionsCheck = { args: string[] } | { error: string };
+/** `flag` is the unknown flag the error is about, when it is one. */
+export type OptionsCheck = { args: string[] } | { error: string; flag?: string };
 
 const flagsOf = (spec: Options) => [...(spec.value ?? []), ...(spec.flag ?? [])];
 
@@ -275,6 +276,7 @@ export function checkOptions(command: string, args: readonly string[]): OptionsC
     if (removed) return { error: removed };
     const near = suggest(name, flagsOf(spec));
     return {
+      flag: name,
       error: `unknown option ${name}${near ? ` (did you mean ${near}?)` : ""}${
         flagsOf(spec).length === 0 ? `; \`${command}\` takes no options` : ""
       }`,

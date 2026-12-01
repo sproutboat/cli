@@ -3,6 +3,8 @@
  * (`kv create`, `kv key put <namespace> <key>`, `r2 create`) hidden aliases. `cloudUnavailable` is what a Cloud answers instead.
  */
 
+import { unknownArguments } from "./wrangler-output";
+
 export type StorageName = "kv" | "d1" | "r2" | "queues";
 export type ResourceVerb = "list" | "create" | "info" | "rename" | "delete";
 
@@ -12,6 +14,8 @@ export class StorageUsageError extends Error {
   constructor(
     message: string,
     readonly usage: string,
+    /** Wrangler exits 1 for a bad argument; the resource verbs keep this CLI's 2. */
+    readonly exitCode = 2,
   ) {
     super(message);
   }
@@ -210,23 +214,39 @@ function parseResource(product: StorageName, verb: ResourceVerb, rest: readonly 
   return { kind: "resource", product, verb, alias, name, newName, selector, json };
 }
 
+const where = "[--local | --remote] [--persist-to <dir>]";
+const SELECT = "(--binding <BINDING> | --namespace-id <id>)";
 const KEY_USAGE = {
-  list: "kv key list (--binding <BINDING> | --namespace-id <id>) [--prefix <p>] [--cursor <c>] [--limit <n>] [--local | --remote] [--persist-to <dir>]",
-  get: "kv key get <key> (--binding <BINDING> | --namespace-id <id>) [--text] [--output <file>] [--force] [--local | --remote] [--persist-to <dir>]",
-  put: "kv key put <key> [value] (--binding <BINDING> | --namespace-id <id>) [--path <file>] [--local | --remote] [--persist-to <dir>]",
-  delete: "kv key delete <key> (--binding <BINDING> | --namespace-id <id>) [--local | --remote] [--persist-to <dir>]",
+  list: `kv key list ${SELECT} [--prefix <p>] ${where}`,
+  get: `kv key get <key> ${SELECT} [--text] ${where}`,
+  put: `kv key put <key> [value] ${SELECT} [--path <file>] [--ttl <seconds>] [--expiration <timestamp>] [--metadata <json>] ${where}`,
+  delete: `kv key delete <key> ${SELECT} ${where}`,
 } as const;
 const BULK_USAGE = {
-  get: "kv bulk get <file> (--binding <BINDING> | --namespace-id <id>) [--output <file>] [--force] [--local | --remote] [--persist-to <dir>]",
-  put: "kv bulk put <file> (--binding <BINDING> | --namespace-id <id>) [--output <file>] [--force] [--local | --remote] [--persist-to <dir>]",
-  delete:
-    "kv bulk delete <file> (--binding <BINDING> | --namespace-id <id>) [-f, -y] [--local | --remote] [--persist-to <dir>]",
+  get: `kv bulk get <file> ${SELECT} ${where}`,
+  put: `kv bulk put <file> ${SELECT} ${where}`,
+  delete: `kv bulk delete <file> ${SELECT} [-f, --force] ${where}`,
 } as const;
 const EXPORT_USAGE =
   "kv export (<namespace> | --binding <BINDING> | --namespace-id <id>) --output <file> [--prefix <p>] [--force]";
 
-/** Flags of the contents commands that take no part in which namespace is meant, kept for the handler. */
-const CONTENTS_VALUE_FLAGS = ["--output", "--path", "--prefix", "--cursor", "--limit"] as const;
+/** The flags each contents command takes, as Wrangler 4.170.0 lists them: any other is "Unknown argument". */
+const KV_VALUE_FLAGS = new Map<string, readonly string[]>(
+  Object.entries({
+    "key list": ["--prefix"],
+    "key put": ["--path", "--ttl", "--expiration", "--metadata"],
+    export: ["--output", "--prefix"],
+  }),
+);
+const KV_BOOLEAN_FLAGS = new Map<string, readonly string[]>(
+  Object.entries({
+    "key get": ["--text"],
+    "bulk delete": ["-f", "--force", "-y", "--yes", "--skip-confirmation"],
+    export: ["--force"],
+  }),
+);
+/** Every value-taking flag of a contents command, so the value is not read as the namespace or the key. */
+const CONTENTS_VALUE_FLAGS = ["--output", "--path", "--prefix", "--ttl", "--expiration", "--metadata"] as const;
 
 function parseKvContents(area: string | undefined, rest: readonly string[]): KvContents {
   if (area !== "key" && area !== "bulk" && area !== "export")
@@ -242,19 +262,26 @@ function parseKvContents(area: string | undefined, rest: readonly string[]): KvC
       area === "key" ? "kv key <list | get | put | delete> ..." : "kv bulk <get | put | delete> ...",
     );
   const what = `kv ${area}${area === "export" ? "" : ` ${verb}`}`;
+  const bad = (message: string): never => {
+    throw new StorageUsageError(message, usage!, area === "export" ? 2 : 1);
+  };
   // `kv export` only reads a deployed namespace: --local and --persist-to are refused there with the reason.
-  refuseUnsupported(args, what, usage!, area === "export" ? [] : ["--local", "--persist-to"]);
+  refuseUnsupported(
+    args,
+    what,
+    usage!,
+    // A flag the command lacks is then "Unknown argument", not a reason about TTLs.
+    area === "export" ? [] : ["--local", "--persist-to", "--ttl", "--expiration", "--metadata"],
+  );
+  if (area !== "export") refuseUnknownFlags(args, what, bad);
   const remote = takeFlag(args, "--remote") || area === "export";
   const local = takeFlag(args, "--local");
   const persistTo = take(args, "--persist-to");
-  if (local && remote && area !== "export")
-    throw new StorageUsageError(`${what}: --local and --remote are mutually exclusive`, usage!);
-  if (persistTo !== undefined && remote)
-    throw new StorageUsageError(`${what}: --persist-to is for local storage; drop --remote`, usage!);
+  if (local && remote && area !== "export") bad("Arguments remote and local are mutually exclusive");
+  if (persistTo !== undefined && remote) bad(`${what}: --persist-to is for local storage; drop --remote`);
   const id = take(args, "--namespace-id");
   const binding = take(args, "--binding");
-  if (id !== undefined && binding !== undefined)
-    throw new StorageUsageError(`${what}: use --namespace-id or --binding, not both`, usage!);
+  if (id !== undefined && binding !== undefined) bad(`${what}: use --namespace-id or --binding, not both`);
   // Without --binding or --namespace-id the namespace is the first positional, as this CLI has always taken it.
   let selector: Selector | undefined =
     id !== undefined ? { by: "id", id } : binding !== undefined ? { by: "binding", binding } : undefined;
@@ -263,17 +290,38 @@ function parseKvContents(area: string | undefined, rest: readonly string[]): KvC
     if (at !== undefined) selector = { by: "name", name: args.splice(at, 1)[0]! };
   }
   if (selector === undefined)
-    throw new StorageUsageError(`${what}: missing the namespace (--binding <BINDING> or --namespace-id <id>)`, usage!);
-  // A bulk delete is confirmed with --yes, -y, --skip-confirmation or Wrangler's -f; the handler reads one spelling.
-  if (takeFlag(args, "-y", "--skip-confirmation", "-f")) args.push("--yes");
-  if (area === "key" && verb !== "list") {
-    if (positionalIndexes(args).length === 0) throw new StorageUsageError(`${what}: missing <key>`, usage!);
+    bad("Missing required option: exactly one of --binding and --namespace-id must be provided");
+  // A bulk delete is confirmed with Wrangler's -f or --force; -y, --yes and --skip-confirmation are kept as aliases.
+  if (area === "bulk" && takeFlag(args, "-y", "--yes", "--skip-confirmation", "-f", "--force")) args.push("--yes");
+  const positionals = positionalIndexes(args).length;
+  if (positionals === 0 && (area === "bulk" || (area === "key" && verb !== "list")))
+    bad("Not enough non-option arguments: got 0, need at least 1");
+  if (what === "kv key put") {
+    const hasPath = args.includes("--path") || args.some((arg) => arg.startsWith("--path="));
+    if (positionals > 1 && hasPath)
+      bad("Conflicting options: <value> and --path cannot be used together. Please provide only one.");
+    if (positionals < 2 && !hasPath) bad("Missing required option: exactly one of <value> and --path must be provided");
   }
-  if (area === "bulk" && positionalIndexes(args).length === 0)
-    throw new StorageUsageError(`kv bulk ${verb}: expected an operation, a namespace and a JSON file`, usage!);
-  const call = { kind: "kv-contents" as const, selector, args: [verb!, ...args], remote, persistTo };
+  const call = { kind: "kv-contents" as const, selector: selector!, args: [verb!, ...args], remote, persistTo };
   // SAFETY: area and verb were validated against the usage tables above.
   return { ...call, area, verb } as KvContents;
+}
+
+/** Wrangler's yargs says `Unknown argument: limit` (or `Unknown arguments: limit, cursor`) for a flag the command lacks. */
+function refuseUnknownFlags(args: readonly string[], what: string, bad: (message: string) => never): void {
+  const key = what.replace(/^kv /, "");
+  const values = new Set([...(KV_VALUE_FLAGS.get(key) ?? []), "--binding", "--namespace-id", "--persist-to"]);
+  const known = new Set([...values, ...(KV_BOOLEAN_FLAGS.get(key) ?? []), "--local", "--remote"]);
+  const unknown: string[] = [];
+  for (let at = 0; at < args.length; at += 1) {
+    const arg = args[at]!;
+    if (arg === "--") break;
+    if (!arg.startsWith("-") || arg === "-") continue;
+    const name = arg.startsWith("--") && arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg;
+    if (!known.has(name)) unknown.push(name);
+    else if (values.has(name) && name === arg) at += 1;
+  }
+  if (unknown.length > 0) bad(unknownArguments(unknown));
 }
 
 /** Indexes of the arguments that are neither a flag nor a flag's value. */

@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createBroker, encodeV1 } from "./broker";
+import { localKvBulk, openLocalStore, type KvIo } from "./local-storage";
 
 const MAIN = resolve(import.meta.dir, "main.ts");
 const roots: string[] = [];
@@ -72,19 +73,85 @@ describe("kv key and bulk act on local dev storage by default", () => {
     const dir = project();
     const put = await cli(dir, ["kv", "key", "put", "greeting", "hello", "--binding", "KV"]);
     expect(put.code, put.stderr).toBe(0);
-    expect(put.stderr).toContain("Resource location: local");
+    expect(put.stdout).toBe(
+      'Resource location: local \n\nUse --remote if you want to access the remote instance.\n\nWriting the value "hello" to key "greeting" on namespace binding: "KV".\n',
+    );
     expect((await cli(dir, ["kv", "key", "get", "greeting", "--binding", "KV", "--text"])).stdout).toBe("hello\n");
-    expect(JSON.parse((await cli(dir, ["kv", "key", "list", "--binding", "KV"])).stdout)).toEqual({
-      keys: ["greeting"],
-      cursor: null,
-    });
+    expect((await cli(dir, ["kv", "key", "get", "greeting", "--binding", "KV"])).stdout).toBe("hello");
+    expect(JSON.parse((await cli(dir, ["kv", "key", "list", "--binding", "KV"])).stdout)).toEqual([
+      { name: "greeting" },
+    ]);
     const gone = await cli(dir, ["kv", "key", "delete", "greeting", "--binding", "KV"]);
     expect(gone.code, gone.stderr).toBe(0);
-    expect(gone.stdout).toContain("deleted greeting");
+    expect(gone.stdout).toContain('Deleting the key "greeting" on namespace binding: "KV".');
     const missing = await cli(dir, ["kv", "key", "get", "greeting", "--binding", "KV"]);
-    // Wrangler 4: "Value not found", and the command still succeeds.
+    // Wrangler 4: "Value not found" on stdout, and the command still succeeds.
     expect(missing.code).toBe(0);
-    expect(missing.stderr).toContain("Value not found");
+    expect(missing.stdout).toBe("Value not found\n");
+  });
+
+  test("--ttl, --expiration and --metadata are kept and listed; a ttl under 60 is refused as Wrangler does", async () => {
+    const dir = project();
+    const put = await cli(dir, [
+      "kv",
+      "key",
+      "put",
+      "m",
+      "v",
+      "--binding",
+      "KV",
+      "--ttl",
+      "120",
+      "--metadata",
+      '{"n":1}',
+    ]);
+    expect(put.stdout).toEndWith('on namespace binding: "KV" with metadata "{"n":1}".\n');
+    await cli(dir, ["kv", "key", "put", "e", "v", "--binding", "KV", "--expiration", "4102444800"]);
+    const [e, m] = JSON.parse((await cli(dir, ["kv", "key", "list", "--binding", "KV"])).stdout);
+    expect(e).toEqual({ name: "e", expiration: 4102444800 });
+    expect(m.name).toBe("m");
+    expect(m.metadata).toEqual({ n: 1 });
+    expect(m.expiration).toBeGreaterThan(Date.now() / 1000);
+    const short = await cli(dir, ["kv", "key", "put", "s", "v", "--binding", "KV", "--ttl", "30"]);
+    expect(short.code).toBe(1);
+    expect(short.stderr).toContain(
+      "KV PUT failed: 400 Invalid expiration_ttl of 30. Expiration TTL must be at least 60.",
+    );
+    expect((await cli(dir, ["kv", "key", "put", "x", "v", "--binding", "KV", "--metadata", "[1]"])).stderr).toContain(
+      "--metadata must be a JSON object. Received: [1]",
+    );
+  });
+
+  test("a bulk delete in a terminal asks first (default yes), and a no deletes nothing", async () => {
+    const dir = project();
+    await cli(dir, ["kv", "key", "put", "a", "1", "--binding", "KV"]);
+    writeFileSync(join(dir, "keys.json"), '["a"]');
+    const config = { name: "demo", main: "x.js", compatibility_date: "2026-09-07", kv_namespaces: ["KV"] };
+    const store = openLocalStore({ projectDir: dir, config });
+    try {
+      const out: string[] = [];
+      const asked: string[] = [];
+      const io = (answer: boolean): KvIo => ({
+        write: (bytes) => void out.push(Buffer.from(bytes).toString()),
+        log: (line) => void out.push(`${line}\n`),
+        warn: () => {},
+        readFile: async (path) => readFileSync(join(dir, path)),
+        interactive: true,
+        confirm: async (question) => (asked.push(question), answer),
+      });
+      const ns = { binding: "KV", display: 'binding: "KV"' };
+      await localKvBulk(store, ns, "delete", "keys.json", [], io(false));
+      expect(asked).toEqual([
+        'Are you sure you want to delete all the keys read from "keys.json" from kv-namespace binding: "KV"?',
+      ]);
+      expect(out.join("")).toEndWith('Not deleting keys read from "keys.json".\n');
+      expect(JSON.parse((await cli(dir, ["kv", "key", "list", "--binding", "KV"])).stdout)).toEqual([{ name: "a" }]);
+      await localKvBulk(store, ns, "delete", "keys.json", [], io(true));
+      expect(out.join("")).toEndWith("Success!\n");
+    } finally {
+      store.close();
+    }
+    expect(JSON.parse((await cli(dir, ["kv", "key", "list", "--binding", "KV"])).stdout)).toEqual([]);
   });
 
   test("--local is accepted, --persist-to moves the state, --local with --remote is refused", async () => {
@@ -96,24 +163,37 @@ describe("kv key and bulk act on local dev storage by default", () => {
     expect(
       (await cli(dir, ["kv", "key", "get", "a", "--binding", "KV", "--text", "--persist-to", "state"])).stdout,
     ).toBe("1\n");
-    expect((await cli(dir, ["kv", "key", "get", "a", "--binding", "KV", "--local", "--remote"])).code).toBe(2);
+    expect((await cli(dir, ["kv", "key", "get", "a", "--binding", "KV", "--local", "--remote"])).code).toBe(1);
     // The inline spelling lands in the same place.
     await cli(dir, ["kv", "key", "put", "b", "2", "--binding=KV", "--persist-to=other"]);
     expect(existsSync(join(dir, "other/state.sqlite"))).toBe(true);
   });
 
-  test("a value comes from --path or stdin; --output writes a file", async () => {
+  test("a value comes from a --path file, bytes included; stdin and --output are Wrangler's absences", async () => {
     const dir = project();
     writeFileSync(join(dir, "v.txt"), "from a file");
     await cli(dir, ["kv", "key", "put", "f", "--path", "v.txt", "--binding", "KV"]);
-    await cli(dir, ["kv", "key", "put", "s", "--binding", "KV"], "from stdin");
     expect((await cli(dir, ["kv", "key", "get", "f", "--binding", "KV", "--text"])).stdout).toBe("from a file\n");
-    expect((await cli(dir, ["kv", "key", "get", "s", "--binding", "KV", "--text"])).stdout).toBe("from stdin\n");
-    await cli(dir, ["kv", "key", "get", "s", "--binding", "KV", "--output", "out.txt"]);
-    expect(readFileSync(join(dir, "out.txt"), "utf8")).toBe("from stdin");
+    // Bytes that are not UTF-8 come back as they went in.
+    writeFileSync(join(dir, "b.bin"), new Uint8Array([1, 2, 255]));
+    await cli(dir, ["kv", "key", "put", "b", "--path", "b.bin", "--binding", "KV"]);
+    const raw = Bun.spawn([process.execPath, MAIN, "kv", "key", "get", "b", "--binding", "KV"], {
+      cwd: dir,
+      env: { ...process.env, SPROUTBOAT_NO_UPDATE_CHECK: "1", SPROUTBOAT_API_URL: DEAD },
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    expect([...new Uint8Array(await new Response(raw.stdout).arrayBuffer())]).toEqual([1, 2, 255]);
+    // Wrangler has no stdin value and no --output on get, so neither does this.
+    const noValue = await cli(dir, ["kv", "key", "put", "s", "--binding", "KV"], "from stdin");
+    expect(noValue.code).toBe(1);
+    expect(noValue.stderr).toContain("exactly one of <value> and --path must be provided");
+    expect((await cli(dir, ["kv", "key", "get", "f", "--binding", "KV", "--output", "o.txt"])).stderr).toContain(
+      "Unknown argument: output",
+    );
   });
 
-  test("bulk put, get and delete; a prefix and a limit page the listing", async () => {
+  test("bulk put, get and delete, and a prefix filters the listing", async () => {
     const dir = project();
     writeFileSync(
       join(dir, "rows.json"),
@@ -125,21 +205,29 @@ describe("kv key and bulk act on local dev storage by default", () => {
     );
     writeFileSync(join(dir, "keys.json"), JSON.stringify(["a:1", "nope"]));
     const put = await cli(dir, ["kv", "bulk", "put", "rows.json", "--binding", "KV"]);
-    expect(JSON.parse(put.stdout)).toEqual({ written: 3, failures: [] });
-    expect(JSON.parse((await cli(dir, ["kv", "bulk", "get", "keys.json", "--binding", "KV"])).stdout)).toEqual([
-      { key: "a:1", value: "one" },
-      { key: "nope", value: null },
+    expect(put.stdout).toEndWith("Success!\n");
+    expect(JSON.parse((await cli(dir, ["kv", "bulk", "get", "keys.json", "--binding", "KV"])).stdout)).toEqual({
+      "a:1": { value: "one" },
+      nope: { value: null },
+    });
+    expect(JSON.parse((await cli(dir, ["kv", "key", "list", "--binding", "KV", "--prefix", "a:"])).stdout)).toEqual([
+      { name: "a:1" },
+      { name: "a:2" },
     ]);
-    expect(
-      JSON.parse((await cli(dir, ["kv", "key", "list", "--binding", "KV", "--prefix", "a:"])).stdout).keys,
-    ).toEqual(["a:1", "a:2"]);
-    const page = JSON.parse((await cli(dir, ["kv", "key", "list", "--binding", "KV", "--limit", "2"])).stdout);
-    expect(page).toEqual({ keys: ["a:1", "a:2"], cursor: "a:2" });
-    const refused = await cli(dir, ["kv", "bulk", "delete", "keys.json", "--binding", "KV"]);
-    expect(refused.code).toBe(1);
-    expect(refused.stderr).toContain("requires --yes");
-    const deleted = await cli(dir, ["kv", "bulk", "delete", "keys.json", "--binding", "KV", "-f"]);
-    expect(JSON.parse(deleted.stdout)).toEqual({ deleted: 2, failures: [] });
+    // The listing is every key, with its metadata as the object that was stored.
+    expect(JSON.parse((await cli(dir, ["kv", "key", "list", "--binding", "KV"])).stdout)[2]).toEqual({
+      name: "b:1",
+      metadata: { n: 3 },
+    });
+    // Without -f a non-interactive delete goes ahead, as Wrangler's does, and says it assumed yes.
+    const deleted = await cli(dir, ["kv", "bulk", "delete", "keys.json", "--binding", "KV"]);
+    expect(deleted.code, deleted.stderr).toBe(0);
+    expect(deleted.stdout).toContain("🤖 Using fallback value in non-interactive context: yes");
+    expect(deleted.stdout).toEndWith("Success!\n");
+    expect(JSON.parse((await cli(dir, ["kv", "key", "list", "--binding", "KV"])).stdout)).toEqual([
+      { name: "a:2" },
+      { name: "b:1", metadata: { n: 3 } },
+    ]);
   });
 
   test("the namespace is a binding of this project: by --binding, by a pinned id, or by the old positional name", async () => {
@@ -152,7 +240,7 @@ describe("kv key and bulk act on local dev storage by default", () => {
     expect((await cli(dir, ["kv", "key", "get", "k2", "--binding", "KV", "--text"])).stdout).toBe("v2\n");
     const unknown = await cli(dir, ["kv", "key", "get", "k", "--binding", "NOPE"]);
     expect(unknown.code).toBe(1);
-    expect(unknown.stderr).toContain('no KV binding "NOPE" in the config (it has: KV, PIN)');
+    expect(unknown.stderr).toContain('No KV namespace with binding "NOPE" was found in the "kv_namespaces" section');
     expect((await cli(dir, ["kv", "key", "get", "k", "--namespace-id", "kv_ffffffffffffffffffffffff"])).code).toBe(1);
   });
 });
@@ -186,10 +274,10 @@ describe("the CLI and the dev server read and write the same files", () => {
     }
     expect((await cli(dir, ["kv", "key", "get", "from-app", "--binding", "KV", "--text"])).stdout).toBe("text\n");
     expect((await cli(dir, ["kv", "key", "get", "bytes", "--binding", "KV", "--text"])).stdout).toBe("héllo\n");
-    expect(JSON.parse((await cli(dir, ["kv", "key", "list", "--binding", "KV"])).stdout).keys).toEqual([
-      "bytes",
-      "from-app",
-      "from-cli",
+    expect(JSON.parse((await cli(dir, ["kv", "key", "list", "--binding", "KV"])).stdout)).toEqual([
+      { name: "bytes" },
+      { name: "from-app" },
+      { name: "from-cli" },
     ]);
   });
 
@@ -208,7 +296,7 @@ describe("the CLI and the dev server read and write the same files", () => {
       "application/x-test",
     ]);
     expect(put.code, put.stderr).toBe(0);
-    expect(put.stderr).toContain(createHash("md5").update(bytes).digest("hex"));
+    expect(put.stdout).toEndWith('Creating object "dir/blob.bin" in bucket "FILES".\nUpload complete.\n');
     const got = Bun.spawn([process.execPath, MAIN, "r2", "object", "get", "FILES/dir/blob.bin", "--pipe"], {
       cwd: dir,
       env: { ...process.env, SPROUTBOAT_NO_UPDATE_CHECK: "1", SPROUTBOAT_API_URL: DEAD },
@@ -221,7 +309,11 @@ describe("the CLI and the dev server read and write the same files", () => {
       const head = await broker.dispatch({ op: "r2.head", bucket: "FILES", key: "dir/blob.bin" });
       expect(head).toMatchObject({
         found: true,
-        object: { size: bytes.length, httpMetadata: { contentType: "application/x-test" } },
+        object: {
+          size: bytes.length,
+          md5: createHash("md5").update(bytes).digest("hex"),
+          httpMetadata: { contentType: "application/x-test" },
+        },
       });
       // What an app writes (a binary frame) the CLI reads.
       const frame = await broker.handleFrame(

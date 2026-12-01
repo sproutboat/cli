@@ -134,9 +134,35 @@ describe("kv key, bulk and export: Wrangler's selectors and the namespace-first 
   });
 
   test("a flag value that looks like a positional is not one", () => {
-    const get = contents(["key", "get", "ns", "k", "--output", "out.txt"]);
-    expect(get.selector).toEqual({ by: "name", name: "ns" });
-    expect(get.args).toEqual(["get", "k", "--output", "out.txt"]);
+    const put = contents(["key", "put", "ns", "k", "--path", "out.txt"]);
+    expect(put.selector).toEqual({ by: "name", name: "ns" });
+    expect(put.args).toEqual(["put", "k", "--path", "out.txt"]);
+  });
+
+  test("the flags of each command are Wrangler's; any other is an Unknown argument with exit 1", () => {
+    expect(refused("kv", ["key", "list", "--binding", "C", "--limit", "1"])).toBe("Unknown argument: limit");
+    expect(refused("kv", ["key", "list", "--binding", "C", "--limit", "1", "--cursor", "x"])).toBe(
+      "Unknown arguments: limit, cursor",
+    );
+    expect(refused("kv", ["key", "get", "k", "--binding", "C", "--output", "o"])).toBe("Unknown argument: output");
+    expect(refused("kv", ["key", "delete", "k", "--binding", "C", "-y"])).toBe("Unknown argument: y");
+    expect(refused("kv", ["key", "get", "k", "--binding", "C", "--bogus-flag"])).toBe(
+      "Unknown arguments: bogus-flag, bogusFlag",
+    );
+    expect(() => routeStorage("kv", ["key", "get", "--binding", "C"])).toThrow(
+      expect.objectContaining({ exitCode: 1 }),
+    );
+  });
+
+  test("key put takes a value or --path, and --ttl, --expiration and --metadata", () => {
+    const put = contents(["key", "put", "k", "v", "--binding", "C", "--ttl", "60", "--metadata", '{"a":1}']);
+    expect(put.args).toEqual(["put", "k", "v", "--ttl", "60", "--metadata", '{"a":1}']);
+    expect(refused("kv", ["key", "put", "k", "--binding", "C"])).toBe(
+      "Missing required option: exactly one of <value> and --path must be provided",
+    );
+    expect(refused("kv", ["key", "put", "k", "v", "--path", "f", "--binding", "C"])).toBe(
+      "Conflicting options: <value> and --path cannot be used together. Please provide only one.",
+    );
   });
 
   test("--remote is accepted; the Wrangler flags that are not supported say why", () => {
@@ -144,8 +170,6 @@ describe("kv key, bulk and export: Wrangler's selectors and the namespace-first 
     expect(contents(["key", "get", "k", "--binding", "C", "--local"]).remote).toBe(false);
     expect(refused("kv", ["key", "get", "k", "--binding", "C", "--local", "--remote"])).toContain("mutually exclusive");
     expect(refused("kv", ["export", "ns", "--output", "o.json", "--local"])).toContain("deployed resource");
-    expect(refused("kv", ["key", "put", "k", "v", "--binding", "C", "--ttl", "60"])).toContain("TTL");
-    expect(refused("kv", ["key", "put", "k", "v", "--binding", "C", "--metadata", "{}"])).toContain("metadata");
     expect(refused("kv", ["bulk", "put", "f.json", "--binding", "C", "--preview"])).toContain("preview");
     expect(contents(["key", "get", "k", "--binding", "C", "--persist-to", "x"])).toMatchObject({ persistTo: "x" });
     expect(refused("kv", ["key", "get", "k", "--binding", "C", "--remote", "--persist-to", "x"])).toContain(
@@ -155,13 +179,13 @@ describe("kv key, bulk and export: Wrangler's selectors and the namespace-first 
   });
 
   test("a missing namespace, key, file or operation is a usage error", () => {
-    expect(refused("kv", ["key", "get"])).toContain("missing the namespace");
-    expect(refused("kv", ["key", "get", "--binding", "C"])).toContain("missing <key>");
-    expect(refused("kv", ["bulk", "put", "--binding", "C"])).toContain("a JSON file");
+    expect(refused("kv", ["key", "get"])).toContain("exactly one of --binding and --namespace-id");
+    expect(refused("kv", ["key", "get", "--binding", "C"])).toContain("Not enough non-option arguments");
+    expect(refused("kv", ["bulk", "put", "--binding", "C"])).toContain("Not enough non-option arguments");
     expect(refused("kv", ["key", "frobnicate", "ns"])).toContain('unknown operation "frobnicate"');
     expect(refused("kv", ["key"])).toContain("missing operation");
     expect(refused("kv", ["key", "get", "k", "--binding", "C", "--namespace-id", "x"])).toContain("not both");
-    expect(refused("kv", ["export"])).toContain("missing the namespace");
+    expect(refused("kv", ["export"])).toContain("exactly one of --binding and --namespace-id");
   });
 });
 

@@ -279,9 +279,19 @@ Manage one namespace by a `kv_namespaces` binding of the project (`--binding`) o
 Wrangler 4, `kv key`, `kv bulk` and `r2 object get | put | delete` act on **local** dev storage by default: the same
 files `sproutboat dev` uses in `.sproutboat/dev` (or the directory of `--persist-to <dir>`), so what you write is what
 the dev server reads, and nothing is sent anywhere. `--local` is accepted and says the same; `--remote` addresses a
-deployed store, which for KV keys on Sproutboat Cloud says it is not available yet. `--preview`, `--ttl`,
-`--expiration` and `--metadata` are refused with a reason. A key is deleted without asking, as in Wrangler, and a bulk
-delete needs `-y`, `-f` or `--yes`. `kv export` has no local form, and on Sproutboat Cloud says it is not available yet.
+deployed store, which for KV keys on Sproutboat Cloud says it is not available yet. `--preview` is refused with a reason.
+`kv export` has no local form, and on Sproutboat Cloud says it is not available yet.
+
+These commands print exactly what Wrangler 4.170.0 prints: the same lines on the same stream (everything on stdout, errors
+on stderr), the same JSON, the same exit codes (1 for a bad argument too) and the same flags, so a script written for
+Wrangler reads them unchanged. `kv key get` writes the value's raw bytes (`--text` decodes it and adds a newline) and
+prints `Value not found` for a missing key; `kv key list` prints every key as `{ "name", "expiration"?, "metadata"? }`;
+`kv key put` takes a value or `--path <file>`, `--ttl`, `--expiration` and `--metadata`; `kv bulk get` prints an
+object keyed by key; a `kv bulk delete` without `-f` / `--force` asks in a terminal and otherwise goes ahead, as
+Wrangler's does. `d1 execute` prints JSON with `--json` (and only JSON, an error too, as `{ "error": { "text" } }`) and
+a table in a terminal. What is left out is Wrangler's own chrome: its `wrangler <version>` banner, the `✘ [ERROR]`
+frame and the help dump after a usage error. `test/wrangler-golden/` holds what Wrangler printed for each case, and
+`src/wrangler-golden.test.ts` compares.
 
 ```sh
 sproutboat kv key list --binding REGISTRATIONS --prefix email:
@@ -289,6 +299,7 @@ sproutboat kv key get email:person@example.com --binding REGISTRATIONS --text
 sproutboat kv key put email:person@example.com joined --binding REGISTRATIONS
 sproutboat kv key delete email:person@example.com --binding REGISTRATIONS
 sproutboat r2 object put UPLOADS/logo.png --file logo.png  # local; --remote for the Cloud's bucket
+sproutboat d1 execute DB --command "SELECT count(*) AS n FROM users" --json
 ```
 
 The spelling that takes the namespace's account-level name first still works:
@@ -302,8 +313,8 @@ Bulk put uses the version 1 text-value format:
 ]
 ```
 
-`kv bulk get` and `kv bulk delete` accept a JSON array of key strings. `kv bulk
-put` accepts the entry array above.
+`kv bulk get` and `kv bulk delete` accept a JSON array of key strings (or of `{ "name" }` objects, what `kv key list`
+prints). `kv bulk put` accepts the entry array above, with `expiration`, `expiration_ttl`, `metadata` and `base64`.
 
 ## Config
 

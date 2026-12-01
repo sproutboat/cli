@@ -61,7 +61,8 @@ describe("a usage error exits 2 with the grammar, before any credential or netwo
       ["kv", "key", "get", "a", "--binding", "registrations", "--local", "--remote"],
     ]) {
       const run = await cli(project(), args, {});
-      expect(run.code, args.join(" ")).toBe(2);
+      // The kv contents commands exit 1 for a bad argument, as Wrangler does; the resource verbs keep 2.
+      expect(run.code, args.join(" ")).toBe(args[1] === "key" ? 1 : 2);
       expect(run.stderr).toContain("usage: sproutboat");
     }
   });
@@ -79,7 +80,7 @@ describe("on Sproutboat Cloud the verbs with no Cloud API answer plainly and cal
     ["kv", "key", "put", "a", "1", "--binding", "CACHE"],
     ["kv", "key", "get", "ns", "a"],
     ["kv", "key", "list", "--namespace-id", "kv_1"],
-    ["kv", "key", "delete", "a", "--binding", "CACHE", "-y"],
+    ["kv", "key", "delete", "a", "--binding", "CACHE"],
     ["kv", "bulk", "put", "rows.json", "--binding", "CACHE"],
     ["kv", "bulk", "get", "keys.json", "--binding", "CACHE"],
     ["kv", "bulk", "delete", "keys.json", "--binding", "CACHE", "-f"],
@@ -135,12 +136,12 @@ describe("on Sproutboat Cloud the verbs with no Cloud API answer plainly and cal
     }
   });
 
-  test("a usage error is still a usage error (exit 2), and d1 execute and r2 object are not gated", async () => {
+  test("a usage error is still a usage error (exit 1 for kv contents, as Wrangler), and d1 execute and r2 object are not gated", async () => {
     const cloud = startFakeCloud({ appExists: true, r2: ["FILES"] });
     try {
       const env = { SPROUTBOAT_API_URL: cloud.url, SPROUTBOAT_API_TOKEN: FAKE_KEY };
       const bad = await cli(project(), ["kv", "key", "get", "a"], env);
-      expect(bad.code).toBe(2);
+      expect(bad.code).toBe(1);
       const dir = project(`"r2_buckets": [{ "binding": "FILES", "bucket_name": "files" }]`);
       const put = await cli(dir, ["r2", "object", "put", "FILES/a.txt", "--file", "rows.json"], env);
       expect(put.code, put.stderr).toBe(0);

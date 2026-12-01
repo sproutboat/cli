@@ -11,6 +11,7 @@ import { isBoolean, isSafeInteger, isString, jsonObject, type JsonObject, type J
 import { dataErrorMessage } from "./data-errors";
 import { splitSql } from "./sql-split";
 import { bold, dim, ok, rose } from "./style";
+import { renderTable, unknownArguments } from "./wrangler-output";
 
 export type Statement = { sql: string; params?: (string | number | boolean | null)[] };
 export type StatementResult = { results: JsonObject[]; success: boolean; meta: JsonObject };
@@ -55,7 +56,8 @@ export class D1UsageError extends Error {
   }
 }
 
-export function parseD1Flags(args: readonly string[], usage: string) {
+/** `deferConflict`: `d1 execute` reports --local with --remote itself, after its location line, as Wrangler does. */
+export function parseD1Flags(args: readonly string[], usage: string, deferConflict = false) {
   const flags: D1Flags = { json: false, local: false, remote: false, yes: false };
   const positional: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
@@ -103,11 +105,12 @@ export function parseD1Flags(args: readonly string[], usage: string) {
         flags.account = value();
         break;
       default:
-        if (arg.startsWith("-")) throw new D1UsageError(`unknown option ${name}`, usage);
+        if (arg.startsWith("-")) throw new D1UsageError(unknownArguments([name]), usage);
         positional.push(arg);
     }
   }
-  if (flags.local && flags.remote) throw new D1UsageError("pass --local or --remote, not both", usage);
+  if (flags.local && flags.remote && !deferConflict)
+    throw new D1UsageError("Error: can't use --local and --remote at the same time", usage);
   if (flags.persistTo !== undefined && flags.remote)
     throw new D1UsageError("--persist-to is for the local database; drop --remote", usage);
   return { positional, flags };
@@ -162,18 +165,12 @@ export function localRunner(path: string): Runner {
             const bound = (entry.params ?? []).map((param) => (isBoolean(param) ? Number(param) : param));
             // SAFETY: bun:sqlite returns each row as a plain object keyed by column name, holding SQLite values (numbers, strings, null).
             const rows = query.columnNames.length > 0 ? (query.all(...bound) as JsonObject[]) : [];
-            const info = query.columnNames.length > 0 ? { changes: 0, lastInsertRowid: 0 } : query.run(...bound);
+            if (query.columnNames.length === 0) query.run(...bound);
             results.push({
               results: rows,
               success: true,
-              meta: {
-                duration: Math.round((performance.now() - started) * 100) / 100,
-                changes: info.changes,
-                last_row_id: Number(info.lastInsertRowid),
-                rows_read: rows.length,
-                rows_written: info.changes,
-                changed_db: info.changes > 0,
-              },
+              // Wrangler's local D1 reports the duration alone.
+              meta: { duration: Math.round(performance.now() - started) },
             });
           }
         }
@@ -250,8 +247,10 @@ export function remoteRunner(options: {
 
 export type D1Io = {
   log(line: string): void;
-  note(line: string): void;
+  /** True in a terminal: a remote file asks first, and stdout shows a table instead of JSON. */
   interactive: boolean;
+  /** Whether stdout is a terminal: Wrangler shows a table there and JSON everywhere else. */
+  tty: boolean;
   confirm(question: string): Promise<boolean>;
 };
 
@@ -278,16 +277,39 @@ const plural = (count: number, word: string) => `${count} ${word}${count === 1 ?
 export const EXECUTE_USAGE =
   "d1 execute <database> (--command <sql> | --file <path>) [--json] [--local | --remote] [--persist-to <dir>] [--yes]";
 
-export type ExecuteInput = { flags: D1Flags; runner: Runner; remote: boolean; io: D1Io; cwd: string };
+/** The database as Wrangler's lines name it: as typed, with its id (a binding that pins none shows its binding name), and where a local one lives. */
+export type ExecuteTarget = { name: string; id: string; directory: string };
 
+export type ExecuteInput = {
+  flags: D1Flags;
+  runner: Runner;
+  target: ExecuteTarget;
+  remote: boolean;
+  io: D1Io;
+  cwd: string;
+};
+
+const MISSING_SQL =
+  'Missing required option --command or --file. Provide a SQL command inline with --command="<SQL>", or a path to a SQL file with --file=<path>.';
+
+/**
+ * `d1 execute`, printing what Wrangler 4.170.0 prints: with --json only the JSON (an error is `{ "error": { "text" } }`),
+ * otherwise a few progress lines and then JSON, or in a terminal a table per result that has rows.
+ */
 export async function executeSql(input: ExecuteInput): Promise<StatementResult[]> {
-  const { flags, runner, io, remote } = input;
-  if ((flags.command === undefined) === (flags.file === undefined))
-    throw new D1UsageError("you must provide either --command or --file", EXECUTE_USAGE);
+  const { flags, runner, io, remote, target } = input;
+  const say = (line: string) => {
+    if (!flags.json) io.log(line);
+  };
+  if (flags.command !== undefined && flags.file !== undefined)
+    throw new CloudError("Error: can't provide both --command and --file.");
+  if (!flags.command && flags.file === undefined) throw new CloudError(MISSING_SQL);
+  if (flags.local && flags.remote) throw new CloudError("Error: can't use --local and --remote at the same time");
   let sql = flags.command ?? "";
   if (flags.file !== undefined) {
     const path = resolve(input.cwd, flags.file);
-    if (!existsSync(path) || !statSync(path).isFile()) throw new CloudError(`${flags.file}: no such file`);
+    if (!existsSync(path) || !statSync(path).isFile())
+      throw new CloudError(`Unable to read SQL text file "${flags.file}". Please check the file path and try again.`);
     sql = readFileSync(path, "utf8");
   }
   if (splitSql(sql).length === 0)
@@ -300,17 +322,30 @@ export async function executeSql(input: ExecuteInput): Promise<StatementResult[]
     if (!(await io.confirm(`About to run ${flags.file} on ${runner.label} as one transaction. Ok to proceed?`)))
       throw new CloudError("cancelled");
   }
-  const asJson = flags.json || !io.interactive;
-  io.note(`${dim("🌀")} Executing on ${runner.label}${remote ? "" : dim(" (pass --remote for the deployed app)")}`);
-  const started = performance.now();
-  const results = await runner.run([{ sql }]);
-  const elapsed = Math.round(performance.now() - started);
-  io.note(ok(`${plural(results.length, "command")} executed successfully in ${elapsed} ms`));
-  if (asJson) {
-    io.log(JSON.stringify(results, null, 2));
+  if (remote) {
+    say(`🌀 Executing on remote database ${target.name} (${target.id}):`);
+    say("🌀 To execute on your local development database, remove the --remote flag from your sproutboat command.");
   } else {
-    for (const result of results) if (result.results.length > 0) io.log(formatTable(result.results));
+    say(`🌀 Executing on local database ${target.name} (${target.id}) from ${target.directory}:`);
+    say("🌀 To execute on your remote database, add a --remote flag to your sproutboat command.");
   }
+  const results = await runner.run([{ sql }]);
+  if (remote) {
+    const duration = results.reduce((sum, result) => sum + (Number(result.meta.duration) || 0), 0);
+    say(`🚣 Executed ${results.length === 1 ? "1 command" : `${results.length} commands`} in ${duration.toFixed(2)}ms`);
+  } else if (results.every((result) => result.success))
+    say(`🚣 ${plural(results.length, "command")} executed successfully.`);
+  if (io.tty && !flags.json) {
+    for (const result of results)
+      if (result.results.length > 0)
+        io.log(
+          renderTable(
+            result.results.map((row) =>
+              Object.fromEntries(Object.entries(row).map(([key, value]) => [key, String(value)])),
+            ),
+          ),
+        );
+  } else io.log(JSON.stringify(results, null, 2));
   return results;
 }
 
