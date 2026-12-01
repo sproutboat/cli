@@ -87,3 +87,45 @@ describe("deploy --prepare-out", () => {
     expect(() => readdirSync(out)).toThrow();
   });
 });
+
+describe("deploy --prepare-out and secrets.required", () => {
+  let root: string;
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), "prepare-out-req-"));
+    mkdirSync(join(root, "src"), { recursive: true });
+    writeFileSync(
+      join(root, "src", "index.js"),
+      'export default { async fetch(request, env) { return new Response(env.API_KEY ?? "none"); } };\n',
+    );
+  });
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+  type ConfigText = {
+    name: string;
+    main: string;
+    compatibility_date: string;
+    secrets?: string[] | { required: string[] };
+  };
+  const prepare = async (config: ConfigText, file: string, out: string) => {
+    for (const name of ["wrangler.jsonc", "sproutboat.jsonc"]) rmSync(join(root, name), { force: true });
+    writeFileSync(join(root, file), JSON.stringify(config));
+    const r = await run(["deploy", root, "--prepare-out", join(root, out)], {
+      SPROUTBOAT_API_URL: "http://127.0.0.1:9",
+      SPROUTBOAT_API_TOKEN: "",
+      HOME: join(root, "home"),
+    });
+    expect(r.code, r.err).toBe(0);
+    return JSON.parse(readFileSync(join(root, out, "spec.json"), "utf8"));
+  };
+
+  test("a wrangler.jsonc's required secrets are in spec.json for the Cloud to check (a Git push carries no values); none, none; the legacy file's are not 'required'", async () => {
+    const base = { name: "req-app", main: "src/index.js", compatibility_date: "2026-11-23" };
+    expect(
+      (await prepare({ ...base, secrets: { required: ["API_KEY", "DB_URL"] } }, "wrangler.jsonc", "o1"))
+        .required_secrets,
+    ).toEqual(["API_KEY", "DB_URL"]);
+    expect("required_secrets" in (await prepare(base, "wrangler.jsonc", "o2"))).toBe(false);
+    expect("required_secrets" in (await prepare({ ...base, secrets: ["API_KEY"] }, "sproutboat.jsonc", "o3"))).toBe(
+      false,
+    );
+  });
+});

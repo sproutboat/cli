@@ -211,7 +211,7 @@ test("dev: --env-file replaces the default set, a later file overrides an earlie
   });
 });
 
-test("dev: the process environment is not passed unless CLOUDFLARE_INCLUDE_PROCESS_ENV=true, and then only declared names, below the files", async () => {
+test("dev: the process environment is not passed unless CLOUDFLARE_INCLUDE_PROCESS_ENV=true, and then only declared names, and its non-empty values beat the files' (as in Wrangler)", async () => {
   await withProject({ ".env": "FROM_FILE=file\nSHARED=file\n" }, async (dir) => {
     const inherited = { FROM_PROCESS: "p", SHARED: "process", UNRELATED: "u", HOME: "/h" };
     const off = await dev(dir, { declared: ["FROM_PROCESS", "SHARED"], inherited });
@@ -221,7 +221,7 @@ test("dev: the process environment is not passed unless CLOUDFLARE_INCLUDE_PROCE
       declared: ["FROM_PROCESS", "SHARED"],
       inherited: { ...inherited, CLOUDFLARE_INCLUDE_PROCESS_ENV: "true" },
     });
-    expect(on.values).toEqual({ FROM_FILE: "file", SHARED: "file", FROM_PROCESS: "p" });
+    expect(on.values).toEqual({ FROM_FILE: "file", SHARED: "process", FROM_PROCESS: "p" });
     expect(on.warnings).toEqual([]);
   });
   await withProject({ ".dev.vars": "A=1\n" }, async (dir) => {
@@ -246,5 +246,67 @@ test("dev: a declared secret with no value is a warning naming it, never a value
 test("readEnvFile reports a missing file without throwing a parse error", async () => {
   await withProject({}, async (dir) => {
     await expect(readEnvFile(join(dir, "x.env"))).rejects.toThrow("env file not found");
+  });
+});
+
+test("dev with secrets.required: only the required names (and a name that overrides a var) are read from .dev.vars, and a missing one is Wrangler's warning", async () => {
+  await withProject({ ".dev.vars": "API_KEY=k\nSTRAY=s\nMODE=local\n" }, async (dir) => {
+    const result = await dev(dir, { declared: ["API_KEY", "ABSENT"], required: true, varNames: ["MODE"] });
+    expect(result.values).toEqual({ API_KEY: "k", MODE: "local" });
+    expect(result.warnings).toEqual([
+      "Missing required secrets: ABSENT. Add them to .dev.vars, .env, or set as environment variables.",
+    ]);
+  });
+  // Without it (no secrets key, or the legacy file) every entry is bound, as before.
+  await withProject({ ".dev.vars": "API_KEY=k\nSTRAY=s\n" }, async (dir) => {
+    expect((await dev(dir, { declared: ["API_KEY"] })).values).toEqual({ API_KEY: "k", STRAY: "s" });
+  });
+});
+
+test("dev with secrets.required: the process environment supplies a required name the files lack, but not under .dev.vars or with dotenv loading off", async () => {
+  const inherited = { API_KEY: "from-process", OTHER: "o", HOME: "/h" };
+  await withProject({ ".env": "FROM_FILE=1\n" }, async (dir) => {
+    const result = await dev(dir, { declared: ["API_KEY"], required: true, inherited });
+    expect(result.values).toEqual({ API_KEY: "from-process" });
+    expect(result.warnings).toEqual([]);
+    const off = await dev(dir, {
+      declared: ["API_KEY"],
+      required: true,
+      inherited: { ...inherited, CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false" },
+    });
+    expect(off.values).toEqual({});
+  });
+  await withProject({ ".dev.vars": "OTHER=1\n" }, async (dir) => {
+    const result = await dev(dir, { declared: ["API_KEY"], required: true, inherited });
+    expect(result.values).toEqual({});
+    expect(result.warnings.join("\n")).toContain("Missing required secrets: API_KEY.");
+  });
+});
+
+test("dev with secrets.required (or {}): a non-empty process value beats the file's, as in Wrangler; an empty one only fills a name no file has; a missing name is an absent one", async () => {
+  await withProject({ ".env": "API_KEY=from-file\nEMPTY_ENV=from-file\nSET_EMPTY=\nMODE=local\n" }, async (dir) => {
+    const result = await dev(dir, {
+      declared: ["API_KEY", "EMPTY_ENV", "SET_EMPTY", "NOWHERE"],
+      required: true,
+      varNames: ["MODE"],
+      inherited: { API_KEY: "from-process", EMPTY_ENV: "", MODE: "process-mode" },
+    });
+    expect(result.values).toEqual({
+      API_KEY: "from-process",
+      EMPTY_ENV: "from-file",
+      SET_EMPTY: "",
+      MODE: "process-mode",
+    });
+    expect(result.warnings).toEqual([
+      "Missing required secrets: NOWHERE. Add them to .dev.vars, .env, or set as environment variables.",
+    ]);
+  });
+  // CLOUDFLARE_INCLUDE_PROCESS_ENV=true without the list: the process value wins over the file's for a declared name too.
+  await withProject({ ".env": "API_KEY=from-file\n" }, async (dir) => {
+    const result = await dev(dir, {
+      declared: ["API_KEY"],
+      inherited: { API_KEY: "from-process", CLOUDFLARE_INCLUDE_PROCESS_ENV: "true" },
+    });
+    expect(result.values).toEqual({ API_KEY: "from-process" });
   });
 });

@@ -3,10 +3,11 @@
  * deploy never wipes them. The Cloud routes: GET /v1/apps/<app>/secrets, PUT and DELETE /v1/apps/<app>/secrets/<NAME>.
  */
 import { BINDING_NAME } from "./config";
-import { readEnvFile } from "./env-file";
+import { EnvFileError, parseDotenv } from "./env-file";
+import { readFile } from "node:fs/promises";
 import { CloudError } from "./cloud";
 import { makeCall, type CloudCredentials } from "./cloud-deploy";
-import { isSafeInteger, isString, jsonObject, type JsonObject } from "./json";
+import { isSafeInteger, isString, jsonObject, parseJsonValue, type JsonObject } from "./json";
 
 export const SECRET_NAME_RE = BINDING_NAME;
 
@@ -44,10 +45,10 @@ async function secretCall(
 export async function storedSecretNames(
   credentials: CloudCredentials,
   project: string,
-): Promise<{ names: string[]; warning?: string }> {
+): Promise<{ names: string[]; warning?: string; exists?: boolean }> {
   try {
     const result = await makeCall(credentials)({ method: "GET", path: `/v1/apps/${project}/secrets`, ok: [403, 404] });
-    if (result.status === 404) return { names: [] };
+    if (result.status === 404) return { names: [], exists: false };
     if (result.status === 403)
       return {
         names: [],
@@ -55,7 +56,10 @@ export async function storedSecretNames(
           "this key lacks secret:list, so stored secrets the config does not declare are not bound by this deploy; declare them in the config or use a key that has it",
       };
     const names = result.body?.secrets;
-    return { names: (Array.isArray(names) ? names.filter(isString) : []).filter((name) => SECRET_NAME_RE.test(name)) };
+    return {
+      names: (Array.isArray(names) ? names.filter(isString) : []).filter((name) => SECRET_NAME_RE.test(name)),
+      exists: true,
+    };
   } catch (error) {
     return {
       names: [],
@@ -145,26 +149,50 @@ export async function deleteCloudSecret(
 }
 
 /**
- * The values of `deploy --secrets-file <file>`: a `.dev.vars` or `.env` file, read with `dev`'s dotenv parser. Only the
- * file named is read; `.dev.vars` is never picked up implicitly on a deploy, as with a Wrangler deploy. Names
- * only in every message.
+ * The values of `deploy --secrets-file <file>`, as Wrangler reads it: JSON `{"NAME": "value"}` when the file parses as JSON (a null is left out, any other non-string value is
+ * refused), otherwise a `.dev.vars` or `.env` file with `dev`'s dotenv parser (a file with no assignment is refused). An empty value is a value, as in Wrangler: it is sent and it
+ * counts for `secrets.required`. Only the file named is read; `.dev.vars` is never picked up implicitly on a deploy. Names only in every message.
  */
 export async function readSecretsFile(path: string): Promise<{ values: Record<string, string>; warnings: string[] }> {
-  const parsed = await readEnvFile(path);
-  const values: Record<string, string> = {};
-  const bad: string[] = [];
-  const skipped: string[] = [];
-  for (const entry of parsed.entries) {
-    if (!SECRET_NAME_RE.test(entry.key)) bad.push(entry.key);
-    else if (entry.value === "") skipped.push(entry.key);
-    else values[entry.key] = entry.value;
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (error) {
+    const code = error instanceof Error && "code" in error ? error.code : undefined;
+    if (code === "ENOENT") throw new EnvFileError(`env file not found: ${path}`);
+    throw new EnvFileError(`could not read ${path}: ${code ?? "unknown error"}`);
   }
+  const entries: { key: string; value: string }[] = [];
+  const warnings: string[] = [];
+  let json: ReturnType<typeof parseJsonValue> | undefined;
+  try {
+    json = parseJsonValue(text);
+  } catch {
+    json = undefined;
+  }
+  if (json !== undefined) {
+    const object = jsonObject(json);
+    if (!object)
+      throw new CloudError(`The contents of "${path}" is not valid. It should be a JSON object of string values.`);
+    for (const [key, value] of Object.entries(object)) {
+      if (value === null) continue;
+      if (!isString(value))
+        throw new CloudError(`${path}: the value of ${key} is not a string (null leaves a name out)`);
+      entries.push({ key, value });
+    }
+  } else {
+    const parsed = parseDotenv(text, path);
+    if (parsed.entries.length === 0) throw new CloudError(`The contents of "${path}" is not valid.`);
+    warnings.push(...parsed.warnings);
+    entries.push(...parsed.entries);
+  }
+  const values: Record<string, string> = {};
+  const bad = entries.filter((entry) => !SECRET_NAME_RE.test(entry.key)).map((entry) => entry.key);
   if (bad.length > 0)
     throw new CloudError(
       `${path}: secret names must be JavaScript identifiers (letters, digits, _); not valid: ${bad.join(", ")}`,
     );
-  const warnings = [...parsed.warnings];
-  if (skipped.length > 0) warnings.push(`${path}: not sent, empty value: ${skipped.join(", ")}`);
+  for (const entry of entries) values[entry.key] = entry.value;
   return { values, warnings };
 }
 

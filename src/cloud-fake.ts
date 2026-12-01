@@ -30,6 +30,12 @@ export type FakeOptions = {
   denyPermissions?: string[];
   /** Secrets the app already holds (the app must exist). */
   existingSecrets?: Record<string, string>;
+  /**
+   * The Cloud's secrets.required rule (sproutboat-cloud apps.ts requiredSecretsRefusal): the list the live version requires; a deploy that would leave one
+   * unset is 409 required-secrets-missing, a delete of one is 409 secret-required. `legacyRequiredSecrets`: a Cloud that predates it (a spec carrying the key is a 400).
+   */
+  requiredSecrets?: string[];
+  legacyRequiredSecrets?: boolean;
   /** D1 databases the app's host holds (binding names): POST /v1/apps/<p>/d1/<BINDING>/query runs on a real SQLite. */
   d1?: string[];
   /** Every data route (D1 query, R2 object) answers this instead of working: the status, the JSON body, extra headers. */
@@ -167,6 +173,41 @@ export function startFakeCloud(options: FakeOptions = {}) {
       : Response.json({ error: options.appLimitMessage, reason: "quota-apps", limit: 5, used: 5 }, { status: 403 });
   let spec: JsonObject = {};
   const secretStore = new Map<string, string>(Object.entries(options.existingSecrets ?? {}));
+  let liveRequired = [...(options.requiredSecrets ?? [])];
+  /** The deploy rule: what the spec requires is held, or arrives with it (`arriving`: a bundle's secret_text values, a PUT's secrets_patch). */
+  const checkRequired = (sent: JsonObject, arriving: string[]): Response | null => {
+    if (sent.required_secrets === undefined) return null;
+    if (options.legacyRequiredSecrets)
+      return Response.json(
+        { error: "unknown key required_secrets", reason: "invalid", path: "required_secrets" },
+        { status: 400 },
+      );
+    const list = Array.isArray(sent.required_secrets) ? sent.required_secrets.filter(isString) : [];
+    const names = list.filter((name) => !secretStore.has(name) && !arriving.includes(name));
+    if (names.length === 0) return null;
+    return Response.json(
+      {
+        error: `The following required secrets have not been set: ${names.join(", ")}`,
+        reason: "required-secrets-missing",
+        names,
+      },
+      { status: 409 },
+    );
+  };
+  /** The delete rule: a name the live version requires cannot go. */
+  const refuseRequiredDelete = (names: string[]): Response | null => {
+    const held = names.filter((name) => liveRequired.includes(name));
+    return held.length === 0
+      ? null
+      : Response.json(
+          {
+            error: `${held.join(", ")} is listed under secrets.required by the live version`,
+            reason: "secret-required",
+            names: held,
+          },
+          { status: 409 },
+        );
+  };
   const written: JsonObject[] = [];
   const patches: JsonObject[] = [];
   const denied = new Set(options.denyPermissions ?? []);
@@ -200,6 +241,8 @@ export function startFakeCloud(options: FakeOptions = {}) {
     const refusedHosts = checkHosts(sent);
     if (refusedHosts) return refusedHosts;
     const patch = jsonObject(sent.secrets_patch ?? null);
+    const refusedRequired = checkRequired(sent, Object.keys(jsonObject(patch?.set ?? null) ?? {}));
+    if (refusedRequired) return refusedRequired;
     if (sent.secrets !== undefined && patch)
       return Response.json({ error: "secrets and secrets_patch are exclusive" }, { status: 400 });
     if ((patch || sent.secrets !== undefined) && denied.has("secret:write")) return permissionDenied("secret:write");
@@ -343,6 +386,7 @@ export function startFakeCloud(options: FakeOptions = {}) {
       return;
     }
     spec = { ...stored(sent), module: { sha256: "f".repeat(64) } };
+    liveRequired = Array.isArray(sent.required_secrets) ? sent.required_secrets.filter(isString) : [];
     appExists = true;
     generation++;
     b.generation = generation;
@@ -468,6 +512,13 @@ export function startFakeCloud(options: FakeOptions = {}) {
           return Response.json({ error: "secrets do not belong in a build spec" }, { status: 400 });
         const refusedHosts = checkHosts(buildSpec);
         if (refusedHosts) return refusedHosts;
+        const bundleBindings = jsonObject(jsonObject(sent.bundle ?? null)?.metadata ?? null)?.bindings;
+        const metadataSecrets = (Array.isArray(bundleBindings) ? bundleBindings : [])
+          .map((x) => jsonObject(x))
+          .filter((x) => x?.type === "secret_text" && isString(x.text))
+          .map((x) => String(x?.name));
+        const refusedRequired = checkRequired(buildSpec, metadataSecrets);
+        if (refusedRequired) return refusedRequired;
         if (sent.kind === "bundle") {
           // What the real Cloud does with kind "bundle" (design 032): the team may not have it, no builder may carry the emitter, and the spec may not
           // restate what the metadata says.
@@ -816,6 +867,11 @@ export function startFakeCloud(options: FakeOptions = {}) {
         if (denied.has("secret:write")) return permissionDenied("secret:write");
         if (!appExists) return Response.json({ error: "no such app" }, { status: 404 });
         const patch = JSON.parse(body);
+        const left = (Array.isArray(patch.delete) ? patch.delete : [])
+          .map(String)
+          .filter((k: string) => !(k in (jsonObject(patch.set ?? null) ?? {})));
+        const refusedDelete = refuseRequiredDelete(left);
+        if (refusedDelete) return refusedDelete;
         for (const [k, v] of Object.entries(jsonObject(patch.set ?? null) ?? {})) secretStore.set(k, String(v));
         for (const k of Array.isArray(patch.delete) ? patch.delete : []) secretStore.delete(String(k));
         generation++;
@@ -847,6 +903,8 @@ export function startFakeCloud(options: FakeOptions = {}) {
           });
         }
         if (request.method === "DELETE" && m[2]) {
+          const refusedDelete = secretStore.has(m[2]) ? refuseRequiredDelete([m[2]]) : null;
+          if (refusedDelete) return refusedDelete;
           if (!secretStore.delete(m[2])) return Response.json({ error: "no such secret" }, { status: 404 });
           generation++;
           return Response.json({ app_id: fakeAppId(m[1]!), record_generation: generation, name: m[2] });
@@ -901,6 +959,9 @@ export function startFakeCloud(options: FakeOptions = {}) {
         const refused = checkAndStore(sent, m[1]!);
         if (refused) return refused;
         spec = stored(sent);
+        // The Cloud's PUT: a spec with the key replaces the list (an empty one clears it), a spec without it keeps it.
+        if ("required_secrets" in sent)
+          liveRequired = Array.isArray(sent.required_secrets) ? sent.required_secrets.filter(isString) : [];
         lastProject = m[1]!;
         appExists = true;
         generation++;
@@ -934,6 +995,10 @@ export function startFakeCloud(options: FakeOptions = {}) {
     patches,
     get secrets() {
       return Object.fromEntries([...secretStore.entries()].sort());
+    },
+    /** The names the live version requires (what a landed build's spec.required_secrets said). */
+    get required() {
+      return liveRequired;
     },
     get spec() {
       return spec;
