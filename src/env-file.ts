@@ -150,6 +150,13 @@ export async function resolveDevVars(input: {
   envFiles?: string[];
   declared: readonly string[];
   inherited: Record<string, string | undefined>;
+  /**
+   * The config says `secrets.required` (wrangler.jsonc, as Wrangler's `getVarsForDev` does): only the required names (and a name that overrides a var, `varNames`) are taken
+   * from .dev.vars or the .env files, the process environment supplies a required name the files do not, and a missing one is Wrangler's warning. Without it (a config with no
+   * `secrets`, and the legacy file) every entry is bound, and the process environment only with CLOUDFLARE_INCLUDE_PROCESS_ENV=true.
+   */
+  required?: boolean;
+  varNames?: readonly string[];
 }): Promise<DevVars> {
   const warnings: string[] = [];
   const at = (name: string) => resolve(input.projectDir, name);
@@ -194,16 +201,25 @@ export async function resolveDevVars(input: {
   }
 
   const values: Record<string, string> = {};
-  for (const entry of mergeEntries(layers)) values[entry.key] = entry.value;
-  // The process environment never reaches the app by default, and not when .dev.vars is in use.
-  if (devVarsPath === undefined && input.inherited.CLOUDFLARE_INCLUDE_PROCESS_ENV === "true") {
+  const wanted = new Set([...input.declared, ...(input.varNames ?? [])]);
+  for (const entry of mergeEntries(layers))
+    if (!input.required || wanted.has(entry.key)) values[entry.key] = entry.value;
+  // The process environment never reaches the app by default, and not when .dev.vars is in use (Wrangler reads it for a required name when the .env branch runs).
+  if (
+    devVarsPath === undefined &&
+    (input.inherited.CLOUDFLARE_INCLUDE_PROCESS_ENV === "true" || (input.required === true && loadDotEnv))
+  ) {
     for (const declaredName of input.declared) {
       const fromProcess = input.inherited[declaredName];
       if (values[declaredName] === undefined && fromProcess !== undefined) values[declaredName] = fromProcess;
     }
   }
   const missing = input.declared.filter((declaredName) => (values[declaredName] ?? "") === "");
-  if (missing.length > 0) {
+  if (missing.length > 0 && input.required) {
+    warnings.push(
+      `Missing required secrets: ${missing.join(", ")}. Add them to .dev.vars, .env, or set as environment variables.`,
+    );
+  } else if (missing.length > 0) {
     warnings.push(
       `declared secret${missing.length === 1 ? "" : "s"} with no value: ${missing.join(", ")}. A handler that reads ${missing.length === 1 ? "it" : "one"} will throw. Set ${missing.length === 1 ? "it" : "them"} in .dev.vars or a .env file.`,
     );

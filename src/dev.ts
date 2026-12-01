@@ -29,6 +29,8 @@ export type DevInput = {
   /** #275: `--env-file` paths (absolute), in order. Default: `.dev.vars`, else the `.env` files. */
   envFiles?: string[];
   envName?: string;
+  /** Wrangler's secrets.required is in the config (wrangler.jsonc): `.dev.vars` is read for those names only (env-file.ts). */
+  requiredSecrets?: boolean;
   rebuild: () => Promise<Pick<DevInput, "config" | "sourcePath" | "source">>;
   reuseSproutPath?: string;
   /** Test seam: production always uses the native artifact starter below. */
@@ -49,7 +51,7 @@ export function isAssetOnlyRefresh(
 /** Secrets for local dev (#275), by Wrangler's rules (env-file.ts): `.dev.vars` or the `.env` files, never both; the process
  * environment only with CLOUDFLARE_INCLUDE_PROCESS_ENV=true. A declared secret with no value is a warning, and `dev` still starts. */
 export async function devSecrets(
-  input: Pick<DevInput, "projectDir" | "envFiles" | "envName" | "config">,
+  input: Pick<DevInput, "projectDir" | "envFiles" | "envName" | "config" | "requiredSecrets">,
   inherited: Record<string, string | undefined> = process.env,
 ): Promise<Record<string, string>> {
   const resolved = await resolveDevVars({
@@ -58,6 +60,8 @@ export async function devSecrets(
     envFiles: input.envFiles,
     declared: input.config.secrets ?? [],
     inherited,
+    required: input.requiredSecrets,
+    varNames: Object.keys(input.config.vars ?? {}),
   });
   for (const warning of resolved.warnings) console.warn(amber(`! ${warning}`));
   return resolved.values;

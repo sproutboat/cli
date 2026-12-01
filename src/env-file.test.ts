@@ -248,3 +248,37 @@ test("readEnvFile reports a missing file without throwing a parse error", async 
     await expect(readEnvFile(join(dir, "x.env"))).rejects.toThrow("env file not found");
   });
 });
+
+test("dev with secrets.required: only the required names (and a name that overrides a var) are read from .dev.vars, and a missing one is Wrangler's warning", async () => {
+  await withProject({ ".dev.vars": "API_KEY=k\nSTRAY=s\nMODE=local\n" }, async (dir) => {
+    const result = await dev(dir, { declared: ["API_KEY", "ABSENT"], required: true, varNames: ["MODE"] });
+    expect(result.values).toEqual({ API_KEY: "k", MODE: "local" });
+    expect(result.warnings).toEqual([
+      "Missing required secrets: ABSENT. Add them to .dev.vars, .env, or set as environment variables.",
+    ]);
+  });
+  // Without it (no secrets key, or the legacy file) every entry is bound, as before.
+  await withProject({ ".dev.vars": "API_KEY=k\nSTRAY=s\n" }, async (dir) => {
+    expect((await dev(dir, { declared: ["API_KEY"] })).values).toEqual({ API_KEY: "k", STRAY: "s" });
+  });
+});
+
+test("dev with secrets.required: the process environment supplies a required name the files lack, but not under .dev.vars or with dotenv loading off", async () => {
+  const inherited = { API_KEY: "from-process", OTHER: "o", HOME: "/h" };
+  await withProject({ ".env": "FROM_FILE=1\n" }, async (dir) => {
+    const result = await dev(dir, { declared: ["API_KEY"], required: true, inherited });
+    expect(result.values).toEqual({ API_KEY: "from-process" });
+    expect(result.warnings).toEqual([]);
+    const off = await dev(dir, {
+      declared: ["API_KEY"],
+      required: true,
+      inherited: { ...inherited, CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "false" },
+    });
+    expect(off.values).toEqual({});
+  });
+  await withProject({ ".dev.vars": "OTHER=1\n" }, async (dir) => {
+    const result = await dev(dir, { declared: ["API_KEY"], required: true, inherited });
+    expect(result.values).toEqual({});
+    expect(result.warnings.join("\n")).toContain("Missing required secrets: API_KEY.");
+  });
+});

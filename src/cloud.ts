@@ -1,6 +1,7 @@
 /** Sproutboat Cloud sessions: endpoint detection, the device-code login (RFC 8628), whoami, logout and the team a command
  * acts for. Nothing here exits the process or reads the terminal, so tests drive it with an injected `CloudIo`. */
 import { isSafeInteger, isString, jsonObject, parseJsonValue, type JsonObject } from "./json";
+import { requiredSecretsMessage } from "./required-secrets";
 import {
   forgetToken,
   saveTeam,
@@ -183,6 +184,10 @@ export function explainApiFailure(status: number, text: string, fromEnv: boolean
     return `${detail}${need}: this key's role cannot do that; ask a team Owner or Admin, or use another team with --account`;
   }
   if (status === 413) return `${detail}: too large for the Cloud`;
+  // 409 from the Cloud's one rule for secrets.required: the live version's required names are held. Its message is the API's; these are the CLI's words.
+  if (status === 409 && body?.reason === "required-secrets-missing" && Array.isArray(body.names))
+    return requiredSecretsMessage(body.names.filter(isString));
+  if (status === 409 && body?.reason === "secret-required") return detail;
   if (status === 429 && body?.reason === "rate") {
     const seconds = isSafeInteger(body.retry_after) ? ` in ${body.retry_after} s` : " shortly";
     return `too many requests for this team; try again${seconds}`;

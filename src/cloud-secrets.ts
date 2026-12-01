@@ -44,10 +44,10 @@ async function secretCall(
 export async function storedSecretNames(
   credentials: CloudCredentials,
   project: string,
-): Promise<{ names: string[]; warning?: string }> {
+): Promise<{ names: string[]; warning?: string; exists?: boolean }> {
   try {
     const result = await makeCall(credentials)({ method: "GET", path: `/v1/apps/${project}/secrets`, ok: [403, 404] });
-    if (result.status === 404) return { names: [] };
+    if (result.status === 404) return { names: [], exists: false };
     if (result.status === 403)
       return {
         names: [],
@@ -55,7 +55,10 @@ export async function storedSecretNames(
           "this key lacks secret:list, so stored secrets the config does not declare are not bound by this deploy; declare them in the config or use a key that has it",
       };
     const names = result.body?.secrets;
-    return { names: (Array.isArray(names) ? names.filter(isString) : []).filter((name) => SECRET_NAME_RE.test(name)) };
+    return {
+      names: (Array.isArray(names) ? names.filter(isString) : []).filter((name) => SECRET_NAME_RE.test(name)),
+      exists: true,
+    };
   } catch (error) {
     return {
       names: [],

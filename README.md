@@ -174,6 +174,20 @@ preselects the team on the approval page.
   land, and `--secrets-file` cannot be combined with `--no-wait`. A deploy never reads `.dev.vars` on its
   own: name the file. Production
   values do not belong in `.dev.vars`; keep a separate file.
+- **Required secrets.** `secrets: { "required": ["API_KEY"] }` in a `wrangler.jsonc` (per
+  environment: `env.<name>.secrets`, not inherited) is Wrangler's list of secrets the
+  app cannot run without. Since an unset secret reads `undefined`, as on Cloudflare, code
+  that does not check it can fail open; the list makes the platform check. `deploy` stops,
+  before anything is built or uploaded, when a name is neither stored on the app nor in
+  `--secrets-file` (an empty value does not count), with Wrangler's message ("The following
+  required secrets have not been set: ..."); a first deploy has no app to put a secret on, so
+  it can only supply them with `--secrets-file`. The Cloud enforces the same rule for a deploy
+  that does not pass the CLI (a Git push, the API, the Alchemy provider), and refuses to delete
+  a secret the live version requires (`secrets delete` shows the reason) until a deploy
+  without it in the list is live. `dev` reads only those names from `.dev.vars`/`.env`
+  (and the process environment) and warns "Missing required secrets: ..."; `types` writes
+  them as `string`. The legacy `sproutboat.jsonc` `secrets` list keeps its warning. Deploy
+  with a Cloud that has the rule first (an older Cloud refuses the list by name).
 - **Service bindings.** `services: [{ "binding": "PEER", "service": "quote-service" }]`
   binds to the Cloud app of that name in the same team. `deploy` looks the app
   up first and refuses, before uploading anything, when it is not deployed

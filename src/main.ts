@@ -133,6 +133,7 @@ import {
   verifyCloudDomain,
 } from "./cloud-domains";
 import { parseBulkSecrets, type BulkPlan } from "./secrets-bulk";
+import { missingRequiredSecrets, requiredSecretsMessage } from "./required-secrets";
 import {
   cloudTarget,
   DELETE_USAGE as R2_DELETE_USAGE,
@@ -676,6 +677,7 @@ async function dev(args: string[]) {
     host,
     envFiles,
     envName,
+    requiredSecrets: project.dialect === "wrangler" && project.config.secrets !== undefined,
     watch: !args.includes("--no-watch"),
     // Re-read from disk on every rebuild: the point of watching is that the
     // files changed, so the bundle captured at startup is stale by definition.
@@ -1035,6 +1037,7 @@ async function prepareOut(args: string[], outDir: string) {
     assets,
     workersDev: project.workersDev.enabled,
     limits: project.limits,
+    requiredSecrets: project.dialect === "wrangler" ? (cfg.secrets ?? []) : [],
   });
   console.log(`app       ${bold(name)}`);
   console.log(`route     ${describePlatformName(project.workersDev, project.configFile, undefined)}`);
@@ -1091,14 +1094,25 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
     ? await storedSecretNames({ apiUrl, token: session.token, tokenFromEnv: session.source !== "stored login" }, name)
     : { names: [], warning: undefined };
   if (stored.warning) io.warn(`! ${stored.warning}`);
-  // A declared secret with no value makes env.NAME throw when the app reads it (Cloudflare gives undefined), so say so before the deploy goes live rather than at the first request.
-  // A warning, not a refusal: `secrets put` needs the app to exist, so a first deploy can only name its secrets in --secrets-file or set them just after. With no listing (no login, no secret:list) nothing is known.
+  // Wrangler's secrets.required (wrangler.jsonc, wrangler.toml): a deploy that would leave one unset is refused, before anything is built or uploaded, with Wrangler's words.
+  // The Cloud refuses the same deploy on its own (a Git push and the API never pass here), so with no listing (no login for a --dry-run, no secret:list) the deploy goes up and the answer comes from it.
+  // The legacy sproutboat.jsonc keeps its list of declared secrets as a warning: there "secrets" says what to bind, not what the app cannot run without.
+  const required = project.dialect === "wrangler" ? declaredSecrets : [];
+  const fromFile = Object.keys(secretValues ?? {});
   if (session && !stored.warning) {
-    const unset = declaredSecrets.filter(
-      (secret) => !stored.names.includes(secret) && !(secretValues && secret in secretValues),
-    );
+    const unset = missingRequiredSecrets(declaredSecrets, stored.names, fromFile);
+    if (project.dialect === "wrangler" && unset.length > 0)
+      fail(requiredSecretsMessage(unset, stored.exists === false));
     for (const warning of unsetSecretWarnings(unset)) io.warn(`! ${warning}`);
   }
+  // The legacy upload sets --secrets-file values only after the build, and the Cloud checks secrets.required when the build is accepted: a name held only by the file would be refused.
+  const refuseLateRequired = (why: string) => {
+    const late = required.filter((secret) => fromFile.includes(secret) && !stored.names.includes(secret));
+    if (late.length > 0)
+      fail(
+        `this deploy uses the legacy upload (${why}), which sets --secrets-file values only after the build, so the required secrets ${late.join(", ")} cannot come with it; set them first with \`sproutboat secrets put <NAME>\` (the app must exist), or change what forces the legacy upload`,
+      );
+  };
   const undeclared = [...new Set([...stored.names, ...Object.keys(secretValues ?? {})])].filter(
     (secret) => !declaredSecrets.includes(secret),
   );
@@ -1149,6 +1163,7 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
     const choice = chooseUpload({ config: full.config, code: full.bundle.code, secrets: secretValues });
     if (choice.kind === "bundle") bundleUpload = choice.upload;
     else {
+      refuseLateRequired(choice.why);
       legacyWhy = choice.why;
       const unit = await emitStandaloneUnit(directory, undeclared);
       sourceUnit = unit.generatedPath;
@@ -1266,6 +1281,7 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
             compatibilityDate: cfg.compatibility_date,
             limits: project.limits,
             secrets: secretValues,
+            requiredSecrets: required,
             hosts,
             unroute,
             ...input,
@@ -1285,6 +1301,7 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
         io.warn(
           `! this Cloud does not take a bundle upload (${error.message}); uploading the legacy generated source instead`,
         );
+        refuseLateRequired(`this Cloud does not take a bundle upload: ${error.message}`);
         const unit = await emitStandaloneUnit(directory, undeclared);
         const warning = unit.assetBake && assetBakeWarning(unit.assetBake);
         if (warning) io.warn(`! ${warning}`);
@@ -1320,6 +1337,7 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
         compatibilityDate: cfg.compatibility_date,
         limits: project.limits,
         secrets: secretValues,
+        requiredSecrets: required,
       },
       io,
     );

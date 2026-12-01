@@ -143,6 +143,8 @@ export type SpecExtras = {
    * a build deploy (whose spec is stored in plaintext) sets them with PATCH /v1/apps/<app>/secrets once the build is ready.
    */
   secrets?: Record<string, string>;
+  /** Wrangler's `secrets.required` (wrangler.jsonc only), sent as `spec.required_secrets` when there are any: the Cloud refuses a deploy, and a secret delete, that would leave one unset. */
+  requiredSecrets?: string[];
 };
 
 export function checkServiceBindings(project: string, services: ServiceRef[], compatibilityDate: string | undefined) {
@@ -189,8 +191,10 @@ function applyExtras(
   secrets: Record<string, string> | undefined,
   mapped: CloudBindings | undefined,
   limits?: SpecLimits,
+  requiredSecrets?: string[],
 ) {
   if (limits && Object.keys(limits).length > 0) spec.limits = limits;
+  if (requiredSecrets && requiredSecrets.length > 0) spec.required_secrets = requiredSecrets;
   const bindings: (RecordBinding | ServiceBindingEntry)[] = [...(mapped?.bindings ?? []), ...(wiring?.bindings ?? [])];
   if (bindings.length > MAX_BINDINGS)
     throw new CloudError(`the app has ${bindings.length} bindings; the Cloud takes at most ${MAX_BINDINGS}`);
@@ -249,6 +253,7 @@ type SpecAdditions = {
   queue_consumers?: RecordQueueConsumer[];
   secrets_patch?: { set: Record<string, string> };
   limits?: SpecLimits;
+  required_secrets?: string[];
 };
 type HostsPatch = { add?: string[]; remove?: string[] };
 type HostsField = { hosts_patch: HostsPatch } | { hosts: string[] };
@@ -336,6 +341,11 @@ async function sendWithHosts(
   if (answer.status !== 400) return answer;
   const body = answer.body;
   if (body?.path === "kind") throw new BundleKindUnavailable(String(body.error));
+  // A Cloud that predates secrets.required: sending the deploy without the list would drop the guard, so say so instead of going ahead.
+  if (body?.path === "required_secrets" && String(body.error).startsWith("unknown key"))
+    throw new CloudError(
+      "this Cloud does not know secrets.required yet, so it cannot enforce it, and a deploy without it would leave the secrets unguarded; deploy again once the Cloud is updated, or remove `secrets.required` from the config",
+    );
   if (body?.path !== "hosts_patch" || !String(body.error).startsWith("unknown key"))
     throw new CloudError(explainApiFailure(400, answer.text, plan.tokenFromEnv));
   io.log(dim("  hosts   this Cloud has no hosts_patch yet; sending its current routes back with this deploy's"));
@@ -481,7 +491,7 @@ export async function deployToCloud(plan: CloudDeployPlan, io: CloudIo): Promise
   const put = await sendWithHosts(plan, call, plan.hosts, plan.unroute ?? [], liveHosts, io, (hosts) => {
     const spec: AppSpec = { module: { sha256: sha }, ...hosts };
     if (assetsRef !== undefined) spec.assets_manifest_ref = assetsRef;
-    applyExtras(spec, wiring, plan.secrets, plan.cloudBindings, plan.limits);
+    applyExtras(spec, wiring, plan.secrets, plan.cloudBindings, plan.limits, plan.requiredSecrets);
     return { method: "PUT", path: `/v1/apps/${plan.project}`, json: spec };
   });
   const generation = put.body?.record_generation;
@@ -1022,9 +1032,13 @@ export async function buildAndDeploy(plan: BuildPlan, io: CloudIo, signal?: Abor
     const spec: BuildSpec = { ...hosts };
     if (assetsRef !== undefined) spec.assets_manifest_ref = assetsRef;
     // The build spec is stored in plaintext by the Cloud: secrets never go in it (they follow the build, below).
-    if (plan.bundle === undefined) applyExtras(spec, wiring, undefined, plan.cloudBindings, plan.limits);
+    if (plan.bundle === undefined)
+      applyExtras(spec, wiring, undefined, plan.cloudBindings, plan.limits, plan.requiredSecrets);
     // A bundle's bindings, crons, queue consumers and services come from its metadata: the Cloud refuses them in the spec.
-    else if (plan.limits && Object.keys(plan.limits).length > 0) spec.limits = plan.limits;
+    else {
+      if (plan.limits && Object.keys(plan.limits).length > 0) spec.limits = plan.limits;
+      if (plan.requiredSecrets && plan.requiredSecrets.length > 0) spec.required_secrets = plan.requiredSecrets;
+    }
     const json =
       plan.bundle === undefined
         ? { source_sha256: uploads[0]!.sha, kind: "generated", build, spec }
