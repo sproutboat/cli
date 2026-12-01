@@ -284,7 +284,7 @@ sproutboat kv key list --binding REGISTRATIONS --prefix email:
 sproutboat kv key get email:person@example.com --binding REGISTRATIONS --text
 sproutboat kv key put email:person@example.com joined --binding REGISTRATIONS
 sproutboat kv key delete email:person@example.com --binding REGISTRATIONS --yes
-sproutboat kv export REGISTRATIONS --prefix email: --output registrations.json
+sproutboat kv export --binding REGISTRATIONS --prefix email: --output registrations.json
 ```
 
 The spelling that takes the namespace's account-level name first still works:

@@ -313,6 +313,6 @@ export function cloudUnavailable(route: Route): string | undefined {
   const how =
     route.verb === "create"
       ? `Sproutboat Cloud creates a ${noun} when you deploy an app that binds one: declare the binding in your config and run \`sproutboat deploy\`.`
-      : `On Sproutboat Cloud a ${noun} belongs to the app that declares its binding, and \`sproutboat check\` lists an app's bindings.`;
+      : `On Sproutboat Cloud a ${noun} belongs to the app that declares its binding, and \`sproutboat deploy --dry-run\` lists the bindings it would send.`;
   return `${what} is not available on Sproutboat Cloud yet. ${how} ${instead}`;
 }
