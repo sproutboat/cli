@@ -218,9 +218,9 @@ one command per storage product — `kv`, `d1`, `r2`, `queues`, `secrets`,
 `kv key put <namespace> <key>`, and `rename`) still work and are left out of the help.
 
 On Sproutboat Cloud an app's storage is created by `deploy` from the bindings in its config, so the resource verbs
-(`create`, `list`, `info`, `delete`) and the `kv key`, `kv bulk` and `kv export` commands answer that they are not
-available on Cloud yet, and what works instead, without calling anything. `d1 execute --remote`, `d1 migrations` and
-`r2 object` work as before.
+(`create`, `list`, `info`, `delete`), `kv export` and `kv key` / `kv bulk` with `--remote` answer that they are not
+available on Cloud yet, and what works instead, without calling anything. Like Wrangler 4, `kv key`, `kv bulk`, `r2 object` and
+`d1 execute` act on local dev storage unless `--remote`; `d1 migrations` and `r2 object --remote` work as before.
 
 Run `sproutboat` with no arguments for the grouped list.
 
@@ -272,18 +272,24 @@ BearSSL inputs, cache locations, active overrides, and host compiler
 prerequisites. It never downloads a toolchain or starts a compiler. Use
 `sproutboat toolchain doctor --json` for CI or support tooling.
 
-### KV data and waitlist export (self-hosted)
+### KV and R2 data
 
-Manage one namespace by a `kv_namespaces` binding of the project (`--binding`) or by its id (`--namespace-id`), as in
-Wrangler. These commands always act on the deployed store (`--remote` is accepted; `--local`, `--preview`, `--ttl`,
-`--expiration` and `--metadata` are refused with a reason). A key is deleted only with `-y` or `--yes`, and a bulk
-delete with `-y`, `-f` or `--yes`. On Sproutboat Cloud they say they are not available yet.
+Manage one namespace by a `kv_namespaces` binding of the project (`--binding`) or by an id that binding pins in
+`sproutboat.jsonc` (`--namespace-id`; Cloudflare ids in a Wrangler file are ignored, so use `--binding` there). As in
+Wrangler 4, `kv key`, `kv bulk` and `r2 object get | put | delete` act on **local** dev storage by default: the same
+files `sproutboat dev` uses in `.sproutboat/dev` (or the directory of `--persist-to <dir>`), so what you write is what
+the dev server reads, and nothing is sent anywhere. `--local` is accepted and says the same; `--remote` addresses a
+deployed store, which for KV keys on Sproutboat Cloud says it is not available yet. `--preview`, `--ttl`,
+`--expiration` and `--metadata` are refused with a reason. A key is deleted without asking, as in Wrangler, and a bulk
+delete needs `-y`, `-f` or `--yes`. `kv export` has no local form and reads a deployed namespace.
 
 ```sh
 sproutboat kv key list --binding REGISTRATIONS --prefix email:
 sproutboat kv key get email:person@example.com --binding REGISTRATIONS --text
 sproutboat kv key put email:person@example.com joined --binding REGISTRATIONS
-sproutboat kv key delete email:person@example.com --binding REGISTRATIONS --yes
+sproutboat kv key delete email:person@example.com --binding REGISTRATIONS
+sproutboat kv key list --binding REGISTRATIONS --remote   # the deployed store (self-hosted Community only)
+sproutboat r2 object put UPLOADS/logo.png --file logo.png  # local; --remote for the Cloud's bucket
 sproutboat kv export --binding REGISTRATIONS --prefix email: --output registrations.json
 ```
 

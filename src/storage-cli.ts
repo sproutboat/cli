@@ -22,9 +22,21 @@ export class StorageUsageError extends Error {
 export type Selector = { by: "name"; name: string } | { by: "id"; id: string } | { by: "binding"; binding: string };
 
 export type KvContents =
-  | { kind: "kv-contents"; area: "key"; verb: "list" | "get" | "put" | "delete"; selector: Selector; args: string[] }
-  | { kind: "kv-contents"; area: "bulk"; verb: "get" | "put" | "delete"; selector: Selector; args: string[] }
-  | { kind: "kv-contents"; area: "export"; verb: "export"; selector: Selector; args: string[] };
+  | ({ area: "key"; verb: "list" | "get" | "put" | "delete" } & KvCall)
+  | ({ area: "bulk"; verb: "get" | "put" | "delete" } & KvCall)
+  | ({ area: "export"; verb: "export" } & KvCall);
+
+/** What every kv contents command carries. Like Wrangler 4 a command acts on local dev storage unless `--remote`;
+ * `kv export` has no local form, so it is always remote. */
+type KvCall = {
+  kind: "kv-contents";
+  selector: Selector;
+  args: string[];
+  /** `--remote`: the deployed store. Without it the files `sproutboat dev` uses. */
+  remote: boolean;
+  /** `--persist-to <dir>`: where the local state is, in place of .sproutboat/dev. Never with `--remote`. */
+  persistTo?: string;
+};
 
 export type Resource = {
   kind: "resource";
@@ -72,14 +84,14 @@ export function spell(product: StorageName, verb: string): string {
 // reason rather than "unknown option"; `options.ts` lists the same names so their values are not read as positionals).
 const REASON = {
   local:
-    "it only works on the real store of a deployed app; `sproutboat dev` keeps its own local state in .sproutboat/dev",
+    "it names the deployed resource itself; `sproutboat dev` creates its local ones from the bindings in the config",
   preview: "Sproutboat has no preview namespaces",
   placement: "Sproutboat places storage itself",
   expiry: "keys are stored without a TTL or expiry for now",
   metadata: "key metadata is not stored",
   config:
     "this command does not edit the config; declare the binding in the config and `sproutboat deploy` sets the storage up",
-  persist: "there is no local store for this command to point at",
+  persist: "this command has no local store to point at",
   queue: "queue settings come from the config's `queues` entry",
   page: "listings are not paged",
 } as const;
@@ -107,9 +119,15 @@ export const UNSUPPORTED_FLAGS = new Map<string, { reason: string; takesValue: b
   }),
 );
 
-function refuseUnsupported(args: readonly string[], what: string, usage: string): void {
+function refuseUnsupported(
+  args: readonly string[],
+  what: string,
+  usage: string,
+  honoured: readonly string[] = [],
+): void {
   for (const arg of args) {
     const name = arg.startsWith("--") && arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg;
+    if (honoured.includes(name)) continue;
     const entry = UNSUPPORTED_FLAGS.get(name);
     if (entry) throw new StorageUsageError(`${what}: ${name} is not supported: ${entry.reason}`, usage);
   }
@@ -191,15 +209,16 @@ function parseResource(product: StorageName, verb: ResourceVerb, rest: readonly 
 }
 
 const KEY_USAGE = {
-  list: "kv key list (--binding <BINDING> | --namespace-id <id>) [--prefix <p>] [--cursor <c>] [--limit <n>] [--remote]",
-  get: "kv key get <key> (--binding <BINDING> | --namespace-id <id>) [--text] [--output <file>] [--force] [--remote]",
-  put: "kv key put <key> [value] (--binding <BINDING> | --namespace-id <id>) [--path <file>] [--remote]",
-  delete: "kv key delete <key> (--binding <BINDING> | --namespace-id <id>) [-y] [--remote]",
+  list: "kv key list (--binding <BINDING> | --namespace-id <id>) [--prefix <p>] [--cursor <c>] [--limit <n>] [--local | --remote] [--persist-to <dir>]",
+  get: "kv key get <key> (--binding <BINDING> | --namespace-id <id>) [--text] [--output <file>] [--force] [--local | --remote] [--persist-to <dir>]",
+  put: "kv key put <key> [value] (--binding <BINDING> | --namespace-id <id>) [--path <file>] [--local | --remote] [--persist-to <dir>]",
+  delete: "kv key delete <key> (--binding <BINDING> | --namespace-id <id>) [--local | --remote] [--persist-to <dir>]",
 } as const;
 const BULK_USAGE = {
-  get: "kv bulk get <file> (--binding <BINDING> | --namespace-id <id>) [--output <file>] [--force] [--remote]",
-  put: "kv bulk put <file> (--binding <BINDING> | --namespace-id <id>) [--output <file>] [--force] [--remote]",
-  delete: "kv bulk delete <file> (--binding <BINDING> | --namespace-id <id>) [-f, -y] [--remote]",
+  get: "kv bulk get <file> (--binding <BINDING> | --namespace-id <id>) [--output <file>] [--force] [--local | --remote] [--persist-to <dir>]",
+  put: "kv bulk put <file> (--binding <BINDING> | --namespace-id <id>) [--output <file>] [--force] [--local | --remote] [--persist-to <dir>]",
+  delete:
+    "kv bulk delete <file> (--binding <BINDING> | --namespace-id <id>) [-f, -y] [--local | --remote] [--persist-to <dir>]",
 } as const;
 const EXPORT_USAGE =
   "kv export (<namespace> | --binding <BINDING> | --namespace-id <id>) --output <file> [--prefix <p>] [--force]";
@@ -221,8 +240,15 @@ function parseKvContents(area: string | undefined, rest: readonly string[]): KvC
       area === "key" ? "kv key <list | get | put | delete> ..." : "kv bulk <get | put | delete> ...",
     );
   const what = `kv ${area}${area === "export" ? "" : ` ${verb}`}`;
-  refuseUnsupported(args, what, usage!);
-  takeFlag(args, "--remote");
+  // `kv export` only reads a deployed namespace: --local and --persist-to are refused there with the reason.
+  refuseUnsupported(args, what, usage!, area === "export" ? [] : ["--local", "--persist-to"]);
+  const remote = takeFlag(args, "--remote") || area === "export";
+  const local = takeFlag(args, "--local");
+  const persistTo = take(args, "--persist-to");
+  if (local && remote && area !== "export")
+    throw new StorageUsageError(`${what}: --local and --remote are mutually exclusive`, usage!);
+  if (persistTo !== undefined && remote)
+    throw new StorageUsageError(`${what}: --persist-to is for local storage; drop --remote`, usage!);
   const id = take(args, "--namespace-id");
   const binding = take(args, "--binding");
   if (id !== undefined && binding !== undefined)
@@ -243,7 +269,7 @@ function parseKvContents(area: string | undefined, rest: readonly string[]): KvC
   }
   if (area === "bulk" && positionalIndexes(args).length === 0)
     throw new StorageUsageError(`kv bulk ${verb}: expected an operation, a namespace and a JSON file`, usage!);
-  const call = { kind: "kv-contents" as const, selector, args: [verb!, ...args] };
+  const call = { kind: "kv-contents" as const, selector, args: [verb!, ...args], remote, persistTo };
   // SAFETY: area and verb were validated against the usage tables above.
   return { ...call, area, verb } as KvContents;
 }
@@ -299,8 +325,9 @@ export function routeStorage(product: StorageName, args: readonly string[]): Rou
 export function cloudUnavailable(route: Route): string | undefined {
   if (route.kind === "passthrough") return undefined;
   if (route.kind === "kv-contents") {
-    const what = route.area === "export" ? "kv export" : `kv ${route.area} ${route.verb}`;
-    return `${what} is not available on Sproutboat Cloud yet: there is no CLI access to a Cloud app's KV keys. Read and write them from your Worker (\`env.<BINDING>\`), or run \`sproutboat dev\` to work against local KV.`;
+    if (!route.remote) return undefined;
+    const what = route.area === "export" ? "kv export" : `kv ${route.area} ${route.verb} --remote`;
+    return `${what} is not available on Sproutboat Cloud yet: there is no CLI access to a Cloud app's KV keys. Read and write them from your Worker (\`env.<BINDING>\`), or leave out --remote to work on the local KV that \`sproutboat dev\` uses.`;
   }
   const what = spell(route.product, route.verb);
   const noun = NOUN_OF[route.product];

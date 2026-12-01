@@ -161,9 +161,16 @@ describe("arguments", () => {
     expect(parseObjectArgs(["FILES/a", "-p"], PUT_USAGE).flags.pipe).toBe(true);
   });
 
-  test("local mode and Basin-only flags are refused with a reason", () => {
-    expect(() => parseObjectArgs(["FILES/a", "--local"], GET_USAGE)).toThrow(
-      "--local is not supported for R2 objects yet",
+  test("local is the default; --remote, --local and --persist-to are Wrangler's, and Basin-only flags are refused", () => {
+    expect(parseObjectArgs(["FILES/a"], GET_USAGE).flags).toMatchObject({ remote: false });
+    expect(parseObjectArgs(["FILES/a", "--local", "--persist-to", "d"], GET_USAGE).flags).toMatchObject({
+      remote: false,
+      persistTo: "d",
+    });
+    expect(parseObjectArgs(["FILES/a", "--remote"], GET_USAGE).flags.remote).toBe(true);
+    expect(() => parseObjectArgs(["FILES/a", "--local", "--remote"], GET_USAGE)).toThrow("mutually exclusive");
+    expect(() => parseObjectArgs(["FILES/a", "--remote", "--persist-to", "d"], GET_USAGE)).toThrow(
+      "--persist-to is for local storage",
     );
     expect(() => parseObjectArgs(["FILES/a", "-J", "eu"], GET_USAGE)).toThrow("-J is not supported");
     expect(() => parseObjectArgs(["FILES/a", "--wat"], GET_USAGE)).toThrow("unknown option --wat");

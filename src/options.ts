@@ -125,8 +125,8 @@ export const COMMAND_OPTIONS = {
       "migrations apply": { value: ["--persist-to", "--account"], flag: ["--local", "--remote"] },
     },
   },
-  // The Wrangler flags that are not supported yet (--local, --jurisdiction, -J, --storage-class, -s, --persist-to) are
-  // listed so the command answers with its own reason instead of "unknown option".
+  // The Wrangler flags that are not supported yet (--jurisdiction, -J, --storage-class, -s) are listed so the command
+  // answers with its own reason instead of "unknown option"; --local, --remote and --persist-to choose the store.
   r2: {
     value: [...STORAGE_UNSUPPORTED_VALUE],
     flag: ["--json", "-y", "--skip-confirmation", ...STORAGE_UNSUPPORTED_FLAG],

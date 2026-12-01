@@ -149,6 +149,7 @@ import {
   R2UsageError,
   type ObjectTarget,
 } from "./r2-objects";
+import { localKvBinding, localKvBulk, localKvKey, localObjectTarget, openLocalStore, type KvIo } from "./local-storage";
 import {
   cloudNoVersions,
   DeploymentsUsageError,
@@ -1786,7 +1787,7 @@ async function d1Contents(args: string[]) {
   }
 }
 
-/** `r2 object get | put | delete <bucket>/<key>`: remote only; on the Cloud the bucket is a binding of the project. */
+/** `r2 object get | put | delete <bucket>/<key>`: local dev storage unless `--remote`; on the Cloud the bucket is a binding of the project. */
 async function r2Object(args: string[]) {
   args.shift();
   const sub = args.shift();
@@ -1802,37 +1803,55 @@ async function r2Object(args: string[]) {
     const { bucket, key } = parseObjectPath(positional[0], usage);
     const project = await readProjectConfig();
     const app = project.config.name;
-    const { apiUrl: targetUrl } = await resolveApiUrl();
-    await requireCloud(targetUrl);
     const bindings = (project.config.r2_buckets ?? []).map((entry) => (isString(entry) ? entry : entry.binding));
-    if (!bindings.includes(bucket))
+    const unbound = () =>
       fail(
         bindings.length === 0
           ? `sproutboat.jsonc has no r2_buckets, so there is no bucket "${bucket}" (add "r2_buckets": ["${bucket}"])`
           : `no R2 binding "${bucket}" in sproutboat.jsonc (it has: ${bindings.join(", ")})`,
       );
-    const credentials = await guard(() => cloudCredentials(targetUrl, flags.account ?? project.account));
-    const target: ObjectTarget = cloudTarget(credentials.apiUrl, credentials.token, app, bucket);
     const io = {
       log: (line: string) => console.log(line),
       note: (line: string) => console.error(line),
       stdout: { write: (bytes: Uint8Array) => void process.stdout.write(bytes) },
     };
-    await guard(async () => {
-      if (sub === "get") await getObject(target, key, flags, io, process.cwd());
-      else if (sub === "delete") await deleteObject(target, key, io);
-      else
-        await putObject(target, key, flags, io, process.cwd(), () =>
-          readCapped(
-            Bun.stdin.stream(),
-            OBJECT_MAX_BYTES,
-            () =>
-              new CloudError(
-                `the piped object is larger than ${OBJECT_MAX_BYTES / 1024 / 1024} MiB, the most the Cloud takes`,
-              ),
-          ),
-        );
-    });
+    const run = (target: ObjectTarget) =>
+      guard(async () => {
+        if (sub === "get") await getObject(target, key, flags, io, process.cwd());
+        else if (sub === "delete") await deleteObject(target, key, io);
+        else
+          await putObject(target, key, flags, io, process.cwd(), () =>
+            readCapped(
+              Bun.stdin.stream(),
+              OBJECT_MAX_BYTES,
+              () =>
+                new CloudError(
+                  `the piped object is larger than ${OBJECT_MAX_BYTES / 1024 / 1024} MiB, the most an object can be`,
+                ),
+            ),
+          );
+      });
+    if (!flags.remote) {
+      // Like Wrangler 4: the local files `sproutboat dev` uses, with no credentials and no network.
+      if (!bindings.includes(bucket)) unbound();
+      const store = openLocalStore({
+        projectDir: project.directory,
+        config: project.config,
+        persistTo: flags.persistTo,
+      });
+      try {
+        console.error(dim(`Resource location: local (${store.directory}); --remote for the Cloud`));
+        await run(localObjectTarget(store, app, bucket));
+      } finally {
+        store.close();
+      }
+      return;
+    }
+    const { apiUrl: targetUrl } = await resolveApiUrl();
+    await requireCloud(targetUrl);
+    if (!bindings.includes(bucket)) unbound();
+    const credentials = await guard(() => cloudCredentials(targetUrl, flags.account ?? project.account));
+    await run(cloudTarget(credentials.apiUrl, credentials.token, app, bucket));
   } catch (error) {
     if (error instanceof R2UsageError) usageError(error.message, error.usage);
     throw error;
@@ -1871,6 +1890,7 @@ async function storageRoute(product: StorageName, args: string[]) {
     throw error;
   }
   if (route.kind === "passthrough") return route.handler === "d1-contents" ? d1Contents(args) : r2Object(args);
+  if (route.kind === "kv-contents" && !route.remote) return kvContentsLocal(route);
   const unavailable = cloudUnavailable(route);
   if (unavailable !== undefined) return fail(unavailable);
   return route.kind === "kv-contents" ? kvContents(route) : storage(route);
@@ -2022,6 +2042,45 @@ async function writeAtomic(
 function takePositional(args: string[]): string | undefined {
   const at = positionalIndexes(args)[0];
   return at === undefined ? undefined : args.splice(at, 1)[0];
+}
+
+/**
+ * `kv key | bulk` without `--remote`: local dev storage, the files `sproutboat dev` keeps (local-storage.ts). No credentials
+ * are read and no endpoint is called. The namespace has to be a `kv_namespaces` binding of the project in the current directory.
+ */
+async function kvContentsLocal(route: KvContents): Promise<void> {
+  const args = [...route.args];
+  const verb = args.shift();
+  const project = await readProjectConfig();
+  const io: KvIo = {
+    log: (line) => console.log(line),
+    note: (line) => console.error(line),
+    writeFile: (path, parts, force) => writeAtomic(path, parts, force),
+    readText: (path) => readFile(resolve(path), "utf8"),
+    stdinText: () => Bun.stdin.text(),
+  };
+  await guard(async () => {
+    const ns = localKvBinding(project.config, route.selector);
+    const store = openLocalStore({ projectDir: project.directory, config: project.config, persistTo: route.persistTo });
+    try {
+      console.error(dim(`Resource location: local (${store.directory}); --remote for the Cloud`));
+      if (route.area === "key") {
+        if (verb === "delete" || verb === "put" || verb === "get" || verb === "list")
+          await localKvKey(store, ns, verb, args, io, { option, takePositional });
+      } else {
+        const input = takePositional(args);
+        if (!input || (verb !== "get" && verb !== "put" && verb !== "delete"))
+          usageError(
+            "kv bulk: expected an operation, a namespace and a JSON file",
+            "kv bulk <get | put | delete> <file> --binding <BINDING>",
+          );
+        if (verb === "delete" && !args.includes("--yes")) fail("bulk deletion requires --yes");
+        await localKvBulk(store, ns, verb, input, args, io, option);
+      }
+    } finally {
+      store.close();
+    }
+  });
 }
 
 /** `kv key | bulk | export`, already parsed by storage-cli.ts: `route.args` is the operation and its arguments, with the namespace taken out. */

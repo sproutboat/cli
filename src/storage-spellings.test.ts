@@ -2,6 +2,7 @@
  * The storage commands end to end: Wrangler's spellings send the same requests as the hidden aliases do, and on a Sproutboat
  * Cloud the resource verbs and KV key commands answer with a sentence and call no `/api/*` route.
  */
+import { remoteArgs } from "./remote-args";
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,7 +28,7 @@ function project(config = `"kv_namespaces": [{ "binding": "registrations" }, { "
 }
 
 async function cli(dir: string, args: string[], env: Record<string, string>) {
-  const child = Bun.spawn([process.execPath, MAIN, ...args], {
+  const child = Bun.spawn([process.execPath, MAIN, ...remoteArgs(args)], {
     cwd: dir,
     env: {
       ...process.env,
@@ -246,7 +247,7 @@ describe("on a self-hosted endpoint, Wrangler's spellings send what the aliases 
       ["r2", "bucket", "create"],
       ["kv", "namespace", "create", "c", "--preview"],
       ["r2", "bucket", "create", "b", "--jurisdiction", "eu"],
-      ["kv", "key", "get", "a", "--binding", "registrations", "--local"],
+      ["kv", "key", "get", "a", "--binding", "registrations", "--local", "--remote"],
     ]) {
       const run = await requests(args);
       expect(run.run.code, args.join(" ")).toBe(2);
@@ -317,7 +318,7 @@ describe("on Sproutboat Cloud the verbs with no Cloud API answer plainly and cal
       const d1 = await cli(project(), ["d1", "list"], env);
       expect(d1.stderr).toContain("d1 execute <BINDING> --remote");
       const key = await cli(project(), ["kv", "key", "get", "a", "--binding", "CACHE"], env);
-      expect(key.stderr).toContain("kv key get is not available");
+      expect(key.stderr).toContain("kv key get --remote is not available");
       expect(key.stderr).toContain("sproutboat dev");
     } finally {
       cloud.stop();

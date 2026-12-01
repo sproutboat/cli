@@ -1,3 +1,4 @@
+import { remoteArgs } from "./remote-args";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -58,7 +59,7 @@ afterAll(async () => {
 });
 
 async function cli(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-  const child = Bun.spawn([process.execPath, "src/main.ts", ...args], {
+  const child = Bun.spawn([process.execPath, "src/main.ts", ...remoteArgs(args)], {
     cwd: join(import.meta.dir, ".."),
     env: {
       ...process.env,

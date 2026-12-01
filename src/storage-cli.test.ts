@@ -141,11 +141,17 @@ describe("kv key, bulk and export: Wrangler's selectors and the namespace-first 
 
   test("--remote is accepted; the Wrangler flags that are not supported say why", () => {
     expect(contents(["key", "get", "k", "--binding", "C", "--remote"]).args).toEqual(["get", "k"]);
-    expect(refused("kv", ["key", "get", "k", "--binding", "C", "--local"])).toContain("sproutboat dev");
+    expect(contents(["key", "get", "k", "--binding", "C", "--local"]).remote).toBe(false);
+    expect(refused("kv", ["key", "get", "k", "--binding", "C", "--local", "--remote"])).toContain("mutually exclusive");
+    expect(refused("kv", ["export", "ns", "--output", "o.json", "--local"])).toContain("deployed resource");
     expect(refused("kv", ["key", "put", "k", "v", "--binding", "C", "--ttl", "60"])).toContain("TTL");
     expect(refused("kv", ["key", "put", "k", "v", "--binding", "C", "--metadata", "{}"])).toContain("metadata");
     expect(refused("kv", ["bulk", "put", "f.json", "--binding", "C", "--preview"])).toContain("preview");
-    expect(refused("kv", ["key", "get", "k", "--binding", "C", "--persist-to", "x"])).toContain("local store");
+    expect(contents(["key", "get", "k", "--binding", "C", "--persist-to", "x"])).toMatchObject({ persistTo: "x" });
+    expect(refused("kv", ["key", "get", "k", "--binding", "C", "--remote", "--persist-to", "x"])).toContain(
+      "--persist-to is for local storage",
+    );
+    expect(refused("kv", ["namespace", "list", "--persist-to", "x"])).toContain("no local store");
   });
 
   test("a missing namespace, key, file or operation is a usage error", () => {
@@ -185,12 +191,14 @@ describe("what a Cloud answers with", () => {
         expect(message).not.toMatch(/Community|\/api\//);
       }
     for (const args of [
-      ["key", "put", "k", "v", "--binding", "C"],
-      ["key", "list", "--binding", "C"],
-      ["bulk", "get", "f.json", "--binding", "C"],
+      ["key", "put", "k", "v", "--binding", "C", "--remote"],
+      ["key", "list", "--binding", "C", "--remote"],
+      ["bulk", "get", "f.json", "--binding", "C", "--remote"],
       ["export", "ns", "--output", "o.json"],
     ])
       expect(cloudUnavailable(routeStorage("kv", args))).toContain("is not available on Sproutboat Cloud yet");
+    // Without --remote a contents command is local, and a Cloud has nothing to say about it.
+    expect(cloudUnavailable(routeStorage("kv", ["key", "put", "k", "v", "--binding", "C"]))).toBeUndefined();
     expect(cloudUnavailable(routeStorage("d1", ["execute", "DB"]))).toBeUndefined();
     expect(cloudUnavailable(routeStorage("r2", ["object", "get", "F/a"]))).toBeUndefined();
   });
@@ -201,8 +209,8 @@ describe("what a Cloud answers with", () => {
     );
     expect(cloudUnavailable(routeStorage("r2", ["bucket", "list"]))).toContain("sproutboat r2 object");
     expect(cloudUnavailable(routeStorage("d1", ["create", "db"]))).toContain("d1 execute <BINDING> --remote");
-    expect(cloudUnavailable(routeStorage("kv", ["key", "get", "k", "--binding", "C"]))).toStartWith(
-      "kv key get is not",
+    expect(cloudUnavailable(routeStorage("kv", ["key", "get", "k", "--binding", "C", "--remote"]))).toStartWith(
+      "kv key get --remote is not",
     );
     expect(cloudUnavailable(routeStorage("kv", ["create", "c"]))).toContain("sproutboat deploy");
   });
