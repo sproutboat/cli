@@ -1,0 +1,529 @@
+{
+  "version": "4.170.0",
+  "records": [
+    {
+      "args": ["kv", "key", "put", "foo", "bar", "--binding", "KV"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nWriting the value \"bar\" to key \"foo\" on namespace binding: \"KV\" (id: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\").\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "key", "put", "json1", "{\"a\":1}", "--binding", "KV"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nWriting the value \"{\"a\":1}\" to key \"json1\" on namespace binding: \"KV\" (id: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\").\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "key", "put", "path1", "--path", "./val.txt", "--binding", "KV"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nWriting the contents of ./val.txt to the key \"path1\" on namespace binding: \"KV\" (id: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\").\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "key", "put", "withttl", "v", "--ttl", "100", "--binding", "KV"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nWriting the value \"v\" to key \"withttl\" on namespace binding: \"KV\" (id: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\").\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "key", "put", "withmeta", "v", "--metadata", "{\"x\":1}", "--binding", "KV"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nWriting the value \"v\" to key \"withmeta\" on namespace binding: \"KV\" (id: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\") with metadata \"{\"x\":1}\".\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "key", "get", "foo", "--binding", "KV"],
+      "code": 0,
+      "stdout": "bar",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "key", "get", "foo", "--text", "--binding", "KV"],
+      "code": 0,
+      "stdout": "bar\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "key", "get", "json1", "--binding", "KV"],
+      "code": 0,
+      "stdout": "{\"a\":1}",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "key", "get", "json1", "--text", "--binding", "KV"],
+      "code": 0,
+      "stdout": "{\"a\":1}\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "key", "get", "nope", "--binding", "KV"],
+      "code": 0,
+      "stdout": "Value not found\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "key", "get", "nope", "--text", "--binding", "KV"],
+      "code": 0,
+      "stdout": "Value not found\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "key", "list", "--binding", "KV"],
+      "code": 0,
+      "stdout": "[\n  {\n    \"name\": \"foo\"\n  },\n  {\n    \"name\": \"json1\"\n  },\n  {\n    \"name\": \"path1\"\n  },\n  {\n    \"name\": \"withmeta\",\n    \"metadata\": {\n      \"x\": 1\n    }\n  },\n  {\n    \"name\": \"withttl\",\n    \"expiration\": 0\n  }\n]\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "key", "list", "--binding", "KV", "--prefix", "j"],
+      "code": 0,
+      "stdout": "[\n  {\n    \"name\": \"json1\"\n  }\n]\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "key", "list", "--binding", "KV", "--prefix", "zzz"],
+      "code": 0,
+      "stdout": "[]\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "key", "delete", "foo", "--binding", "KV"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nDeleting the key \"foo\" on namespace binding: \"KV\" (id: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\").\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "key", "delete", "foo", "--binding", "KV"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nDeleting the key \"foo\" on namespace binding: \"KV\" (id: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\").\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "key", "list", "--binding", "KV"],
+      "code": 0,
+      "stdout": "[\n  {\n    \"name\": \"json1\"\n  },\n  {\n    \"name\": \"path1\"\n  },\n  {\n    \"name\": \"withmeta\",\n    \"metadata\": {\n      \"x\": 1\n    }\n  },\n  {\n    \"name\": \"withttl\",\n    \"expiration\": 0\n  }\n]\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "bulk", "put", "bulk-put.json", "--binding", "KV"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nSuccess!\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "bulk", "get", "bulk-keys.json", "--binding", "KV"],
+      "code": 0,
+      "stdout": "{\n  \"k1\": {\n    \"value\": \"v1\"\n  },\n  \"k2\": {\n    \"value\": \"v2\"\n  },\n  \"k3\": {\n    \"value\": \"\\u0001\\u0002\\u0003\"\n  },\n  \"missing\": {\n    \"value\": null\n  }\n}\n",
+      "stderr": "\u001b[33m▲ \u001b[43;33m[\u001b[43;30mWARNING\u001b[43;33m]\u001b[0m \u001b[1m🚧 `wrangler kv bulk get` is an open beta command. Please report any issues to https://github.com/cloudflare/workers-sdk/issues/new/choose\u001b[0m\n\n\n"
+    },
+    {
+      "args": ["kv", "bulk", "get", "bulk-names.json", "--binding", "KV"],
+      "code": 0,
+      "stdout": "{\n  \"k1\": {\n    \"value\": \"v1\"\n  },\n  \"k2\": {\n    \"value\": \"v2\"\n  }\n}\n",
+      "stderr": "\u001b[33m▲ \u001b[43;33m[\u001b[43;30mWARNING\u001b[43;33m]\u001b[0m \u001b[1m🚧 `wrangler kv bulk get` is an open beta command. Please report any issues to https://github.com/cloudflare/workers-sdk/issues/new/choose\u001b[0m\n\n\n"
+    },
+    {
+      "args": ["kv", "key", "list", "--binding", "KV"],
+      "code": 0,
+      "stdout": "[\n  {\n    \"name\": \"json1\"\n  },\n  {\n    \"name\": \"k1\"\n  },\n  {\n    \"name\": \"k2\",\n    \"expiration\": 0,\n    \"metadata\": {\n      \"m\": 1\n    }\n  },\n  {\n    \"name\": \"k3\"\n  },\n  {\n    \"name\": \"path1\"\n  },\n  {\n    \"name\": \"withmeta\",\n    \"metadata\": {\n      \"x\": 1\n    }\n  },\n  {\n    \"name\": \"withttl\",\n    \"expiration\": 0\n  }\n]\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "bulk", "delete", "bulk-keys.json", "--binding", "KV", "--force"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nSuccess!\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "bulk", "put", "bulk-put.json", "--binding", "KV"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nSuccess!\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "bulk", "delete", "bulk-keys.json", "--binding", "KV"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\n? Are you sure you want to delete all the keys read from \"bulk-keys.json\" from kv-namespace binding: \"KV\" (id: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\")?\n🤖 Using fallback value in non-interactive context: yes\nSuccess!\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "bulk", "put", "bulk-put.json", "--binding", "KV"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nSuccess!\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "bulk", "delete", "bulk-keys.json", "--binding", "KV", "-f"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nSuccess!\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "bulk", "put", "empty.json", "--binding", "KV"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nSuccess!\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "bulk", "put", "obj.json", "--binding", "KV"],
+      "code": 1,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\n\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mUnexpected JSON input from \"obj.json\".\u001b[0m\n\n  Expected an array of key-value objects but got type \"object\".\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["kv", "bulk", "put", "bad.json", "--binding", "KV"],
+      "code": 1,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\n\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mUnexpected JSON input from \"bad.json\".\u001b[0m\n\n  Each item in the array should be an object that matches:\n  \n  interface KeyValue {\n    key: string;\n    value: string;\n    expiration?: number;\n    expiration_ttl?: number;\n    metadata?: object;\n    base64?: boolean;\n  }\n  \n  The item at index 0 is {\"key\":\"k1\"}\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["kv", "bulk", "get", "mixed.json", "--binding", "KV"],
+      "code": 1,
+      "stdout": "\n",
+      "stderr": "\u001b[33m▲ \u001b[43;33m[\u001b[43;30mWARNING\u001b[43;33m]\u001b[0m \u001b[1m🚧 `wrangler kv bulk get` is an open beta command. Please report any issues to https://github.com/cloudflare/workers-sdk/issues/new/choose\u001b[0m\n\n\n\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mUnexpected JSON input from \"mixed.json\".\u001b[0m\n\n  Expected an array of strings or objects with a \"name\" key.\n  The item at index 1 is type: \"number\" - 5\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["kv", "bulk", "delete", "mixed.json", "--binding", "KV", "--force"],
+      "code": 1,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\n\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mUnexpected JSON input from \"mixed.json\".\u001b[0m\n\n  Expected an array of strings or objects with a \"name\" key.\n  The item at index 1 is type: \"number\" - 5\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["kv", "bulk", "get", "str.json", "--binding", "KV"],
+      "code": 1,
+      "stdout": "\n",
+      "stderr": "\u001b[33m▲ \u001b[43;33m[\u001b[43;30mWARNING\u001b[43;33m]\u001b[0m \u001b[1m🚧 `wrangler kv bulk get` is an open beta command. Please report any issues to https://github.com/cloudflare/workers-sdk/issues/new/choose\u001b[0m\n\n\n\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mUnexpected JSON input from \"str.json\".\u001b[0m\n\n  Expected an array of strings but got:\n  str\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["kv", "bulk", "get", "nofile.json", "--binding", "KV"],
+      "code": 1,
+      "stdout": "\n",
+      "stderr": "\u001b[33m▲ \u001b[43;33m[\u001b[43;30mWARNING\u001b[43;33m]\u001b[0m \u001b[1m🚧 `wrangler kv bulk get` is an open beta command. Please report any issues to https://github.com/cloudflare/workers-sdk/issues/new/choose\u001b[0m\n\n\n\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mCould not read file: nofile.json\u001b[0m\n\n  ENOENT: no such file or directory, open '<dir>/nofile.json'\n  \n  If you think this is a bug, please open an issue at: \u001b[4mhttps://github.com/cloudflare/workers-sdk/issues/new/choose\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["kv", "key", "put", "onlykey", "--binding", "KV"],
+      "code": 1,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\n\nwrangler kv key put <key> [value]\n\nWrite a single key/value pair to the given namespace\n\nPOSITIONALS\n  key    The key to write to  [string] [required]\n  value  The value to write  [string]\n\nGLOBAL FLAGS\n  -c, --config          Path to Wrangler configuration file  [string]\n      --cwd             Run as if Wrangler was started in the specified directory instead of the current working directory  [string]\n  -e, --env             Environment to use for operations, and for selecting .env and .dev.vars files  [string]\n      --env-file        Path to an .env file to load - can be specified multiple times - values from earlier files are overridden by values in later files  [array]\n  -h, --help            Show help  [boolean]\n      --install-skills  Install Cloudflare skills for detected AI coding agents before running the command  [boolean] [default: false]\n      --profile         Use a specific auth profile  [string]\n  -v, --version         Show version number  [boolean]\n\nOPTIONS\n      --path          Read value from the file at a given path  [string]\n      --binding       The binding name to the namespace to write to  [string]\n      --namespace-id  The id of the namespace to write to  [string]\n      --preview       Interact with a preview namespace  [boolean]\n      --ttl           Time for which the entries should be visible  [number]\n      --expiration    Time since the UNIX epoch after which the entry expires  [number]\n      --metadata      Arbitrary JSON that is associated with a key  [string]\n      --local         Interact with local storage  [boolean]\n      --remote        Interact with remote storage  [boolean]\n      --persist-to    Directory for local persistence  [string]\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mMissing required option: exactly one of <value> and --path must be provided\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["kv", "key", "put", "k", "v", "--path", "val.txt", "--binding", "KV"],
+      "code": 1,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\n\nwrangler kv key put <key> [value]\n\nWrite a single key/value pair to the given namespace\n\nPOSITIONALS\n  key    The key to write to  [string] [required]\n  value  The value to write  [string]\n\nGLOBAL FLAGS\n  -c, --config          Path to Wrangler configuration file  [string]\n      --cwd             Run as if Wrangler was started in the specified directory instead of the current working directory  [string]\n  -e, --env             Environment to use for operations, and for selecting .env and .dev.vars files  [string]\n      --env-file        Path to an .env file to load - can be specified multiple times - values from earlier files are overridden by values in later files  [array]\n  -h, --help            Show help  [boolean]\n      --install-skills  Install Cloudflare skills for detected AI coding agents before running the command  [boolean] [default: false]\n      --profile         Use a specific auth profile  [string]\n  -v, --version         Show version number  [boolean]\n\nOPTIONS\n      --path          Read value from the file at a given path  [string]\n      --binding       The binding name to the namespace to write to  [string]\n      --namespace-id  The id of the namespace to write to  [string]\n      --preview       Interact with a preview namespace  [boolean]\n      --ttl           Time for which the entries should be visible  [number]\n      --expiration    Time since the UNIX epoch after which the entry expires  [number]\n      --metadata      Arbitrary JSON that is associated with a key  [string]\n      --local         Interact with local storage  [boolean]\n      --remote        Interact with remote storage  [boolean]\n      --persist-to    Directory for local persistence  [string]\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mConflicting options: <value> and --path cannot be used together. Please provide only one.\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["kv", "key", "put", "k", "--path", "nofile", "--binding", "KV"],
+      "code": 1,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\n\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mCould not read file: nofile\u001b[0m\n\n  ENOENT: no such file or directory, open '<dir>/nofile'\n  \n  If you think this is a bug, please open an issue at: \u001b[4mhttps://github.com/cloudflare/workers-sdk/issues/new/choose\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["kv", "key", "put", "k", "v", "--binding", "KV", "--local"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nWriting the value \"v\" to key \"k\" on namespace binding: \"KV\" (id: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\").\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "key", "put", "k", "v", "--binding", "KV", "--local", "--remote"],
+      "code": 1,
+      "stdout": "\nwrangler kv key put <key> [value]\n\nWrite a single key/value pair to the given namespace\n\nPOSITIONALS\n  key    The key to write to  [string] [required]\n  value  The value to write  [string]\n\nGLOBAL FLAGS\n  -c, --config          Path to Wrangler configuration file  [string]\n      --cwd             Run as if Wrangler was started in the specified directory instead of the current working directory  [string]\n  -e, --env             Environment to use for operations, and for selecting .env and .dev.vars files  [string]\n      --env-file        Path to an .env file to load - can be specified multiple times - values from earlier files are overridden by values in later files  [array]\n  -h, --help            Show help  [boolean]\n      --install-skills  Install Cloudflare skills for detected AI coding agents before running the command  [boolean] [default: false]\n      --profile         Use a specific auth profile  [string]\n  -v, --version         Show version number  [boolean]\n\nOPTIONS\n      --path          Read value from the file at a given path  [string]\n      --binding       The binding name to the namespace to write to  [string]\n      --namespace-id  The id of the namespace to write to  [string]\n      --preview       Interact with a preview namespace  [boolean]\n      --ttl           Time for which the entries should be visible  [number]\n      --expiration    Time since the UNIX epoch after which the entry expires  [number]\n      --metadata      Arbitrary JSON that is associated with a key  [string]\n      --local         Interact with local storage  [boolean]\n      --remote        Interact with remote storage  [boolean]\n      --persist-to    Directory for local persistence  [string]\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mArguments remote and local are mutually exclusive\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["kv", "key", "put", "k", "v", "--binding", "KV", "--persist-to", "./pp"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nWriting the value \"v\" to key \"k\" on namespace binding: \"KV\" (id: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\").\n",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "key", "get", "k", "--binding", "KV", "--persist-to", "./pp"],
+      "code": 0,
+      "stdout": "v",
+      "stderr": ""
+    },
+    {
+      "args": ["kv", "key", "put", "k3", "v", "--binding", "KV", "--metadata", "notjson"],
+      "code": 1,
+      "stdout": "\nwrangler kv key put <key> [value]\n\nWrite a single key/value pair to the given namespace\n\nPOSITIONALS\n  key    The key to write to  [string] [required]\n  value  The value to write  [string]\n\nGLOBAL FLAGS\n  -c, --config          Path to Wrangler configuration file  [string]\n      --cwd             Run as if Wrangler was started in the specified directory instead of the current working directory  [string]\n  -e, --env             Environment to use for operations, and for selecting .env and .dev.vars files  [string]\n      --env-file        Path to an .env file to load - can be specified multiple times - values from earlier files are overridden by values in later files  [array]\n  -h, --help            Show help  [boolean]\n      --install-skills  Install Cloudflare skills for detected AI coding agents before running the command  [boolean] [default: false]\n      --profile         Use a specific auth profile  [string]\n  -v, --version         Show version number  [boolean]\n\nOPTIONS\n      --path          Read value from the file at a given path  [string]\n      --binding       The binding name to the namespace to write to  [string]\n      --namespace-id  The id of the namespace to write to  [string]\n      --preview       Interact with a preview namespace  [boolean]\n      --ttl           Time for which the entries should be visible  [number]\n      --expiration    Time since the UNIX epoch after which the entry expires  [number]\n      --metadata      Arbitrary JSON that is associated with a key  [string]\n      --local         Interact with local storage  [boolean]\n      --remote        Interact with remote storage  [boolean]\n      --persist-to    Directory for local persistence  [string]\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1m--metadata must be valid JSON. Received: notjson\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["kv", "key", "put", "k2", "v", "--binding", "KV", "--ttl", "30"],
+      "code": 1,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nWriting the value \"v\" to key \"k2\" on namespace binding: \"KV\" (id: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\").\n\n\u001b[32mIf you think this is a bug then please create an issue at https://github.com/cloudflare/workers-sdk/issues/new/choose\u001b[0m\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mKV PUT failed: 400 Invalid expiration_ttl of 30. Expiration TTL must be at least 60.\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["kv", "key", "get", "--binding", "KV"],
+      "code": 1,
+      "stdout": "\nwrangler kv key get <key>\n\nRead a single value by key from the given namespace\n\nPOSITIONALS\n  key  The key value to get.  [string] [required]\n\nGLOBAL FLAGS\n  -c, --config          Path to Wrangler configuration file  [string]\n      --cwd             Run as if Wrangler was started in the specified directory instead of the current working directory  [string]\n  -e, --env             Environment to use for operations, and for selecting .env and .dev.vars files  [string]\n      --env-file        Path to an .env file to load - can be specified multiple times - values from earlier files are overridden by values in later files  [array]\n  -h, --help            Show help  [boolean]\n      --install-skills  Install Cloudflare skills for detected AI coding agents before running the command  [boolean] [default: false]\n      --profile         Use a specific auth profile  [string]\n  -v, --version         Show version number  [boolean]\n\nOPTIONS\n      --text          Decode the returned value as a utf8 string  [boolean] [default: false]\n      --binding       The binding name to the namespace to get from  [string]\n      --namespace-id  The id of the namespace to get from  [string]\n      --preview       Interact with a preview namespace  [boolean] [default: false]\n      --local         Interact with local storage  [boolean]\n      --remote        Interact with remote storage  [boolean]\n      --persist-to    Directory for local persistence  [string]\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mNot enough non-option arguments: got 0, need at least 1\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["kv", "key", "list"],
+      "code": 1,
+      "stdout": "\nwrangler kv key list\n\nOutput a list of all keys in a given namespace\n\nGLOBAL FLAGS\n  -c, --config          Path to Wrangler configuration file  [string]\n      --cwd             Run as if Wrangler was started in the specified directory instead of the current working directory  [string]\n  -e, --env             Environment to use for operations, and for selecting .env and .dev.vars files  [string]\n      --env-file        Path to an .env file to load - can be specified multiple times - values from earlier files are overridden by values in later files  [array]\n  -h, --help            Show help  [boolean]\n      --install-skills  Install Cloudflare skills for detected AI coding agents before running the command  [boolean] [default: false]\n      --profile         Use a specific auth profile  [string]\n  -v, --version         Show version number  [boolean]\n\nOPTIONS\n      --binding       The binding name to the namespace to list  [string]\n      --namespace-id  The id of the namespace to list  [string]\n      --preview       Interact with a preview namespace  [boolean] [default: false]\n      --prefix        A prefix to filter listed keys  [string]\n      --local         Interact with local storage  [boolean]\n      --remote        Interact with remote storage  [boolean]\n      --persist-to    Directory for local persistence  [string]\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mMissing required option: exactly one of --binding and --namespace-id must be provided\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["kv", "key", "get", "foo", "--binding", "NOPE"],
+      "code": 1,
+      "stdout": "\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mNo KV namespace with binding \"NOPE\" was found in the \"kv_namespaces\" section of your wrangler config. Check the binding name is correct, or use `--namespace-id` instead.\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["kv", "key", "list", "--binding", "KV", "--limit", "1"],
+      "code": 1,
+      "stdout": "\nwrangler kv key list\n\nOutput a list of all keys in a given namespace\n\nGLOBAL FLAGS\n  -c, --config          Path to Wrangler configuration file  [string]\n      --cwd             Run as if Wrangler was started in the specified directory instead of the current working directory  [string]\n  -e, --env             Environment to use for operations, and for selecting .env and .dev.vars files  [string]\n      --env-file        Path to an .env file to load - can be specified multiple times - values from earlier files are overridden by values in later files  [array]\n  -h, --help            Show help  [boolean]\n      --install-skills  Install Cloudflare skills for detected AI coding agents before running the command  [boolean] [default: false]\n      --profile         Use a specific auth profile  [string]\n  -v, --version         Show version number  [boolean]\n\nOPTIONS\n      --binding       The binding name to the namespace to list  [string]\n      --namespace-id  The id of the namespace to list  [string]\n      --preview       Interact with a preview namespace  [boolean] [default: false]\n      --prefix        A prefix to filter listed keys  [string]\n      --local         Interact with local storage  [boolean]\n      --remote        Interact with remote storage  [boolean]\n      --persist-to    Directory for local persistence  [string]\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mUnknown argument: limit\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["kv", "key", "get", "k", "--binding", "KV", "--output", "out.txt"],
+      "code": 1,
+      "stdout": "\nwrangler kv key get <key>\n\nRead a single value by key from the given namespace\n\nPOSITIONALS\n  key  The key value to get.  [string] [required]\n\nGLOBAL FLAGS\n  -c, --config          Path to Wrangler configuration file  [string]\n      --cwd             Run as if Wrangler was started in the specified directory instead of the current working directory  [string]\n  -e, --env             Environment to use for operations, and for selecting .env and .dev.vars files  [string]\n      --env-file        Path to an .env file to load - can be specified multiple times - values from earlier files are overridden by values in later files  [array]\n  -h, --help            Show help  [boolean]\n      --install-skills  Install Cloudflare skills for detected AI coding agents before running the command  [boolean] [default: false]\n      --profile         Use a specific auth profile  [string]\n  -v, --version         Show version number  [boolean]\n\nOPTIONS\n      --text          Decode the returned value as a utf8 string  [boolean] [default: false]\n      --binding       The binding name to the namespace to get from  [string]\n      --namespace-id  The id of the namespace to get from  [string]\n      --preview       Interact with a preview namespace  [boolean] [default: false]\n      --local         Interact with local storage  [boolean]\n      --remote        Interact with remote storage  [boolean]\n      --persist-to    Directory for local persistence  [string]\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mUnknown argument: output\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["r2", "object", "put", "bucket/dir/a.txt", "--file", "obj.txt"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nCreating object \"dir/a.txt\" in bucket \"bucket\".\nUpload complete.\n",
+      "stderr": ""
+    },
+    {
+      "args": [
+        "r2",
+        "object",
+        "put",
+        "bucket/b.txt",
+        "--file",
+        "obj.txt",
+        "--content-type",
+        "text/plain",
+        "--cache-control",
+        "max-age=60"
+      ],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nCreating object \"b.txt\" in bucket \"bucket\".\nUpload complete.\n",
+      "stderr": ""
+    },
+    {
+      "args": ["r2", "object", "put", "bucket/d.txt", "--file", "nofile.txt"],
+      "code": 1,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\n\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mThe file \"nofile.txt\" does not exist.\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["r2", "object", "put", "bucket/e.txt"],
+      "code": 1,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\n\nwrangler r2 object put <objectPath>\n\nCreate an object in an R2 bucket\n\nPOSITIONALS\n  objectPath  The destination object path in the form of {bucket}/{key}  [string] [required]\n\nGLOBAL FLAGS\n  -c, --config          Path to Wrangler configuration file  [string]\n      --cwd             Run as if Wrangler was started in the specified directory instead of the current working directory  [string]\n  -e, --env             Environment to use for operations, and for selecting .env and .dev.vars files  [string]\n      --env-file        Path to an .env file to load - can be specified multiple times - values from earlier files are overridden by values in later files  [array]\n  -h, --help            Show help  [boolean]\n      --install-skills  Install Cloudflare skills for detected AI coding agents before running the command  [boolean] [default: false]\n      --profile         Use a specific auth profile  [string]\n  -v, --version         Show version number  [boolean]\n\nOPTIONS\n      --content-type, --ct         A standard MIME type describing the format of the object data  [string]\n      --content-disposition, --cd  Specifies presentational information for the object  [string]\n      --content-encoding, --ce     Specifies what content encodings have been applied to the object and thus what decoding mechanisms must be applied to obtain the media-type referenced by the Content-Type header field  [string]\n      --content-language, --cl     The language the content is in  [string]\n      --cache-control, --cc        Specifies caching behavior along the request/reply chain  [string]\n      --expires                    The date and time at which the object is no longer cacheable  [string]\n      --local                      Interact with local storage  [boolean]\n      --remote                     Interact with remote storage  [boolean]\n      --persist-to                 Directory for local persistence  [string]\n  -J, --jurisdiction               The jurisdiction where the object will be created  [string]\n  -s, --storage-class              The storage class of the object to be created  [string]\n  -y, --force                      Skip Basin Catalog validation prompt  [boolean] [default: false]\n  -f, --file                       The path of the file to upload  [string]\n  -p, --pipe                       Enables the file to be piped in, rather than specified with the --file option  [boolean]\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mEither the --file or --pipe options are required.\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["r2", "object", "put", "bucket/e.txt", "--file", "obj.txt", "--pipe"],
+      "code": 1,
+      "stdout": "\nwrangler r2 object put <objectPath>\n\nCreate an object in an R2 bucket\n\nPOSITIONALS\n  objectPath  The destination object path in the form of {bucket}/{key}  [string] [required]\n\nGLOBAL FLAGS\n  -c, --config          Path to Wrangler configuration file  [string]\n      --cwd             Run as if Wrangler was started in the specified directory instead of the current working directory  [string]\n  -e, --env             Environment to use for operations, and for selecting .env and .dev.vars files  [string]\n      --env-file        Path to an .env file to load - can be specified multiple times - values from earlier files are overridden by values in later files  [array]\n  -h, --help            Show help  [boolean]\n      --install-skills  Install Cloudflare skills for detected AI coding agents before running the command  [boolean] [default: false]\n      --profile         Use a specific auth profile  [string]\n  -v, --version         Show version number  [boolean]\n\nOPTIONS\n      --content-type, --ct         A standard MIME type describing the format of the object data  [string]\n      --content-disposition, --cd  Specifies presentational information for the object  [string]\n      --content-encoding, --ce     Specifies what content encodings have been applied to the object and thus what decoding mechanisms must be applied to obtain the media-type referenced by the Content-Type header field  [string]\n      --content-language, --cl     The language the content is in  [string]\n      --cache-control, --cc        Specifies caching behavior along the request/reply chain  [string]\n      --expires                    The date and time at which the object is no longer cacheable  [string]\n      --local                      Interact with local storage  [boolean]\n      --remote                     Interact with remote storage  [boolean]\n      --persist-to                 Directory for local persistence  [string]\n  -J, --jurisdiction               The jurisdiction where the object will be created  [string]\n  -s, --storage-class              The storage class of the object to be created  [string]\n  -y, --force                      Skip Basin Catalog validation prompt  [boolean] [default: false]\n  -f, --file                       The path of the file to upload  [string]\n  -p, --pipe                       Enables the file to be piped in, rather than specified with the --file option  [boolean]\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mArguments file and pipe are mutually exclusive\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["r2", "object", "put", "bucket", "--file", "obj.txt"],
+      "code": 1,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\n\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mThe object path must be in the form of {bucket}/{key} you provided bucket\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["r2", "object", "put", "bucket/piped.bin", "--pipe"],
+      "stdin": "piped-bytes",
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nCreating object \"piped.bin\" in bucket \"bucket\".\nUpload complete.\n",
+      "stderr": ""
+    },
+    {
+      "args": ["r2", "object", "get", "bucket/dir/a.txt", "--pipe"],
+      "code": 0,
+      "stdout": "hello r2",
+      "stderr": ""
+    },
+    {
+      "args": ["r2", "object", "get", "bucket/piped.bin", "--pipe"],
+      "code": 0,
+      "stdout": "piped-bytes",
+      "stderr": ""
+    },
+    {
+      "args": ["r2", "object", "get", "bucket/dir/a.txt"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nDownloading \"dir/a.txt\" from \"bucket\".\nDownload complete.\n",
+      "stderr": ""
+    },
+    {
+      "args": ["r2", "object", "get", "bucket/b.txt", "--file", "got-b.txt"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nDownloading \"b.txt\" from \"bucket\".\nDownload complete.\n",
+      "stderr": ""
+    },
+    {
+      "args": ["r2", "object", "get", "bucket/nope.txt", "--pipe"],
+      "code": 1,
+      "stdout": "\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mThe specified key does not exist.\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["r2", "object", "get", "bucket/dir/a.txt", "--bogus-flag"],
+      "code": 1,
+      "stdout": "\nwrangler r2 object get <objectPath>\n\nFetch an object from an R2 bucket\n\nPOSITIONALS\n  objectPath  The source object path in the form of {bucket}/{key}  [string] [required]\n\nGLOBAL FLAGS\n  -c, --config          Path to Wrangler configuration file  [string]\n      --cwd             Run as if Wrangler was started in the specified directory instead of the current working directory  [string]\n  -e, --env             Environment to use for operations, and for selecting .env and .dev.vars files  [string]\n      --env-file        Path to an .env file to load - can be specified multiple times - values from earlier files are overridden by values in later files  [array]\n  -h, --help            Show help  [boolean]\n      --install-skills  Install Cloudflare skills for detected AI coding agents before running the command  [boolean] [default: false]\n      --profile         Use a specific auth profile  [string]\n  -v, --version         Show version number  [boolean]\n\nOPTIONS\n  -f, --file          The destination file to create  [string]\n  -p, --pipe          Enables the file to be piped to a destination, rather than specified with the --file option  [boolean]\n      --local         Interact with local storage  [boolean]\n      --remote        Interact with remote storage  [boolean]\n      --persist-to    Directory for local persistence  [string]\n  -J, --jurisdiction  The jurisdiction where the object exists  [string]\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mUnknown arguments: bogus-flag, bogusFlag\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["r2", "object", "delete", "bucket/b.txt"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nDeleting object \"b.txt\" from bucket \"bucket\".\nDelete complete.\n",
+      "stderr": ""
+    },
+    {
+      "args": ["r2", "object", "delete", "bucket/b.txt"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\nDeleting object \"b.txt\" from bucket \"bucket\".\nDelete complete.\n",
+      "stderr": ""
+    },
+    {
+      "args": ["r2", "object", "get", "bucket/b.txt", "--pipe"],
+      "code": 1,
+      "stdout": "\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mThe specified key does not exist.\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["d1", "execute", "DB", "--command", "CREATE TABLE t0 (id INTEGER PRIMARY KEY, name TEXT)"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\n🌀 Executing on local database DB (bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb) from .wrangler/state/v3/d1:\n🌀 To execute on your remote database, add a --remote flag to your wrangler command.\n🚣 1 command executed successfully.\n[\n  {\n    \"results\": [],\n    \"success\": true,\n    \"meta\": {\n      \"duration\": 0\n    }\n  }\n]\n",
+      "stderr": ""
+    },
+    {
+      "args": ["d1", "execute", "my-db", "--file", "setup.sql"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\n🌀 Executing on local database my-db (bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb) from .wrangler/state/v3/d1:\n🌀 To execute on your remote database, add a --remote flag to your wrangler command.\n🚣 2 commands executed successfully.\n[\n  {\n    \"results\": [],\n    \"success\": true,\n    \"meta\": {\n      \"duration\": 0\n    }\n  },\n  {\n    \"results\": [],\n    \"success\": true,\n    \"meta\": {\n      \"duration\": 0\n    }\n  }\n]\n",
+      "stderr": ""
+    },
+    {
+      "args": ["d1", "execute", "DB", "--command", "SELECT * FROM t"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\n🌀 Executing on local database DB (bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb) from .wrangler/state/v3/d1:\n🌀 To execute on your remote database, add a --remote flag to your wrangler command.\n🚣 1 command executed successfully.\n[\n  {\n    \"results\": [\n      {\n        \"id\": 1,\n        \"name\": \"a\",\n        \"n\": 1.5\n      },\n      {\n        \"id\": 2,\n        \"name\": \"b\",\n        \"n\": null\n      }\n    ],\n    \"success\": true,\n    \"meta\": {\n      \"duration\": 0\n    }\n  }\n]\n",
+      "stderr": ""
+    },
+    {
+      "args": ["d1", "execute", "DB", "--command", "SELECT * FROM t", "--json"],
+      "code": 0,
+      "stdout": "[\n  {\n    \"results\": [\n      {\n        \"id\": 1,\n        \"name\": \"a\",\n        \"n\": 1.5\n      },\n      {\n        \"id\": 2,\n        \"name\": \"b\",\n        \"n\": null\n      }\n    ],\n    \"success\": true,\n    \"meta\": {\n      \"duration\": 0\n    }\n  }\n]\n",
+      "stderr": ""
+    },
+    {
+      "args": ["d1", "execute", "DB", "--command", "SELECT * FROM t WHERE id = 99", "--json"],
+      "code": 0,
+      "stdout": "[\n  {\n    \"results\": [],\n    \"success\": true,\n    \"meta\": {\n      \"duration\": 0\n    }\n  }\n]\n",
+      "stderr": ""
+    },
+    {
+      "args": ["d1", "execute", "DB", "--command", "SELECT * FROM t WHERE id = 99"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\n🌀 Executing on local database DB (bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb) from .wrangler/state/v3/d1:\n🌀 To execute on your remote database, add a --remote flag to your wrangler command.\n🚣 1 command executed successfully.\n[\n  {\n    \"results\": [],\n    \"success\": true,\n    \"meta\": {\n      \"duration\": 0\n    }\n  }\n]\n",
+      "stderr": ""
+    },
+    {
+      "args": ["d1", "execute", "DB", "--command", "INSERT INTO t (name) VALUES ('c')", "--json"],
+      "code": 0,
+      "stdout": "[\n  {\n    \"results\": [],\n    \"success\": true,\n    \"meta\": {\n      \"duration\": 0\n    }\n  }\n]\n",
+      "stderr": ""
+    },
+    {
+      "args": ["d1", "execute", "DB", "--command", "INSERT INTO t (name) VALUES ('c')"],
+      "code": 0,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\n🌀 Executing on local database DB (bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb) from .wrangler/state/v3/d1:\n🌀 To execute on your remote database, add a --remote flag to your wrangler command.\n🚣 1 command executed successfully.\n[\n  {\n    \"results\": [],\n    \"success\": true,\n    \"meta\": {\n      \"duration\": 0\n    }\n  }\n]\n",
+      "stderr": ""
+    },
+    {
+      "args": ["d1", "execute", "DB", "--command", "SELECT 1 AS one; SELECT 2 AS two", "--json"],
+      "code": 0,
+      "stdout": "[\n  {\n    \"results\": [\n      {\n        \"one\": 1\n      }\n    ],\n    \"success\": true,\n    \"meta\": {\n      \"duration\": 0\n    }\n  },\n  {\n    \"results\": [\n      {\n        \"two\": 2\n      }\n    ],\n    \"success\": true,\n    \"meta\": {\n      \"duration\": 0\n    }\n  }\n]\n",
+      "stderr": ""
+    },
+    {
+      "args": ["d1", "execute", "DB", "--command", "SELECT nope FROM t", "--json"],
+      "code": 1,
+      "stdout": "\n{\n  \"error\": {\n    \"text\": \"no such column: nope at offset 7: SQLITE_ERROR\"\n  }\n}\n",
+      "stderr": ""
+    },
+    {
+      "args": ["d1", "execute", "DB", "--command", "SELECT nope FROM t"],
+      "code": 1,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\n🌀 Executing on local database DB (bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb) from .wrangler/state/v3/d1:\n🌀 To execute on your remote database, add a --remote flag to your wrangler command.\n\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mno such column: nope at offset 7: SQLITE_ERROR\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["d1", "execute", "DB"],
+      "code": 1,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\n\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mMissing required option --command or --file. Provide a SQL command inline with --command=\"<SQL>\", or a path to a SQL file with --file=<path>.\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["d1", "execute", "DB", "--command", "SELECT 1", "--file", "setup.sql"],
+      "code": 1,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\n\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mError: can't provide both --command and --file.\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["d1", "execute", "DB", "--file", "nofile.sql"],
+      "code": 1,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\n\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mUnable to read SQL text file \"nofile.sql\". Please check the file path and try again.\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["d1", "execute", "NOPE", "--command", "SELECT 1"],
+      "code": 1,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\n\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mCouldn't find a D1 DB with the name or binding 'NOPE' in your wrangler.jsonc file.\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["d1", "execute", "DB", "--command", "SELECT 1", "--local", "--remote"],
+      "code": 1,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\n\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mError: can't use --local and --remote at the same time\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["d1", "execute", "DB", "--command", ""],
+      "code": 1,
+      "stdout": "\n ⛅️ wrangler 4.170.0\n────────────────────\nResource location: local \n\nUse --remote if you want to access the remote instance.\n\n\n",
+      "stderr": "\u001b[31m✘ \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mMissing required option --command or --file. Provide a SQL command inline with --command=\"<SQL>\", or a path to a SQL file with --file=<path>.\u001b[0m\n\n\n🪵  Logs were written to \"<dir>/logs/wrangler-<time>.log\"\n"
+    },
+    {
+      "args": ["d1", "execute", "DB", "--command", "SELECT name FROM sqlite_master", "--json"],
+      "code": 0,
+      "stdout": "[\n  {\n    \"results\": [\n      {\n        \"name\": \"t0\"\n      },\n      {\n        \"name\": \"t\"\n      }\n    ],\n    \"success\": true,\n    \"meta\": {\n      \"duration\": 0\n    }\n  }\n]\n",
+      "stderr": ""
+    }
+  ],
+  "table": {
+    "query": "SELECT id, name, n FROM t",
+    "rows": [
+      {
+        "id": 1,
+        "name": "a",
+        "n": 1.5
+      },
+      {
+        "id": 2,
+        "name": "b",
+        "n": null
+      },
+      {
+        "id": 3,
+        "name": "c",
+        "n": null
+      },
+      {
+        "id": 4,
+        "name": "c",
+        "n": null
+      }
+    ],
+    "text": "┌────┬──────┬──────┐\n│ id │ name │ n    │\n├────┼──────┼──────┤\n│ 1  │ a    │ 1.5  │\n├────┼──────┼──────┤\n│ 2  │ b    │ null │\n├────┼──────┼──────┤\n│ 3  │ c    │ null │\n├────┼──────┼──────┤\n│ 4  │ c    │ null │\n└────┴──────┴──────┘"
+  }
+}

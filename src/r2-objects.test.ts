@@ -70,7 +70,7 @@ const url = `http://127.0.0.1:${server.port}`;
 
 let out: Uint8Array[];
 let notes: string[];
-const io: ObjectIo = { log: () => {}, note: (line) => notes.push(line), stdout: { write: (bytes) => out.push(bytes) } };
+const io: ObjectIo = { log: (line) => notes.push(line), stdout: { write: (bytes) => out.push(bytes) } };
 beforeEach(() => {
   objects.clear();
   seen.length = 0;
@@ -84,7 +84,7 @@ describe("arguments", () => {
   test("the object path is bucket/key; the key may hold slashes", () => {
     expect(parseObjectPath("FILES/a/b c.txt", GET_USAGE)).toEqual({ bucket: "FILES", key: "a/b c.txt" });
     for (const bad of [undefined, "FILES", "/key"])
-      expect(() => parseObjectPath(bad, GET_USAGE)).toThrow("<bucket>/<key>");
+      expect(() => parseObjectPath(bad, GET_USAGE)).toThrow("must be in the form of {bucket}/{key}");
     expect(() => parseObjectPath("FILES/", GET_USAGE)).toThrow("the key is empty");
   });
 
@@ -173,8 +173,8 @@ describe("arguments", () => {
       "--persist-to is for local storage",
     );
     expect(() => parseObjectArgs(["FILES/a", "-J", "eu"], GET_USAGE)).toThrow("-J is not supported");
-    expect(() => parseObjectArgs(["FILES/a", "--wat"], GET_USAGE)).toThrow("unknown option --wat");
-    expect(() => parseObjectArgs(["FILES/a", "--file"], GET_USAGE)).toThrow("--file needs a value");
+    expect(() => parseObjectArgs(["FILES/a", "--wat"], GET_USAGE)).toThrow("Unknown argument: wat");
+    expect(() => parseObjectArgs(["FILES/a", "--file"], GET_USAGE)).toThrow("Not enough arguments following: file");
   });
 
   test("metadata becomes the headers the Cloud route reads; the file's type is the default", () => {
@@ -200,7 +200,7 @@ describe("a Cloud app's bucket", () => {
     expect(put.auth).toBe("Bearer sbk_token");
     expect(put.headers["content-type"]).toBe("text/plain");
     expect(put.headers["x-object-cache-control"]).toBe("max-age=60");
-    expect(notes[0]).toContain('Uploaded "dir/in.txt" to "FILES"');
+    expect(notes).toEqual(['Creating object "dir/in.txt" in bucket "FILES".', "Upload complete."]);
     await getObject(cloud, "dir/in.txt", { pipe: false, file: "out/copy.txt" }, io, dir);
     expect(readFileSync(join(dir, "out/copy.txt"), "utf8")).toBe("hello r2");
   });
@@ -213,7 +213,7 @@ describe("a Cloud app's bucket", () => {
     await getObject(cloud, "a/b.bin", { pipe: true }, io, dir);
     expect([...out[0]!]).toEqual([0, 255, 1]);
     await expect(getObject(cloud, "a/b.bin", { pipe: true, file: "x" }, io, dir)).rejects.toThrow(
-      "--file or --pipe, not both",
+      "Arguments file and pipe are mutually exclusive",
     );
   });
 
@@ -221,12 +221,14 @@ describe("a Cloud app's bucket", () => {
     const dir = temp();
     await putObject(cloud, "p.txt", { pipe: true }, io, dir, stdin);
     expect(new TextDecoder().decode(objects.get("p.txt")!.bytes)).toBe("piped bytes");
-    await expect(putObject(cloud, "p", { pipe: false }, io, dir, stdin)).rejects.toThrow("either --file or --pipe");
+    await expect(putObject(cloud, "p", { pipe: false }, io, dir, stdin)).rejects.toThrow(
+      "Either the --file or --pipe options are required.",
+    );
     await expect(putObject(cloud, "p", { pipe: true, file: "x" }, io, dir, stdin)).rejects.toThrow(
-      "either --file or --pipe",
+      "Arguments file and pipe are mutually exclusive",
     );
     await expect(putObject(cloud, "p", { pipe: false, file: "missing.txt" }, io, dir, stdin)).rejects.toThrow(
-      "missing.txt: no such file",
+      'The file "missing.txt" does not exist.',
     );
   });
 
@@ -242,7 +244,12 @@ describe("a Cloud app's bucket", () => {
     objects.set("gone", { bytes: new Uint8Array(), headers: {} });
     await deleteObject(cloud, "gone", io);
     await deleteObject(cloud, "gone", io);
-    expect(notes).toHaveLength(2);
+    expect(notes).toEqual([
+      'Deleting object "gone" from bucket "FILES".',
+      "Delete complete.",
+      'Deleting object "gone" from bucket "FILES".',
+      "Delete complete.",
+    ]);
     await expect(getObject(cloud, "nope", { pipe: true }, io, dir)).rejects.toThrow(
       "The specified key does not exist.",
     );

@@ -82,7 +82,7 @@ describe("r2 object on a Cloud endpoint", () => {
         env,
       );
       expect(put.code).toBe(0);
-      expect(put.stderr).toContain('Uploaded "img/pic.bin" to "FILES"');
+      expect(put.text).toContain('Creating object "img/pic.bin" in bucket "FILES".\nUpload complete.');
       expect(cloud.objects.get("FILES/img/pic.bin")?.headers).toMatchObject({
         "content-type": "image/png",
         "cache-control": "max-age=60",
@@ -120,12 +120,26 @@ describe("r2 object on a Cloud endpoint", () => {
     });
   });
 
+  test("put accepts Wrangler's --force and -y (they skip a Basin prompt this CLI has no use for)", async () => {
+    await withCloud({}, async (_cloud, env) => {
+      const dir = project();
+      writeFileSync(join(dir, "a.txt"), "x");
+      for (const flag of ["--force", "-y"]) {
+        const put = await cli(dir, ["r2", "object", "put", "FILES/a.txt", "--file", "a.txt", flag], env);
+        expect(put.code, put.stderr).toBe(0);
+      }
+    });
+  });
+
   test("usage mistakes: path shape, a missing source, local mode, an unknown bucket", async () => {
     await withCloud({}, async (cloud, env) => {
       const dir = project();
-      expect((await cli(dir, ["r2", "object", "get", "FILES"], env)).code).toBe(2);
-      expect((await cli(dir, ["r2", "object", "put", "FILES/a"], env)).stderr).toContain("either --file or --pipe");
-      expect((await cli(dir, ["r2", "object", "get", "FILES/a", "--local", "--remote"], env)).code).toBe(2);
+      // Wrangler's exit code for a bad argument is 1.
+      expect((await cli(dir, ["r2", "object", "get", "FILES"], env)).code).toBe(1);
+      expect((await cli(dir, ["r2", "object", "put", "FILES/a"], env)).stderr).toContain(
+        "Either the --file or --pipe options are required.",
+      );
+      expect((await cli(dir, ["r2", "object", "get", "FILES/a", "--local", "--remote"], env)).code).toBe(1);
       expect((await cli(dir, ["r2", "object", "wat"], env)).code).toBe(2);
       const unknown = await cli(dir, ["r2", "object", "get", "OTHER/a", "--pipe"], env);
       expect(unknown.code).toBe(1);
@@ -199,7 +213,7 @@ describe("the Cloud's final data contract", () => {
       writeFileSync(join(dir, "pic.png"), new Uint8Array([137, 80, 78, 71]));
       const put = await cli(dir, ["r2", "object", "put", "FILES/pic.png", "--file", "pic.png"], env);
       expect(put.code, put.stderr).toBe(0);
-      expect(put.stderr).toMatch(/etag "[0-9a-f]{32}"/);
+      expect(put.text).toContain("Upload complete.");
       const response = await fetch(`${cloud.url}/v1/apps/hello/r2/FILES/objects/pic.png`, {
         headers: { authorization: `Bearer ${FAKE_KEY}` },
       });
@@ -209,16 +223,16 @@ describe("the Cloud's final data contract", () => {
       expect(response.headers.get("content-security-policy")).toBe("sandbox");
       expect(response.headers.get("x-object-content-type")).toBe("image/png");
       const get = await cli(dir, ["r2", "object", "get", "FILES/pic.png", "-f", "got.png"], env);
-      expect(get.stderr).toContain("image/png");
-      expect(get.stderr).not.toContain("octet-stream");
+      expect(get.text).toContain("Download complete.");
+      expect(get.text).not.toContain("octet-stream");
       expect([...readFileSync(join(dir, "got.png"))]).toEqual([137, 80, 78, 71]);
       // Stored without a type: the Cloud sends no x-object-content-type, and nothing is invented.
       const piped = await cli(dir, ["r2", "object", "put", "FILES/raw", "--pipe"], env, new Uint8Array([1, 2]));
       expect(piped.code).toBe(0);
       expect(cloud.objects.get("FILES/raw")?.headers["content-type"]).toBeUndefined();
       const raw = await cli(dir, ["r2", "object", "get", "FILES/raw", "-f", "raw.bin"], env);
-      expect(raw.stderr).not.toContain("octet-stream");
-      expect(raw.stderr).toContain("(2 bytes)");
+      expect(raw.text).not.toContain("octet-stream");
+      expect([...readFileSync(join(dir, "raw.bin"))]).toEqual([1, 2]);
     });
   });
 
@@ -242,7 +256,7 @@ describe("the Cloud's final data contract", () => {
             env,
             new Uint8Array([1]),
           );
-          expect(run.code, `${verb} ${path}`).toBe(2);
+          expect(run.code, `${verb} ${path}`).toBe(1);
           expect(run.stderr).toContain(words);
         }
       expect(cloud.calls.filter((call) => call.path.includes("/r2/"))).toEqual([]);
@@ -387,7 +401,7 @@ describe("global flags and unknown options", () => {
     }
   });
 
-  test("an unknown option is refused with exit 2", async () => {
+  test("an unknown option is refused with Wrangler's words and exit 1", async () => {
     await withCloud({}, async (cloud, env) => {
       const dir = project();
       for (const args of [
@@ -396,8 +410,8 @@ describe("global flags and unknown options", () => {
         ["r2", "object", "delete", "FILES/a", "--force"],
       ]) {
         const run = await cli(dir, args, env, new Uint8Array([1]));
-        expect(run.code, args.join(" ")).toBe(2);
-        expect(run.stderr).toContain("unknown option");
+        expect(run.code, args.join(" ")).toBe(1);
+        expect(run.stderr).toContain("Unknown argument");
       }
       expect(cloud.calls.filter((call) => call.path.includes("/r2/"))).toEqual([]);
     });

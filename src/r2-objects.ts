@@ -7,7 +7,7 @@ import { dirname, resolve } from "node:path";
 import { authHeaders, CloudError, explainApiFailure, parseBody } from "./cloud";
 import { dataErrorMessage } from "./data-errors";
 import { isString } from "./json";
-import { dim, ok } from "./style";
+import { unknownArguments } from "./wrangler-output";
 
 const WHERE = "[--local | --remote] [--persist-to <dir>]";
 export const GET_USAGE = `r2 object get <bucket>/<key> [--file <path> | --pipe] ${WHERE}`;
@@ -21,6 +21,8 @@ export class R2UsageError extends Error {
   constructor(
     message: string,
     readonly usage: string,
+    /** Wrangler exits 1 for a bad argument. */
+    readonly exitCode = 1,
   ) {
     super(message);
   }
@@ -70,7 +72,8 @@ export function keyProblem(key: string): string | undefined {
 
 export function parseObjectPath(path: string | undefined, usage: string): ObjectPath {
   const slash = path?.indexOf("/") ?? -1;
-  if (path === undefined || slash <= 0) throw new R2UsageError("the object path must be <bucket>/<key>", usage);
+  if (path === undefined || slash <= 0)
+    throw new R2UsageError(`The object path must be in the form of {bucket}/{key} you provided ${path}`, usage);
   const key = path.slice(slash + 1);
   const problem = keyProblem(key);
   if (problem)
@@ -114,7 +117,7 @@ export function parseObjectArgs(args: readonly string[], usage: string) {
     const value = () => {
       const next = inline ?? args[(index += 1)];
       if (next === undefined || (inline === undefined && next.startsWith("--")))
-        throw new R2UsageError(`${name} needs a value`, usage);
+        throw new R2UsageError(`Not enough arguments following: ${name.replace(/^-+/, "")}`, usage);
       return next;
     };
     switch (name) {
@@ -161,17 +164,22 @@ export function parseObjectArgs(args: readonly string[], usage: string) {
       case "--persist-to":
         flags.persistTo = value();
         break;
+      case "--force":
+      case "-y":
+        break;
       case "--jurisdiction":
       case "-J":
       case "--storage-class":
       case "-s":
         throw new R2UsageError(`${name} is not supported`, usage);
       default:
-        if (arg.startsWith("-")) throw new R2UsageError(`unknown option ${name}`, usage);
+        if (arg.startsWith("-")) throw new R2UsageError(unknownArguments([name]), usage);
         positional.push(arg);
     }
   }
-  if (local && flags.remote) throw new R2UsageError("--local and --remote are mutually exclusive", usage);
+  if (flags.file !== undefined && flags.pipe)
+    throw new R2UsageError("Arguments file and pipe are mutually exclusive", usage);
+  if (local && flags.remote) throw new R2UsageError("Arguments remote and local are mutually exclusive", usage);
   if (flags.persistTo !== undefined && flags.remote)
     throw new R2UsageError("--persist-to is for local storage; drop --remote", usage);
   return { positional, flags };
@@ -203,9 +211,9 @@ export function metadataHeaders(flags: ObjectFlags, fileType: string | undefined
   return headers;
 }
 
+/** `log` is a line on stdout, as Wrangler's logger writes it; `stdout` takes an object's bytes. */
 export type ObjectIo = {
   log(line: string): void;
-  note(line: string): void;
   stdout: { write(bytes: Uint8Array): void };
 };
 
@@ -247,7 +255,9 @@ export async function getObject(
   io: ObjectIo,
   cwd: string,
 ): Promise<void> {
-  if (flags.file !== undefined && flags.pipe) throw new R2UsageError("pass --file or --pipe, not both", GET_USAGE);
+  if (flags.file !== undefined && flags.pipe)
+    throw new R2UsageError("Arguments file and pipe are mutually exclusive", GET_USAGE);
+  if (!flags.pipe) io.log(`Downloading "${key}" from "${target.bucket}".`);
   const response = await target.request("GET", key);
   if (!response.ok) return explain(target, response, "GET", key);
   const bytes = new Uint8Array(await response.arrayBuffer());
@@ -255,14 +265,11 @@ export async function getObject(
     io.stdout.write(bytes);
     return;
   }
+  // Unlike Wrangler, the file is only created once the object is found, so a missing key leaves nothing behind.
   const path = resolve(cwd, flags.file ?? key);
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, bytes);
-  // The response's own content-type is always application/octet-stream; the object's type is x-object-content-type.
-  const type = storedContentType(response.headers);
-  io.note(
-    `${ok(`Downloaded "${key}" from "${target.bucket}"`)} ${dim(`to ${path} (${bytes.byteLength} bytes${type ? `, ${type}` : ""})`)}`,
-  );
+  io.log("Download complete.");
 }
 
 export async function putObject(
@@ -273,13 +280,15 @@ export async function putObject(
   cwd: string,
   readStdin: () => Promise<Uint8Array<ArrayBuffer>>,
 ): Promise<void> {
-  if ((flags.file === undefined) === !flags.pipe)
-    throw new R2UsageError("you must provide either --file or --pipe", PUT_USAGE);
+  if (flags.file !== undefined && flags.pipe)
+    throw new R2UsageError("Arguments file and pipe are mutually exclusive", PUT_USAGE);
+  if (flags.file === undefined && !flags.pipe)
+    throw new R2UsageError("Either the --file or --pipe options are required.", PUT_USAGE);
   let bytes: Uint8Array<ArrayBuffer>;
   let fileType: string | undefined;
   if (flags.file !== undefined) {
     const path = resolve(cwd, flags.file);
-    if (!existsSync(path) || !statSync(path).isFile()) throw new CloudError(`${flags.file}: no such file`);
+    if (!existsSync(path) || !statSync(path).isFile()) throw new CloudError(`The file "${flags.file}" does not exist.`);
     if (statSync(path).size > OBJECT_MAX_BYTES)
       throw new CloudError(
         `${flags.file} is larger than ${OBJECT_MAX_BYTES / 1024 / 1024} MiB, the most an object can be`,
@@ -295,18 +304,19 @@ export async function putObject(
       );
   }
   const headers = metadataHeaders(flags, fileType);
+  io.log(`Creating object "${key}" in bucket "${target.bucket}".`);
   const response = await target.request("PUT", key, { body: bytes, headers });
   if (!response.ok) return explain(target, response, "PUT", key);
-  const answer = parseBody(await response.text().catch(() => ""));
-  const etag = isString(answer?.etag) ? `, etag ${answer.etag}` : "";
-  io.note(`${ok(`Uploaded "${key}" to "${target.bucket}"`)} ${dim(`(${bytes.byteLength} bytes${etag})`)}`);
+  await response.body?.cancel();
+  io.log("Upload complete.");
 }
 
 export async function deleteObject(target: ObjectTarget, key: string, io: ObjectIo): Promise<void> {
+  io.log(`Deleting object "${key}" from bucket "${target.bucket}".`);
   const response = await target.request("DELETE", key);
   if (!response.ok) return explain(target, response, "DELETE", key);
   await response.body?.cancel();
-  io.note(ok(`Deleted "${key}" from "${target.bucket}"`));
+  io.log("Delete complete.");
 }
 
 /**

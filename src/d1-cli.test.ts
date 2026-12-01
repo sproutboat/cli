@@ -11,6 +11,8 @@ import {
   pickBinding,
   localDatabasePath,
   createMigration,
+  executeSql,
+  localRunner,
   type D1Io,
 } from "./d1-cli";
 
@@ -56,7 +58,7 @@ async function cli(
   return { code, stdout, stderr };
 }
 
-const quiet: D1Io = { log: () => {}, note: () => {}, interactive: false, confirm: async () => true };
+const quiet: D1Io = { log: () => {}, interactive: false, tty: false, confirm: async () => true };
 
 describe("arguments and config", () => {
   test("flags: values, =values, booleans and refusals", () => {
@@ -70,10 +72,10 @@ describe("arguments and config", () => {
       remote: true,
       account: "acme",
     });
-    expect(() => parseD1Flags(["--local", "--remote"], usage)).toThrow("not both");
+    expect(() => parseD1Flags(["--local", "--remote"], usage)).toThrow("at the same time");
     expect(() => parseD1Flags(["--remote", "--persist-to", "x"], usage)).toThrow("local database");
     expect(() => parseD1Flags(["--command"], usage)).toThrow("needs a value");
-    expect(() => parseD1Flags(["--wat"], usage)).toThrow("unknown option --wat");
+    expect(() => parseD1Flags(["--wat"], usage)).toThrow("Unknown argument: wat");
   });
 
   test("migrations_dir is a CLI field: validated, then hidden from the shared schema", () => {
@@ -127,15 +129,64 @@ describe("local database", () => {
       "DB",
       "--command",
       "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO t (name) VALUES ('a;b'); SELECT * FROM t",
+      "--json",
     ]);
     expect(run.code).toBe(0);
+    // --json is only the JSON, and a local result carries the duration alone, as Wrangler's does.
     const results = JSON.parse(run.stdout);
     expect(results).toHaveLength(3);
-    expect(results[1].meta).toMatchObject({ changes: 1, last_row_id: 1 });
+    expect(results[1].meta).toEqual({ duration: expect.any(Number) });
     expect(results[2]).toMatchObject({ success: true, results: [{ id: 1, name: "a;b" }] });
     expect(readdirSync(join(dir, ".sproutboat/dev/d1"))).toContain("DB.sqlite");
-    expect(run.stderr).toContain("Executing on local database");
-    expect(run.stderr).toContain("--remote");
+    expect(run.stderr).not.toContain("Executing");
+    const plain = await cli(dir, ["d1", "execute", "DB", "--command", "SELECT 1 AS one"]);
+    expect(plain.stdout).toContain(
+      "Resource location: local \n\nUse --remote if you want to access the remote instance.",
+    );
+    expect(plain.stdout).toContain("🌀 Executing on local database DB (DB) from .sproutboat/dev/d1:");
+    expect(plain.stdout).toContain("🚣 1 command executed successfully.");
+  });
+
+  test("under --json an error is JSON on stdout after a blank line, with exit 1 and nothing on stderr", async () => {
+    const dir = project();
+    const bad = await cli(dir, ["d1", "execute", "DB", "--command", "SELECT nope FROM nowhere", "--json"]);
+    expect(bad.code).toBe(1);
+    expect(bad.stdout.startsWith("\n{")).toBe(true);
+    expect(JSON.parse(bad.stdout)).toEqual({ error: { text: "no such table: nowhere" } });
+    expect(bad.stderr).not.toContain("✗");
+    const missing = await cli(dir, ["d1", "execute", "DB", "--json"]);
+    expect(JSON.parse(missing.stdout).error.text).toStartWith("Missing required option --command or --file.");
+  });
+
+  test("in a terminal the results are Wrangler's table, one per result with rows", async () => {
+    const dir = project();
+    const lines: string[] = [];
+    const io: D1Io = { log: (line) => lines.push(line), interactive: true, tty: true, confirm: async () => true };
+    const runner = localRunner(join(dir, "tty.sqlite"));
+    const sql =
+      "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO t (name) VALUES ('a'), (NULL); SELECT * FROM t";
+    await executeSql({
+      flags: { json: false, local: false, remote: false, yes: false, command: sql },
+      runner,
+      target: { name: "DB", id: "DB", directory: ".sproutboat/dev/d1" },
+      remote: false,
+      io,
+      cwd: dir,
+    });
+    expect(lines).toEqual([
+      "🌀 Executing on local database DB (DB) from .sproutboat/dev/d1:",
+      "🌀 To execute on your remote database, add a --remote flag to your sproutboat command.",
+      "🚣 3 commands executed successfully.",
+      [
+        "┌────┬──────┐",
+        "│ id │ name │",
+        "├────┼──────┤",
+        "│ 1  │ a    │",
+        "├────┼──────┤",
+        "│ 2  │ null │",
+        "└────┴──────┘",
+      ].join("\n"),
+    ]);
   });
 
   test("--file runs a script, and a failure rolls the whole script back", async () => {
@@ -152,23 +203,25 @@ describe("local database", () => {
       "DB",
       "--command",
       "SELECT name FROM sqlite_master WHERE name IN ('a','b')",
+      "--json",
     ]);
     expect(JSON.parse(after.stdout)[0].results).toEqual([{ name: "a" }]);
     expect((await cli(dir, ["d1", "execute", "DB", "--file", "missing.sql"])).stderr).toContain(
-      "missing.sql: no such file",
+      'Unable to read SQL text file "missing.sql"',
     );
   });
 
   test("it needs exactly one of --command and --file, and a binding the project has", async () => {
     const dir = project();
-    expect((await cli(dir, ["d1", "execute", "DB"])).code).toBe(2);
+    // Wrangler's exit code for all of these is 1.
+    expect((await cli(dir, ["d1", "execute", "DB"])).code).toBe(1);
     const both = await cli(dir, ["d1", "execute", "DB", "--command", "SELECT 1", "--file", "x.sql"]);
-    expect(both.code).toBe(2);
-    expect(both.stderr).toContain("either --command or --file");
+    expect(both.code).toBe(1);
+    expect(both.stderr).toContain("can't provide both --command and --file");
     const miss = await cli(dir, ["d1", "execute", "OTHER", "--command", "SELECT 1"]);
     expect(miss.code).toBe(1);
-    expect(miss.stderr).toContain('no D1 binding "OTHER" in the config (it has: DB)');
-    expect((await cli(dir, ["d1", "execute", "--command", "SELECT 1"])).code).toBe(2);
+    expect(miss.stderr).toContain("Couldn't find a D1 DB with the name or binding 'OTHER'");
+    expect((await cli(dir, ["d1", "execute", "--command", "SELECT 1"])).code).toBe(1);
     expect((await cli(dir, ["d1", "migrations"])).code).toBe(2);
   });
 
@@ -206,6 +259,7 @@ describe("local database", () => {
       "DB",
       "--command",
       "SELECT name FROM d1_migrations ORDER BY id; SELECT email FROM users",
+      "--json",
     ]);
     const [applied, users] = JSON.parse(rows.stdout);
     expect(applied.results).toEqual([{ name: "0001_create_users.sql" }, { name: "0002_add_email.sql" }]);
@@ -234,6 +288,7 @@ describe("local database", () => {
       "DB",
       "--command",
       "SELECT name FROM d1_migrations; SELECT count(*) AS n FROM t; SELECT name FROM sqlite_master WHERE name = 'never'",
+      "--json",
     ]);
     const [names, count, never] = JSON.parse(state.stdout);
     expect(names.results).toEqual([{ name: "0001_ok.sql" }]);
@@ -274,6 +329,7 @@ describe("remote database on a Cloud endpoint", () => {
           "--remote",
           "--command",
           "CREATE TABLE t (x); INSERT INTO t VALUES (1); SELECT x FROM t",
+          "--json",
         ],
         env,
       );
@@ -283,7 +339,13 @@ describe("remote database on a Cloud endpoint", () => {
         true,
       );
       expect(cloud.d1Requests[0]).toMatchObject({ transaction: true });
-      expect(run.stderr).not.toContain("--remote for the deployed app");
+      const plain = await cli(dir, ["d1", "execute", "DB", "--remote", "--command", "SELECT 1 AS one"], env);
+      expect(plain.stdout).toContain("Resource location: remote \n\n");
+      expect(plain.stdout).toContain("🌀 Executing on remote database DB (DB):");
+      expect(plain.stdout).toContain(
+        "🌀 To execute on your local development database, remove the --remote flag from your sproutboat command.",
+      );
+      expect(plain.stdout).toMatch(/🚣 Executed 1 command in \d+\.\d\dms/);
       // Nothing touched the local database.
       expect(() => readdirSync(join(dir, ".sproutboat/dev/d1"))).toThrow();
     });
@@ -295,15 +357,15 @@ describe("remote database on a Cloud endpoint", () => {
       for (const url of [["--api-url", cloud.url], [`--api-url=${cloud.url}`]]) {
         const run = await cli(
           project(),
-          ["d1", "execute", "DB", "--remote", "--command", "SELECT 1 AS one", ...url],
+          ["d1", "execute", "DB", "--remote", "--command", "SELECT 1 AS one", "--json", ...url],
           env,
         );
         expect(run.code).toBe(0);
         expect(JSON.parse(run.stdout)[0].results).toEqual([{ one: 1 }]);
       }
       const typo = await cli(project(), ["d1", "execute", "DB", "--remote", "--comand", "SELECT 1"], env);
-      expect(typo.code).toBe(2);
-      expect(typo.stderr).toContain("unknown option --comand (did you mean --command?)");
+      expect(typo.code).toBe(1);
+      expect(typo.stderr).toContain("Unknown argument: comand");
       const stray = await cli(project(), ["d1", "migrations", "create", "DB", "users", "--remote"], env);
       expect(stray.code).toBe(2);
       expect(stray.stderr).toContain("unknown option --remote");

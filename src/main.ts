@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { mkdir, open, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { existsSync, rmSync } from "node:fs";
 import { isIP } from "node:net";
 import { basename, dirname, relative, resolve } from "node:path";
@@ -150,6 +150,7 @@ import {
   type ObjectTarget,
 } from "./r2-objects";
 import { localKvBinding, localKvBulk, localKvKey, localObjectTarget, openLocalStore, type KvIo } from "./local-storage";
+import { resourceLocation, unknownArguments } from "./wrangler-output";
 import {
   cloudNoVersions,
   DeploymentsUsageError,
@@ -262,9 +263,9 @@ function fail(message: string): never {
 
 /** The command was invoked wrong (missing or unknown arg). Exit 2, the getopt convention, so scripts can tell it from a
  * failure. `usage` is the grammar line without the `usage: ` prefix. */
-function usageError(what: string, usage: string): never {
+function usageError(what: string, usage: string, exitCode = 2): never {
   console.error(`${rose("✗")} ${what}\n  ${dim(`usage: sproutboat ${usage}`)}`);
-  process.exit(2);
+  process.exit(exitCode);
 }
 
 function locate(directory?: string) {
@@ -1694,6 +1695,23 @@ async function confirmOnTerminal(question: string): Promise<boolean> {
 }
 
 /** `d1 execute` and `d1 migrations create | list | apply`: the local dev database unless --remote, as in Wrangler. */
+/** `d1 execute` names a database it cannot find as Wrangler does; the migrations commands keep their own sentence. */
+function pickD1(
+  config: SproutboatConfig,
+  database: string,
+  names: Record<string, string>,
+  sub: string,
+  configFile: string,
+) {
+  try {
+    return pickBinding(config, database, names);
+  } catch (error) {
+    if (sub === "execute" && error instanceof CloudError)
+      throw new CloudError(`Couldn't find a D1 DB with the name or binding '${database}' in your ${configFile} file.`);
+    throw error;
+  }
+}
+
 async function d1Contents(args: string[]) {
   const area = args.shift()!;
   let sub = "execute";
@@ -1710,28 +1728,47 @@ async function d1Contents(args: string[]) {
     sub === "execute" ? EXECUTE_USAGE : sub === "create" ? CREATE_USAGE : sub === "list" ? LIST_USAGE : APPLY_USAGE;
   let parsed: ReturnType<typeof parseD1Flags>;
   try {
-    parsed = parseD1Flags(args, usage);
+    parsed = parseD1Flags(args, usage, sub === "execute");
   } catch (error) {
-    if (error instanceof D1UsageError) return usageError(error.message, error.usage);
+    if (error instanceof D1UsageError) return usageError(error.message, error.usage, sub === "execute" ? 1 : 2);
     throw error;
   }
   const { positional, flags } = parsed;
   const [database, message] = positional;
-  if (!database) usageError(`${sub === "execute" ? "d1 execute" : `d1 migrations ${sub}`}: missing <database>`, usage);
+  // Wrangler exits 1 for a bad argument of `d1 execute`; the migrations commands keep this CLI's 2.
+  if (!database && sub === "execute") usageError("Not enough non-option arguments: got 0, need at least 1", usage, 1);
+  if (!database) usageError(`d1 migrations ${sub}: missing <database>`, usage);
   if (sub === "create" && (!message || positional.length > 2))
     usageError("d1 migrations create: missing <name>", usage);
-  if (sub !== "create" && positional.length > 1) usageError(`unexpected argument "${positional[1]}"`, usage);
+  if (sub !== "create" && positional.length > 1)
+    usageError(
+      sub === "execute" ? `Unknown argument: ${positional[1]}` : `unexpected argument "${positional[1]}"`,
+      usage,
+      sub === "execute" ? 1 : 2,
+    );
   if (sub === "create" && (flags.local || flags.remote))
     usageError("d1 migrations create works on files only; drop --local and --remote", usage);
 
+  // Wrangler's location line comes first, and --json leaves it out.
+  if (sub === "execute" && !flags.json) process.stdout.write(resourceLocation(flags.remote && !flags.local));
   const project = await readProjectConfig();
-  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const io: D1Io = {
     log: (line) => console.log(line),
-    note: (line) => console.error(line),
-    interactive,
+    interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    tty: Boolean(process.stdout.isTTY),
     confirm: confirmOnTerminal,
   };
+  if (sub === "execute" && flags.json) {
+    // As in Wrangler an error under --json is JSON on stdout (after a blank line), and stderr stays empty.
+    try {
+      await d1Run();
+    } catch (error) {
+      if (!(error instanceof CloudError)) throw error;
+      console.log(`\n${JSON.stringify({ error: { text: error.message } }, null, 2)}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
   try {
     await guard(() => d1Run());
   } catch (error) {
@@ -1740,7 +1777,7 @@ async function d1Contents(args: string[]) {
   }
 
   async function d1Run() {
-    const binding = pickBinding(project.config, database!, project.d1Names);
+    const binding = pickD1(project.config, database!, project.d1Names, sub, project.configFile);
     const dir = resolve(
       project.directory,
       project.migrationsDirs[binding.binding] ?? project.migrationsDir ?? DEFAULT_MIGRATIONS_DIR,
@@ -1749,6 +1786,8 @@ async function d1Contents(args: string[]) {
       await createMigration(dir, message!, io);
       return;
     }
+    if (sub === "execute" && flags.local && flags.remote && (flags.command || flags.file !== undefined))
+      throw new CloudError("Error: can't use --local and --remote at the same time");
     let runner: Runner;
     if (flags.remote) {
       const { apiUrl: targetUrl } = await resolveApiUrl();
@@ -1773,8 +1812,21 @@ async function d1Contents(args: string[]) {
     } else {
       runner = localRunner(localDatabasePath(project.directory, binding, flags.persistTo));
     }
-    if (sub === "execute") await executeSql({ flags, runner, remote: flags.remote, io, cwd: process.cwd() });
-    else if (sub === "list") await listMigrations(runner, dir, io);
+    if (sub === "execute") {
+      const id = binding.resourceId ?? binding.binding;
+      const directory = relative(
+        process.cwd(),
+        dirname(localDatabasePath(project.directory, binding, flags.persistTo)),
+      );
+      await executeSql({
+        flags,
+        runner,
+        target: { name: database!, id, directory },
+        remote: flags.remote,
+        io,
+        cwd: process.cwd(),
+      });
+    } else if (sub === "list") await listMigrations(runner, dir, io);
     else await applyMigrations(runner, dir, io);
   }
 }
@@ -1791,7 +1843,12 @@ async function r2Object(args: string[]) {
   const usage = sub === "get" ? R2_GET_USAGE : sub === "put" ? R2_PUT_USAGE : R2_DELETE_USAGE;
   try {
     const { positional, flags } = parseObjectArgs(args, usage);
-    if (positional.length > 1) usageError(`unexpected argument "${positional[1]}"`, usage);
+    if (positional.length > 1) usageError(`Unknown argument: ${positional[1]}`, usage, 1);
+    if (positional.length === 0) usageError("Not enough non-option arguments: got 0, need at least 1", usage, 1);
+    if (sub === "put" && flags.file === undefined && !flags.pipe)
+      usageError("Either the --file or --pipe options are required.", usage, 1);
+    // Wrangler's location line comes before the object path is checked, and is left out when the bytes go through a pipe.
+    if (!(flags.pipe && sub !== "delete")) process.stdout.write(resourceLocation(flags.remote === true));
     const { bucket, key } = parseObjectPath(positional[0], usage);
     const project = await readProjectConfig();
     const app = project.config.name;
@@ -1804,7 +1861,6 @@ async function r2Object(args: string[]) {
       );
     const io = {
       log: (line: string) => console.log(line),
-      note: (line: string) => console.error(line),
       stdout: { write: (bytes: Uint8Array) => void process.stdout.write(bytes) },
     };
     const run = (target: ObjectTarget) =>
@@ -1832,7 +1888,6 @@ async function r2Object(args: string[]) {
         persistTo: flags.persistTo,
       });
       try {
-        console.error(dim(`Resource location: local (${store.directory}); --remote for the Cloud`));
         await run(localObjectTarget(store, app, bucket));
       } finally {
         store.close();
@@ -1845,7 +1900,7 @@ async function r2Object(args: string[]) {
     const credentials = await guard(() => cloudCredentials(targetUrl, flags.account ?? project.account));
     await run(cloudTarget(credentials.apiUrl, credentials.token, app, bucket));
   } catch (error) {
-    if (error instanceof R2UsageError) usageError(error.message, error.usage);
+    if (error instanceof R2UsageError) usageError(error.message, error.usage, error.exitCode);
     throw error;
   }
 }
@@ -1860,7 +1915,7 @@ async function storageRoute(product: StorageName, args: string[]) {
   try {
     route = routeStorage(product, args);
   } catch (error) {
-    if (error instanceof StorageUsageError) return usageError(error.message, error.usage);
+    if (error instanceof StorageUsageError) return usageError(error.message, error.usage, error.exitCode);
     throw error;
   }
   if (route.kind === "passthrough") return route.handler === "d1-contents" ? d1Contents(args) : r2Object(args);
@@ -1875,38 +1930,6 @@ function option(args: string[], name: string): string | undefined {
   return index >= 0 ? args[index + 1] : undefined;
 }
 
-async function writeAtomic(
-  path: string,
-  chunks: AsyncIterable<string> | readonly string[],
-  overwrite: boolean,
-): Promise<void> {
-  const destination = resolve(path);
-  if (!overwrite && (await Bun.file(destination).exists())) fail(`${path} already exists; pass --force to replace it`);
-  await mkdir(dirname(destination), { recursive: true });
-  const temporary = `${destination}.tmp-${process.pid}-${Date.now()}`;
-  const cleanup = () => {
-    try {
-      rmSync(temporary, { force: true });
-    } catch {
-      /* best effort during process shutdown */
-    }
-  };
-  process.once("exit", cleanup);
-  const file = await open(temporary, "wx", 0o600);
-  try {
-    for await (const chunk of chunks) await file.write(chunk);
-    await file.sync();
-    await file.close();
-    await rename(temporary, destination);
-    process.off("exit", cleanup);
-  } catch (error) {
-    await file.close().catch(() => undefined);
-    cleanup();
-    process.off("exit", cleanup);
-    throw error;
-  }
-}
-
 /** The first argument that is neither a flag nor a flag's value, removed from `args`. */
 function takePositional(args: string[]): string | undefined {
   const at = positionalIndexes(args)[0];
@@ -1915,24 +1938,25 @@ function takePositional(args: string[]): string | undefined {
 
 /**
  * `kv key | bulk` without `--remote`: local dev storage, the files `sproutboat dev` keeps (local-storage.ts). No credentials
- * are read and no endpoint is called. The namespace has to be a `kv_namespaces` binding of the project in the current directory.
+ * are read and no endpoint is called. The namespace has to be a `kv_namespaces` binding of the project in the current
+ * directory. Output is Wrangler 4.170.0's (wrangler-output.ts).
  */
 async function kvContentsLocal(route: KvContents): Promise<void> {
   const args = [...route.args];
   const verb = args.shift();
   const project = await readProjectConfig();
   const io: KvIo = {
+    write: (bytes) => void process.stdout.write(bytes),
     log: (line) => console.log(line),
-    note: (line) => console.error(line),
-    writeFile: (path, parts, force) => writeAtomic(path, parts, force),
-    readText: (path) => readFile(resolve(path), "utf8"),
-    stdinText: () => Bun.stdin.text(),
+    warn: (line) => console.error(line),
+    readFile: (path) => readFile(resolve(path)),
+    interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    confirm: confirmOnTerminal,
   };
   await guard(async () => {
     const ns = localKvBinding(project.config, route.selector);
     const store = openLocalStore({ projectDir: project.directory, config: project.config, persistTo: route.persistTo });
     try {
-      console.error(dim(`Resource location: local (${store.directory}); --remote for the Cloud`));
       if (route.area === "key") {
         if (verb === "delete" || verb === "put" || verb === "get" || verb === "list")
           await localKvKey(store, ns, verb, args, io, { option, takePositional });
@@ -1940,11 +1964,11 @@ async function kvContentsLocal(route: KvContents): Promise<void> {
         const input = takePositional(args);
         if (!input || (verb !== "get" && verb !== "put" && verb !== "delete"))
           usageError(
-            "kv bulk: expected an operation, a namespace and a JSON file",
+            "Not enough non-option arguments: got 0, need at least 1",
             "kv bulk <get | put | delete> <file> --binding <BINDING>",
+            1,
           );
-        if (verb === "delete" && !args.includes("--yes")) fail("bulk deletion requires --yes");
-        await localKvBulk(store, ns, verb, input, args, io, option);
+        await localKvBulk(store, ns, verb, input, args, io);
       }
     } finally {
       store.close();
@@ -2130,7 +2154,17 @@ if (globals.apiUrl !== undefined) {
 // What each command accepts: an unknown flag is an error, `--flag=value` becomes `--flag value`, and a URL is never
 // read as a project directory (options.ts).
 const checked = checkOptions(command, args);
-if ("error" in checked) usageError(`${command}: ${checked.error}`, usageOf(command));
+if ("error" in checked) {
+  // Wrangler's own words and exit code for the commands that print what it prints (wrangler-output.ts).
+  const operation = ["get", "put", "delete"].includes(args[1] ?? "");
+  const wrangler =
+    (command === "kv" &&
+      ((args[0] === "key" && (operation || args[1] === "list")) || (args[0] === "bulk" && operation))) ||
+    (command === "r2" && args[0] === "object" && operation) ||
+    (command === "d1" && args[0] === "execute");
+  if (wrangler && checked.flag !== undefined) usageError(unknownArguments([checked.flag]), usageOf(command), 1);
+  usageError(`${command}: ${checked.error}`, usageOf(command));
+}
 args.splice(0, args.length, ...checked.args);
 
 // A local log needs no network: skip the version check for it (#268).
