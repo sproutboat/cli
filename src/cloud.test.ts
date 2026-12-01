@@ -112,8 +112,8 @@ describe("credentials", () => {
       team: undefined,
       teams: {},
     });
-    await saveToken("https://old.test", "t2", "community");
-    expect((await savedProfile("https://old.test"))?.kind).toBe("community");
+    await saveToken("https://old.test", "t2", "cloud");
+    expect((await savedProfile("https://old.test"))?.kind).toBe("cloud");
   });
 
   test.skipIf(platform() !== "darwin")(
@@ -181,7 +181,7 @@ describe("device login", () => {
     const other = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("nope", { status: 404 }) });
     try {
       expect(await detectKind(cloud.url)).toBe("cloud");
-      expect(await detectKind(`http://127.0.0.1:${other.port}`)).toBe("community");
+      await expect(detectKind(`http://127.0.0.1:${other.port}`)).rejects.toThrow("is not a Sproutboat Cloud endpoint");
     } finally {
       cloud.stop();
       other.stop(true);

@@ -7,15 +7,22 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// Two Community control planes; each knows one user.
+// Two Sproutboat Clouds; each knows one team (named after the user here).
 const serve = (username: string) =>
   Bun.serve({
     port: 0,
     fetch(request) {
       const url = new URL(request.url);
-      if (url.pathname === "/api/account")
-        return request.headers.get("x-api-key") === `${username}-token`
-          ? Response.json({ profile: { username }, user: { email: `${username}@example.com` } })
+      if (url.pathname === "/v1/config") return Response.json({ ingress: { domain: "example.test" } });
+      if (url.pathname === "/v1/keys/self" && request.method === "DELETE") return new Response(null, { status: 204 });
+      if (url.pathname === "/v1/whoami")
+        return request.headers.get("authorization") === `Bearer ${username}-token`
+          ? Response.json({
+              organization: "org_1",
+              organization_slug: username,
+              organization_name: username,
+              key: { id: "k1", name: "CLI" },
+            })
           : new Response("no", { status: 401 });
       return new Response("not found", { status: 404 });
     },
@@ -46,7 +53,7 @@ beforeAll(async () => {
     JSON.stringify({
       version: 1,
       activeApiUrl: A,
-      profiles: { [A]: { token: "alice-token", kind: "community" }, [B]: { token: "bob-token", kind: "community" } },
+      profiles: { [A]: { token: "alice-token", kind: "cloud" }, [B]: { token: "bob-token", kind: "cloud" } },
     }),
   );
 });
@@ -82,7 +89,7 @@ test("whoami names the profile and the endpoint, and an old login is the default
   expect(result.code).toBe(0);
   expect(result.stdout).toContain("profile   default  (active profile)");
   expect(result.stdout).toContain(`endpoint  ${A}  (profile default)`);
-  expect(result.stdout).toContain("account   alice");
+  expect(result.stdout).toContain("team      alice");
 });
 
 test("--profile picks another stored login, before or after the command", async () => {
@@ -94,21 +101,21 @@ test("--profile picks another stored login, before or after the command", async 
     const result = await cli(args);
     expect(result.stdout).toContain(`profile   ${BOB}  (--profile)`);
     expect(result.stdout).toContain(`endpoint  ${B}`);
-    expect(result.stdout).toContain("account   bob");
+    expect(result.stdout).toContain("team      bob");
   }
 });
 
 test("SPROUTBOAT_PROFILE picks one, and --profile beats it", async () => {
-  expect((await cli(["whoami"], { SPROUTBOAT_PROFILE: BOB })).stdout).toContain("account   bob");
+  expect((await cli(["whoami"], { SPROUTBOAT_PROFILE: BOB })).stdout).toContain("team      bob");
   const flag = await cli(["whoami", "--profile", "default"], { SPROUTBOAT_PROFILE: BOB });
-  expect(flag.stdout).toContain("account   alice");
+  expect(flag.stdout).toContain("team      alice");
 });
 
 test("--api-url beats SPROUTBOAT_PROFILE and finds the stored login for that endpoint", async () => {
   const result = await cli(["whoami", "--api-url", B], { SPROUTBOAT_PROFILE: "default" });
   expect(result.stdout).toContain(`endpoint  ${B}  (--api-url)`);
   expect(result.stdout).toContain(`profile   ${BOB}  (the stored login for this endpoint)`);
-  expect(result.stdout).toContain("account   bob");
+  expect(result.stdout).toContain("team      bob");
 });
 
 test("a profile and an endpoint that disagree fail instead of picking one", async () => {
@@ -127,7 +134,7 @@ test("deploy says which profile and endpoint it uses before it builds, and refus
   const unknown = await cli(["deploy", "--profile", "nope", project, "--dry-run"]);
   expect(unknown.code).toBe(1);
   expect(unknown.stdout).not.toContain("Building");
-  const result = await cli(["deploy", project, "--profile", BOB, "--dry-run", "--artifact", join(root, "missing")]);
+  const result = await cli(["deploy", project, "--profile", BOB, "--dry-run"]);
   expect(result.stdout.split("\n").slice(0, 2)).toEqual([
     `profile   ${BOB}  (--profile)`,
     `endpoint  ${B}  (profile ${BOB})`,
@@ -139,7 +146,7 @@ test("profile list marks the default; profile use changes it for later commands"
   expect(listed.stdout).toContain(`* default`);
   expect(listed.stdout).toContain(`  ${BOB}`);
   expect((await cli(["profile", "use", BOB])).code).toBe(0);
-  expect((await cli(["whoami"])).stdout).toContain("account   bob");
+  expect((await cli(["whoami"])).stdout).toContain("team      bob");
   expect((await cli(["profile", "use", "default"])).code).toBe(0);
   expect((await cli(["profile", "use", "nope"])).code).toBe(1);
 });
@@ -147,17 +154,16 @@ test("profile list marks the default; profile use changes it for later commands"
 test("login --profile makes a new profile and leaves the default alone", async () => {
   const result = await cli(["login", "--profile", "ci", "--api-url", B, "--token", "bob-token"]);
   expect(result.code).toBe(0);
-  expect(result.stdout).toContain('stored as the profile "ci"');
-  expect(result.stdout).toContain('the default profile stays "default"');
+  expect(result.stdout).toContain(`saved the key for bob on ${B}`);
   const file = JSON.parse(await readFile(join(configDir, "sproutboat", "credentials.json"), "utf8"));
   expect(file.version).toBe(1);
   expect(file.activeApiUrl).toBe(A);
   const names = JSON.parse(await readFile(join(configDir, "sproutboat", "profiles.json"), "utf8"));
   expect(names.activeProfile).toBe("default");
   expect(names.profiles.ci.endpoint).toBe(B);
-  expect((await cli(["whoami", "--profile", "ci"])).stdout).toContain("account   bob");
+  expect((await cli(["whoami", "--profile", "ci"])).stdout).toContain("team      bob");
   const out = await cli(["logout", "--profile", "ci"]);
-  expect(out.stdout).toContain("forgot the credential");
+  expect(out.stdout).toContain("logged out of bob");
 });
 
 test("-v and --version print the version wherever they are", async () => {

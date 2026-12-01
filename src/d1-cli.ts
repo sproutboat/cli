@@ -195,13 +195,11 @@ export function localRunner(path: string): Runner {
 
 export type Reply = { status: number; body?: JsonObject; headers?: Headers };
 
-/** A remote database through `send`. A Community control plane has no such route: its 404 becomes "not supported on
- * self-hosted Community yet". */
+/** A remote database through `send`. */
 export function remoteRunner(options: {
   label: string;
   project: string;
   binding: string;
-  community: boolean;
   send: (body: { statements: Statement[]; transaction: true }) => Promise<Reply>;
 }): Runner {
   const { project, binding } = options;
@@ -212,10 +210,6 @@ export function remoteRunner(options: {
       const body = reply.body;
       const message = isString(body?.error) ? body.error : `HTTP ${reply.status}`;
       if (reply.status === 404) {
-        if (options.community)
-          throw new CloudError(
-            "remote D1 queries are not supported on self-hosted Community yet (this endpoint has no D1 route); use --local, or a Sproutboat Cloud endpoint",
-          );
         if (body?.reason === "no-database")
           throw new CloudError(
             `${project} has no D1 database "${binding}" on its host yet; a database exists once the deployed app has used it`,

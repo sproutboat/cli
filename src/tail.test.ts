@@ -290,9 +290,18 @@ test("sproutboat tail streams NDJSON through the real command and exits 0 on SIG
     hostname: "127.0.0.1",
     port: 0,
     fetch(req) {
-      if (req.headers.get("x-api-key") !== "test-token") return new Response("unauthorized", { status: 401 });
       const url = new URL(req.url);
-      if (url.pathname !== "/api/projects/tail-test/tail") return new Response("nope", { status: 404 });
+      if (url.pathname === "/v1/config") return Response.json({ ingress: { domain: "example.test" } });
+      if (url.pathname === "/v1/whoami")
+        return Response.json({
+          organization: "org_1",
+          organization_slug: "acme",
+          organization_name: "acme",
+          key: { id: "k", name: "CLI" },
+        });
+      if (req.headers.get("authorization") !== "Bearer test-token")
+        return new Response("unauthorized", { status: 401 });
+      if (url.pathname !== "/v1/apps/tail-test/tail") return new Response("nope", { status: 404 });
       // Echo the filters back through the event so the test can see what the CLI sent.
       return sseResponse([{ type: "ready" }, { type: "event", event: request({ scriptName: url.search }) }]);
     },

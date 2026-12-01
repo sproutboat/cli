@@ -1,4 +1,5 @@
 import { withoutNotice } from "./test-notice";
+import { FAKE_KEY, startFakeCloud } from "./cloud-fake";
 import { CURRENT_COMPAT_DATE } from "./wrangler-config";
 import { PROCESS_GLOBAL_DATE } from "./bundle";
 import { expect, test } from "bun:test";
@@ -8,20 +9,7 @@ import { join } from "node:path";
 
 test("management commands work without application source or build artifacts", async () => {
   const directory = await mkdtemp(join(tmpdir(), "sb-management-"));
-  const requests: string[] = [];
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(request) {
-      const path = new URL(request.url).pathname;
-      requests.push(`${request.method} ${path}`);
-      if (request.headers.get("x-api-key") !== "test-token") return new Response("unauthorized", { status: 401 });
-      if (path.endsWith("/activate")) return Response.json({ url: "https://example.test" });
-      if (path.includes("/logs/")) return new Response("example log\n");
-      if (path.endsWith("/v1")) return Response.json({ id: "v1", active: true });
-      return Response.json([{ id: "v1", artifact: "artifact", deployedAt: "2026-09-09", active: true }]);
-    },
-  });
+  const cloud = startFakeCloud({ appExists: true });
   try {
     await writeFile(
       join(directory, "sproutboat.jsonc"),
@@ -32,17 +20,18 @@ test("management commands work without application source or build artifacts", a
       }),
     );
     for (const args of [
+      ["deployments", "list"],
+      ["deployments", "status"],
+      ["secrets", "list"],
       ["versions", "list"],
-      ["versions", "view", "v1"],
       ["rollback", "v1"],
-      ["tail", "--recent"],
-      ["tail", "--sprout"],
     ]) {
-      const child = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), ...args, directory], {
+      const child = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), ...args], {
+        cwd: directory,
         env: {
           ...process.env,
-          SPROUTBOAT_API_URL: `http://127.0.0.1:${server.port}`,
-          SPROUTBOAT_TOKEN: "test-token",
+          SPROUTBOAT_API_URL: cloud.url,
+          SPROUTBOAT_TOKEN: FAKE_KEY,
           SPROUTBOAT_NO_UPDATE_CHECK: "1",
         },
         stdout: "pipe",
@@ -55,31 +44,21 @@ test("management commands work without application source or build artifacts", a
           new Response(child.stdout).text(),
           new Response(child.stderr).text(),
         ]);
-        expect({ command: args.join(" "), code, stderr: withoutNotice(stderr) }).toEqual({
+        // versions and rollback answer that a Cloud has none (exit 1); the others read what the Cloud holds.
+        const refused = args[0] === "versions" || args[0] === "rollback";
+        expect({ command: args.join(" "), code, stderr: refused ? "" : withoutNotice(stderr) }).toEqual({
           command: args.join(" "),
-          code: 0,
+          code: refused ? 1 : 0,
           stderr: "",
         });
-        expect(stdout.length).toBeGreaterThan(0);
+        expect(refused ? stderr : stdout).not.toBe("");
       } finally {
         clearTimeout(timeout);
         child.kill();
       }
     }
-    expect(requests).toEqual([
-      "GET /v1/config", // `versions` and `rollback` ask which kind of control plane this is: a Cloud has no version history, so it answers without a request
-      "GET /api/projects/management-test/deployments",
-      "GET /v1/config",
-      "GET /api/projects/management-test/deployments/v1",
-      "GET /v1/config",
-      "POST /api/projects/management-test/deployments/v1/activate",
-      "GET /v1/config", // `tail` asks which kind of control plane this is (a Cloud has its own routes), then takes the Community ones
-      "GET /api/projects/management-test/logs/recent",
-      "GET /v1/config",
-      "GET /api/projects/management-test/logs/sprout",
-    ]);
   } finally {
-    server.stop(true);
+    cloud.stop();
     await rm(directory, { recursive: true, force: true });
   }
 }, 30000);
@@ -125,11 +104,25 @@ test("init scaffolds a wrangler.jsonc with the current compatibility date, and t
 // could disagree about which endpoint an unrelated project would target.
 test("login to a second endpoint keeps whoami reporting the first, with the source", async () => {
   const configDirectory = await mkdtemp(join(tmpdir(), "sb-login-"));
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch: () => Response.json({ profile: { username: "prod-account" }, user: { email: "prod@example.test" } }),
-  });
+  const cloudOf = (slug: string) =>
+    Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path === "/v1/config") return Response.json({ ingress: { domain: "example.test" } });
+        if (path === "/v1/whoami")
+          return Response.json({
+            organization: "org_1",
+            organization_slug: slug,
+            organization_name: slug,
+            key: { id: "k", name: "CLI" },
+          });
+        return new Response("not found", { status: 404 });
+      },
+    });
+  const server = cloudOf("prod-account");
+  const second = cloudOf("dev-account");
   const env = (extra: Record<string, string> = {}) => ({
     ...process.env,
     SPROUTBOAT_CONFIG_DIR: configDirectory,
@@ -157,11 +150,11 @@ test("login to a second endpoint keeps whoami reporting the first, with the sour
       stdout: expect.stringContaining(`endpoint  ${prodUrl}  (--api-url)`),
       stderr: "",
     });
-    expect(first.stdout).toContain('stored as the profile "default"');
-    expect(first.stdout).not.toContain("the default profile stays");
+    expect(first.stdout).toContain("saved the key for prod-account");
 
-    const second = await run(["login", "--api-url", "http://127.0.0.1:1", "--token", "dev-token"]);
-    expect(second.stdout).toContain(`the default profile stays "default" (${prodUrl})`);
+    const other = await run(["login", "--api-url", `http://127.0.0.1:${second.port}`, "--token", "dev-token"]);
+    expect(other.code).toBe(0);
+    expect(other.stdout).toContain("saved the key for dev-account");
 
     const who = await run(["whoami"]);
     expect(who).toEqual({
@@ -172,6 +165,7 @@ test("login to a second endpoint keeps whoami reporting the first, with the sour
     expect(who.stdout).toContain("prod-account");
   } finally {
     server.stop(true);
+    second.stop(true);
     await rm(configDirectory, { recursive: true, force: true });
   }
 }, 30000);

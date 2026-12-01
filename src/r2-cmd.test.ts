@@ -163,42 +163,30 @@ describe("r2 object on a Cloud endpoint", () => {
   });
 });
 
-describe("r2 object on self-hosted Community", () => {
-  test("get reads through the existing route; put and delete are not supported yet", async () => {
-    const stored = new Map<string, string>([["a/b.txt", "community bytes"]]);
-    const id = "r2_0123456789abcdef01234567";
+describe("r2 object on an endpoint that is not a Cloud", () => {
+  test("every verb is refused before any request for the object", async () => {
+    const calls: string[] = [];
     const server = Bun.serve({
       port: 0,
       fetch(request) {
-        const url = new URL(request.url);
-        if (url.pathname === "/api/r2" && request.method === "GET")
-          return Response.json({ resources: [{ id, name: "uploads" }] });
-        const object = new RegExp(`^/api/r2/${id}/objects/(.+)$`).exec(url.pathname);
-        if (object && request.method === "GET") {
-          const value = stored.get(decodeURIComponent(object[1]!));
-          return value === undefined
-            ? Response.json({ error: "object not found" }, { status: 404 })
-            : new Response(value);
-        }
+        calls.push(new URL(request.url).pathname);
         return new Response("not found", { status: 404 });
       },
     });
     try {
       const env = { SPROUTBOAT_API_URL: `http://127.0.0.1:${server.port}`, SPROUTBOAT_TOKEN: "tok" };
       const dir = project(`"r2_buckets": ["UPLOADS"]`);
-      const get = await cli(dir, ["r2", "object", "get", "uploads/a/b.txt", "--pipe"], env);
-      expect(get.code).toBe(0);
-      expect(get.text).toBe("community bytes");
       writeFileSync(join(dir, "x.txt"), "x");
-      const put = await cli(dir, ["r2", "object", "put", "uploads/a/b.txt", "--file", "x.txt"], env);
-      expect(put.code).toBe(1);
-      expect(put.stderr).toContain("not supported on self-hosted Community yet");
-      const del = await cli(dir, ["r2", "object", "delete", "uploads/a/b.txt"], env);
-      expect(del.code).toBe(1);
-      expect(del.stderr).toContain("not supported on self-hosted Community yet");
-      const nobucket = await cli(dir, ["r2", "object", "get", "nope/a", "--pipe"], env);
-      expect(nobucket.code).toBe(1);
-      expect(nobucket.stderr).toContain('no bucket named "nope"');
+      for (const args of [
+        ["r2", "object", "get", "UPLOADS/a/b.txt", "--pipe"],
+        ["r2", "object", "put", "UPLOADS/a/b.txt", "--file", "x.txt"],
+        ["r2", "object", "delete", "UPLOADS/a/b.txt"],
+      ]) {
+        const run = await cli(dir, args, env);
+        expect(run.code, args.join(" ")).toBe(1);
+        expect(run.stderr).toContain("is not a Sproutboat Cloud endpoint");
+      }
+      expect(calls.filter((path) => path.startsWith("/api/"))).toEqual([]);
     } finally {
       server.stop(true);
     }

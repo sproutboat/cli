@@ -17,7 +17,7 @@ export function fakeLogin(cloudUrl: string) {
     JSON.stringify({
       version: 1,
       activeApiUrl: DECOY_URL,
-      profiles: { [DECOY_URL]: { token: "nobody", kind: "community" }, [cloudUrl]: { token: FAKE_KEY, kind: "cloud" } },
+      profiles: { [DECOY_URL]: { token: "nobody" }, [cloudUrl]: { token: FAKE_KEY, kind: "cloud" } },
     }),
   );
   return {

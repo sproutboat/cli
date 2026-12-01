@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   cloudTarget,
-  communityTarget,
   deleteObject,
   getObject,
   keyProblem,
@@ -42,7 +41,6 @@ const server = Bun.serve({
       headers: Object.fromEntries(request.headers),
     });
     const cloud = /^\/v1\/apps\/hello\/r2\/([^/]+)\/objects\/(.+)$/.exec(url.pathname);
-    const community = /^\/api\/r2\/(r2_[0-9a-f]{24})\/objects\/(.+)$/.exec(url.pathname);
     if (cloud) {
       if (cloud[1] !== "FILES") return Response.json({ error: "no such bucket", reason: "no-bucket" }, { status: 404 });
       const key = decodeURIComponent(cloud[2]!);
@@ -63,11 +61,6 @@ const server = Bun.serve({
       return found
         ? new Response(found.bytes)
         : Response.json({ error: "no such object", reason: "no-object" }, { status: 404 });
-    }
-    if (community) {
-      if (request.method !== "GET") return new Response("not found", { status: 404 });
-      const found = objects.get(decodeURIComponent(community[2]!));
-      return found ? new Response(found.bytes) : Response.json({ error: "object not found" }, { status: 404 });
     }
     return new Response("not found", { status: 404 });
   },
@@ -272,10 +265,7 @@ describe("bytes as stored: a stored content-encoding is never undone", () => {
   });
   afterAll(() => encoded.stop(true));
   const gzUrl = `http://127.0.0.1:${encoded.port}`;
-  const targets = [
-    ["a Cloud app's bucket", () => cloudTarget(gzUrl, "sbk_token", "hello", "FILES")],
-    ["Community", () => communityTarget(gzUrl, "sbk_token", "hello", "FILES", "r2_000000000000000000000000")],
-  ] as const;
+  const targets = [["a Cloud app's bucket", () => cloudTarget(gzUrl, "sbk_token", "hello", "FILES")]] as const;
   for (const [name, target] of targets) {
     test(`${name}: a real gzip object is written compressed, exactly as received`, async () => {
       const dir = temp();
@@ -290,22 +280,4 @@ describe("bytes as stored: a stored content-encoding is never undone", () => {
       expect(readFileSync(join(dir, "out.txt"), "utf8")).toBe("plain text that claims to be gzip");
     });
   }
-});
-
-describe("self-hosted Community", () => {
-  const community = communityTarget(url, "tok", "hello", "uploads", "r2_0123456789abcdef01234567");
-
-  test("get reads through the existing route", async () => {
-    objects.set("k.txt", { bytes: new TextEncoder().encode("community"), headers: {} });
-    await getObject(community, "k.txt", { pipe: true }, io, temp());
-    expect(new TextDecoder().decode(out[0]!)).toBe("community");
-    expect(seen[0]!.auth).toBe("tok");
-  });
-
-  test("put and delete say Community cannot do them yet when the route answers 404", async () => {
-    await expect(putObject(community, "k", { pipe: true }, io, temp(), stdin)).rejects.toThrow(
-      "not supported on self-hosted Community yet",
-    );
-    await expect(deleteObject(community, "k", io)).rejects.toThrow("not supported on self-hosted Community yet");
-  });
 });

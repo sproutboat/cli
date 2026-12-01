@@ -14,6 +14,10 @@ maintained going forward by the `release` skill.
 
 - **A Cloud build that ends in `abi_rejected` prints the Cloud's whole explanation, a sentence to a line,** instead of one headline: what differs from the generation, the shared units when the builder reports them, the likely cause, and that no CLI version causes it (the shared runtime of an app is the generation's own, whichever CLI emitted the app). Every other failure keeps its one-line headline.
 
+### Removed
+
+- **The Community endpoint kind.** The CLI works with a Sproutboat Cloud only: an endpoint that does not answer `GET /v1/config` like a Cloud is refused by `login`, `whoami`, `deploy`, `deployments`, `tail`, `domains`, `secrets`, `delete`, `d1 execute --remote` and `r2 object`, with a message that says so. The Community code paths are gone: `deploy --artifact` and the prebuilt-artifact upload, version listing and rollback against a self-hosted server, the token-only Community login, resource provisioning on deploy, and the Community halves of `deployments`, `tail`, `domains`, `secrets`, `delete`, `d1` and `r2 object`. `versions` and `rollback` keep their message that a Cloud has no version history yet. A profile an older CLI stored for a self-hosted server stays readable, and `sproutboat logout --api-url <url>` forgets it. `kv`, `d1`, `r2` and `queues` `create | list | info | rename | delete` and the `kv` contents commands still call the Community API routes and are not part of this change.
+
 ## [0.71.0] - 2026-11-29
 
 `check` and `deploy` refuse a `wrangler.jsonc` handler that reads `env` as a global (`--allow-legacy-env` turns it back into a warning). Pins: no pin moves (`@sproutboat/emit` ^0.1.1, `@sproutboat/runtime` ^0.51.4, `@sproutboat/toolchain` ^0.31.0, `@sproutboat/wire` 0.23.2 as in 0.70.0).

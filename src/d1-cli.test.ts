@@ -503,8 +503,8 @@ describe("remote database on a Cloud endpoint", () => {
   });
 });
 
-describe("remote database on self-hosted Community", () => {
-  test("a 404 from the control plane is reported as not supported yet", async () => {
+describe("remote database on an endpoint that is not a Cloud", () => {
+  test("it is refused before any query is sent", async () => {
     const server = Bun.serve({ port: 0, fetch: () => new Response("not found", { status: 404 }) });
     try {
       const run = await cli(project(), ["d1", "execute", "DB", "--remote", "--command", "SELECT 1"], {
@@ -512,7 +512,7 @@ describe("remote database on self-hosted Community", () => {
         SPROUTBOAT_TOKEN: "test-token",
       });
       expect(run.code).toBe(1);
-      expect(run.stderr).toContain("not supported on self-hosted Community yet");
+      expect(run.stderr).toContain("is not a Sproutboat Cloud endpoint");
     } finally {
       server.stop(true);
     }

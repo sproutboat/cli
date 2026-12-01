@@ -11,7 +11,7 @@ import { FAKE_KEY, startFakeCloud } from "./cloud-fake";
 import { COMMAND_OPTIONS } from "./options";
 
 const hits: string[] = [];
-// A Community control plane that records what reaches it.
+// An endpoint that is not a Cloud, and records what reaches it.
 const community = Bun.serve({
   port: 0,
   fetch(request) {
@@ -19,12 +19,11 @@ const community = Bun.serve({
     hits.push(`${request.method} ${url.pathname}`);
     if (url.pathname === "/v1/config") return new Response("not found", { status: 404 });
     if (url.pathname === "/api/projects/site-one/deployments") return Response.json([]);
-    if (url.pathname === "/api/projects/site-one/secrets") return Response.json({ names: ["FROM_COMMUNITY"] });
     if (url.pathname === "/api/account") return Response.json({ profile: { username: "bob" }, user: {} });
     return new Response("not found", { status: 404 });
   },
 });
-// A Cloud (`deploy --dry-run` there only plans; on Community it would build the app).
+// A Cloud (`deploy --dry-run` there only plans).
 const cloud = startFakeCloud({ appExists: true });
 // The saved login: a decoy that is the default, and the two control planes above under names of their own.
 const DECOY = "http://127.0.0.1:9";
@@ -53,8 +52,8 @@ beforeAll(async () => {
       version: 1,
       activeApiUrl: DECOY,
       profiles: {
-        [DECOY]: { token: "decoy", kind: "community" },
-        [PLANE]: { token: "bob-token", kind: "community" },
+        [DECOY]: { token: "decoy" },
+        [PLANE]: { token: "bob-token" },
         [CLOUD]: { token: FAKE_KEY, kind: "cloud" },
       },
     }),
@@ -106,7 +105,6 @@ describe("deploy and the endpoint", () => {
   });
 
   test("the saved default is used only when nothing names an endpoint", async () => {
-    // (`whoami`, because a Community `deploy --dry-run` would start a build.)
     const run = await cli(["whoami"]);
     expect(run.stdout).toContain(`endpoint  ${DECOY}`);
   });
@@ -136,16 +134,23 @@ describe("deploy and the endpoint", () => {
 
 describe("--api-url on the commands that use an endpoint", () => {
   test("every one of them reaches the endpoint it names, in both forms", async () => {
-    const cases: string[][] = [["secrets", "list"], ["versions", "list"], ["whoami"]];
-    for (const base of cases)
-      for (const flag of [["--api-url", PLANE], [`--api-url=${PLANE}`]]) {
+    for (const base of [["secrets", "list"], ["whoami"]])
+      for (const flag of [["--api-url", CLOUD], [`--api-url=${CLOUD}`]]) {
         const run = await cli([...base, ...flag]);
+        expect(run.code, `${base.join(" ")} ${flag.join(" ")}: ${run.stderr}`).toBe(0);
         expect(run.stderr + run.stdout, `${base.join(" ")} ${flag.join(" ")}`).not.toContain(DECOY);
-        expect(hits.length, `${base.join(" ")} ${flag.join(" ")}`).toBeGreaterThan(0);
-        expect(hits.every((hit) => !hit.includes("undefined"))).toBe(true);
       }
-    const list = await cli(["secrets", "list", `--api-url=${PLANE}`]);
-    expect(list.stdout).toContain("FROM_COMMUNITY");
+  }, 60_000);
+
+  test("an endpoint that is not a Cloud is asked once and refused", async () => {
+    hits.length = 0;
+    for (const flag of [["--api-url", PLANE], [`--api-url=${PLANE}`]]) {
+      const run = await cli(["secrets", "list", ...flag]);
+      expect(run.code).toBe(1);
+      expect(run.stderr).toContain("is not a Sproutboat Cloud endpoint");
+    }
+    expect(hits.every((hit) => hit === "GET /v1/config")).toBe(true);
+    expect(hits.length).toBeGreaterThan(0);
   }, 60_000);
 
   test("a command with no control plane refuses it, and says how to choose one", async () => {
