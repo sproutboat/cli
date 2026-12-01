@@ -959,6 +959,9 @@ export function startFakeCloud(options: FakeOptions = {}) {
         const refused = checkAndStore(sent, m[1]!);
         if (refused) return refused;
         spec = stored(sent);
+        // The Cloud's PUT: a spec with the key replaces the list (an empty one clears it), a spec without it keeps it.
+        if ("required_secrets" in sent)
+          liveRequired = Array.isArray(sent.required_secrets) ? sent.required_secrets.filter(isString) : [];
         lastProject = m[1]!;
         appExists = true;
         generation++;

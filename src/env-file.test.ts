@@ -211,7 +211,7 @@ test("dev: --env-file replaces the default set, a later file overrides an earlie
   });
 });
 
-test("dev: the process environment is not passed unless CLOUDFLARE_INCLUDE_PROCESS_ENV=true, and then only declared names, below the files", async () => {
+test("dev: the process environment is not passed unless CLOUDFLARE_INCLUDE_PROCESS_ENV=true, and then only declared names, and its non-empty values beat the files' (as in Wrangler)", async () => {
   await withProject({ ".env": "FROM_FILE=file\nSHARED=file\n" }, async (dir) => {
     const inherited = { FROM_PROCESS: "p", SHARED: "process", UNRELATED: "u", HOME: "/h" };
     const off = await dev(dir, { declared: ["FROM_PROCESS", "SHARED"], inherited });
@@ -221,7 +221,7 @@ test("dev: the process environment is not passed unless CLOUDFLARE_INCLUDE_PROCE
       declared: ["FROM_PROCESS", "SHARED"],
       inherited: { ...inherited, CLOUDFLARE_INCLUDE_PROCESS_ENV: "true" },
     });
-    expect(on.values).toEqual({ FROM_FILE: "file", SHARED: "file", FROM_PROCESS: "p" });
+    expect(on.values).toEqual({ FROM_FILE: "file", SHARED: "process", FROM_PROCESS: "p" });
     expect(on.warnings).toEqual([]);
   });
   await withProject({ ".dev.vars": "A=1\n" }, async (dir) => {
@@ -280,5 +280,33 @@ test("dev with secrets.required: the process environment supplies a required nam
     const result = await dev(dir, { declared: ["API_KEY"], required: true, inherited });
     expect(result.values).toEqual({});
     expect(result.warnings.join("\n")).toContain("Missing required secrets: API_KEY.");
+  });
+});
+
+test("dev with secrets.required (or {}): a non-empty process value beats the file's, as in Wrangler; an empty one only fills a name no file has; a missing name is an absent one", async () => {
+  await withProject({ ".env": "API_KEY=from-file\nEMPTY_ENV=from-file\nSET_EMPTY=\nMODE=local\n" }, async (dir) => {
+    const result = await dev(dir, {
+      declared: ["API_KEY", "EMPTY_ENV", "SET_EMPTY", "NOWHERE"],
+      required: true,
+      varNames: ["MODE"],
+      inherited: { API_KEY: "from-process", EMPTY_ENV: "", MODE: "process-mode" },
+    });
+    expect(result.values).toEqual({
+      API_KEY: "from-process",
+      EMPTY_ENV: "from-file",
+      SET_EMPTY: "",
+      MODE: "process-mode",
+    });
+    expect(result.warnings).toEqual([
+      "Missing required secrets: NOWHERE. Add them to .dev.vars, .env, or set as environment variables.",
+    ]);
+  });
+  // CLOUDFLARE_INCLUDE_PROCESS_ENV=true without the list: the process value wins over the file's for a declared name too.
+  await withProject({ ".env": "API_KEY=from-file\n" }, async (dir) => {
+    const result = await dev(dir, {
+      declared: ["API_KEY"],
+      inherited: { API_KEY: "from-process", CLOUDFLARE_INCLUDE_PROCESS_ENV: "true" },
+    });
+    expect(result.values).toEqual({ API_KEY: "from-process" });
   });
 });

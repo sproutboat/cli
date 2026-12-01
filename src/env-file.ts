@@ -204,17 +204,27 @@ export async function resolveDevVars(input: {
   const wanted = new Set([...input.declared, ...(input.varNames ?? [])]);
   for (const entry of mergeEntries(layers))
     if (!input.required || wanted.has(entry.key)) values[entry.key] = entry.value;
-  // The process environment never reaches the app by default, and not when .dev.vars is in use (Wrangler reads it for a required name when the .env branch runs).
+  // The process environment never reaches the app by default, and not when .dev.vars is in use. Wrangler's .env branch takes it with `secrets` in the config or
+  // CLOUDFLARE_INCLUDE_PROCESS_ENV=true, and a non-empty process value beats the file's (an empty one only fills a name no file has).
   if (
     devVarsPath === undefined &&
     (input.inherited.CLOUDFLARE_INCLUDE_PROCESS_ENV === "true" || (input.required === true && loadDotEnv))
   ) {
-    for (const declaredName of input.declared) {
-      const fromProcess = input.inherited[declaredName];
-      if (values[declaredName] === undefined && fromProcess !== undefined) values[declaredName] = fromProcess;
+    const names = new Set([
+      ...input.declared,
+      ...Object.keys(values),
+      ...(input.required ? (input.varNames ?? []) : []),
+    ]);
+    for (const name of names) {
+      const fromProcess = input.inherited[name];
+      if (fromProcess === undefined) continue;
+      if (fromProcess !== "" || values[name] === undefined) values[name] = fromProcess;
     }
   }
-  const missing = input.declared.filter((declaredName) => (values[declaredName] ?? "") === "");
+  // Wrangler's "missing" for a required name is an absent key; an empty value counts as set (dev's own warning for a declared secret still treats empty as unset).
+  const missing = input.declared.filter((declaredName) =>
+    input.required ? values[declaredName] === undefined : (values[declaredName] ?? "") === "",
+  );
   if (missing.length > 0 && input.required) {
     warnings.push(
       `Missing required secrets: ${missing.join(", ")}. Add them to .dev.vars, .env, or set as environment variables.`,

@@ -574,6 +574,8 @@ export function convertWrangler(raw: Rec, options: WranglerOptions = {}): Wrangl
     if (!isRec(cfg.secrets))
       err(ctx, `"secrets" should be an object with a "required" list, but got ${q(cfg.secrets)}`);
     else {
+      // `secrets: {}` is the same as `required: []` for Wrangler: the key being there is what puts `dev` into filtering mode (only the listed names are read from the env files).
+      secrets = [];
       if (cfg.secrets.required !== undefined) {
         if (!Array.isArray(cfg.secrets.required) || cfg.secrets.required.some((s) => !isStr(s) || !BINDING_RE.test(s)))
           err(ctx, `"secrets.required" should be an array of names, but got ${q(cfg.secrets.required)}`);

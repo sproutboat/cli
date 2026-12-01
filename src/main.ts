@@ -1101,16 +1101,19 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
   const fromFile = Object.keys(secretValues ?? {});
   if (session && !stored.warning) {
     const unset = missingRequiredSecrets(declaredSecrets, stored.names, fromFile);
-    if (project.dialect === "wrangler" && unset.length > 0)
+    // --dry-run never fails on it (Wrangler's dry run skips the Worker lookup and adds the inherit bindings without checking them): it only warns.
+    if (project.dialect === "wrangler" && unset.length > 0 && !dryRun)
       fail(requiredSecretsMessage(unset, stored.exists === false));
     for (const warning of unsetSecretWarnings(unset)) io.warn(`! ${warning}`);
   }
   // The legacy upload sets --secrets-file values only after the build, and the Cloud checks secrets.required when the build is accepted: a name held only by the file would be refused.
+  // Only when the app's secrets are actually known: with no listing (no login, no secret:list) a name the app may already hold would be refused wrongly, so the Cloud answers.
   const refuseLateRequired = (why: string) => {
+    if (!session || stored.warning || dryRun) return;
     const late = required.filter((secret) => fromFile.includes(secret) && !stored.names.includes(secret));
     if (late.length > 0)
       fail(
-        `this deploy uses the legacy upload (${why}), which sets --secrets-file values only after the build, so the required secrets ${late.join(", ")} cannot come with it; set them first with \`sproutboat secrets put <NAME>\` (the app must exist), or change what forces the legacy upload`,
+        `this deploy uses the legacy upload (${why}), which sets --secrets-file values only after the build, so the required secrets ${late.join(", ")} cannot come with it; ${stored.exists === false ? "this app does not exist yet, so change what forces the legacy upload (the Cloud needs a bundle builder) or set them once the app exists" : "set them first with `sproutboat secrets put <NAME>`, or change what forces the legacy upload"}`,
       );
   };
   const undeclared = [...new Set([...stored.names, ...Object.keys(secretValues ?? {})])].filter(

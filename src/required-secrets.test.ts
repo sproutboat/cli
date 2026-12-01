@@ -120,17 +120,27 @@ describe("deploy and secrets.required (wrangler.jsonc), against the fake Cloud",
     });
   });
 
-  test("a first deploy has nowhere to put a secret: the message says so and names --secrets-file; --dry-run says it too", async () => {
+  test("a first deploy has nowhere to put a secret: the message says so and names --secrets-file", async () => {
     await writeWrangler(["API_KEY"]);
     await withCloud({ appExists: false }, async (cloud, env) => {
-      for (const args of [["deploy"], ["deploy", "--dry-run"]]) {
-        const out = await run(args, env);
-        expect(out.code).toBe(1);
-        expect(out.stderr).toContain("This app does not exist yet, so secrets cannot be set in advance");
-        expect(out.stderr).toContain("sproutboat deploy --secrets-file <path-to-file>");
-      }
+      const out = await run(["deploy"], env);
+      expect(out.code).toBe(1);
+      expect(out.stderr).toContain("This app does not exist yet, so secrets cannot be set in advance");
+      expect(out.stderr).toContain("sproutboat deploy --secrets-file <path-to-file>");
       untouched(cloud);
     });
+  });
+
+  test("--dry-run never fails on a missing required secret, as in Wrangler: it says so and stops before the upload", async () => {
+    await writeWrangler(["API_KEY"]);
+    for (const appExists of [true, false]) {
+      await withCloud({ appExists }, async (cloud, env) => {
+        const out = await run(["deploy", "--dry-run"], env);
+        expect(out.code).toBe(0);
+        expect(out.stderr).toContain("the secret API_KEY is declared but not set");
+        untouched(cloud);
+      });
+    }
   });
 
   test("--secrets-file satisfies it, on a first deploy too: the list goes up in the spec and the value in the build, never in the spec", async () => {
@@ -147,14 +157,31 @@ describe("deploy and secrets.required (wrangler.jsonc), against the fake Cloud",
     });
   });
 
-  test("an empty value in the file is not a secret: the name stays missing, and the file's own warning says why", async () => {
+  test("an empty value in the file counts as set, as in Wrangler, and is sent", async () => {
     await writeWrangler(["API_KEY"]);
     await writeFile(join(project, "prod.vars"), "API_KEY=\n");
     await withCloud({ appExists: true }, async (cloud, env) => {
       const out = await run(["deploy", "--secrets-file", join(project, "prod.vars")], env);
+      expect(out.code).toBe(0);
+      expect(out.stderr).not.toContain("have not been set");
+      expect(cloud.secrets).toEqual({ API_KEY: "" });
+    });
+  });
+
+  test("--secrets-file takes JSON as well as dotenv, as in Wrangler: a null leaves the name out, a non-string value is refused", async () => {
+    await writeWrangler(["API_KEY"]);
+    await writeFile(join(project, "prod.json"), '{ "API_KEY": "from-json", "SKIPPED": null }');
+    await withCloud({ appExists: false }, async (cloud, env) => {
+      const out = await run(["deploy", "--secrets-file", join(project, "prod.json")], env);
+      expect(out.code).toBe(0);
+      expect(cloud.secrets).toEqual({ API_KEY: "from-json" });
+      expect(out.stdout + out.stderr).not.toContain("from-json");
+    });
+    await writeFile(join(project, "bad.json"), '{ "API_KEY": 1 }');
+    await withCloud({ appExists: true }, async (cloud, env) => {
+      const out = await run(["deploy", "--secrets-file", join(project, "bad.json")], env);
       expect(out.code).toBe(1);
-      expect(out.stderr).toContain("not sent, empty value: API_KEY");
-      expect(out.stderr).toContain("The following required secrets have not been set: API_KEY");
+      expect(out.stderr).toContain("the value of API_KEY is not a string");
       untouched(cloud);
     });
   });
@@ -178,7 +205,7 @@ describe("deploy and secrets.required (wrangler.jsonc), against the fake Cloud",
       `"env": { "staging": { "name": "hello-staging", "secrets": { "required": ["STAGING_KEY"] } } },`,
     );
     await withCloud({ appExists: true, existingSecrets: { TOP_ONLY: "x" } }, async (cloud, env) => {
-      const staging = await run(["deploy", "--env", "staging", "--dry-run"], env);
+      const staging = await run(["deploy", "--env", "staging"], env);
       expect(staging.code).toBe(1);
       expect(staging.stderr).toContain("have not been set: STAGING_KEY\n");
       expect(staging.stderr).not.toContain("TOP_ONLY");
@@ -284,6 +311,51 @@ describe("types and prepare-out follow secrets.required", () => {
 });
 
 describe("the legacy upload cannot carry required secrets", () => {
+  test("with no secret:list the app's secrets are unknown: the CLI does not refuse on a guess, the legacy upload goes up and the Cloud answers", async () => {
+    const config = await mkdtemp(join(tmpdir(), "sb-req-legacy2-cfg-"));
+    const dir = await mkdtemp(join(tmpdir(), "sb-req-legacy2-"));
+    await mkdir(join(dir, "src"));
+    await writeFile(join(dir, "src", "index.js"), "export default { fetch() { return new Response('x'); } };\n");
+    await writeFile(
+      join(dir, "wrangler.jsonc"),
+      `{ "name": "hello", "main": "src/index.js", "compatibility_date": "2026-11-23", "secrets": { "required": ["API_KEY"] } }`,
+    );
+    await writeFile(join(dir, "prod.vars"), "API_KEY=value-from-file\n");
+    const cloud = startFakeCloud({
+      teamKey: true,
+      appExists: true,
+      denyPermissions: ["secret:list"],
+      build: { mode: "no-bundle-builder" },
+    });
+    try {
+      const child = Bun.spawn(
+        [process.execPath, join(import.meta.dir, "main.ts"), "deploy", "--secrets-file", join(dir, "prod.vars")],
+        {
+          cwd: dir,
+          env: {
+            ...process.env,
+            SPROUTBOAT_CONFIG_DIR: config,
+            SPROUTBOAT_NO_UPDATE_CHECK: "1",
+            NO_COLOR: "1",
+            SPROUTBOAT_API_URL: cloud.url,
+            SPROUTBOAT_API_TOKEN: FAKE_KEY,
+          },
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const [, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+      expect(stderr).not.toContain("cannot come with it");
+      // The legacy upload went up (the CLI did not guess) and the Cloud, which sees no secret with it, gave its own refusal.
+      expect(stderr).toContain("The following required secrets have not been set: API_KEY");
+    } finally {
+      cloud.stop();
+      await rm(config, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("a Cloud with no bundle builder falls back to the legacy upload, which sets --secrets-file values after the build: refused up front, not as a Cloud 'not set'", async () => {
     const config = await mkdtemp(join(tmpdir(), "sb-req-legacy-cfg-"));
     const dir = await mkdtemp(join(tmpdir(), "sb-req-legacy-"));

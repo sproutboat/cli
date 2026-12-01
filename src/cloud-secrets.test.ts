@@ -115,6 +115,27 @@ describe("secrets on deploy", () => {
   });
 });
 
+describe("the operator PUT and secrets.required", () => {
+  test("it always states the list: an empty one clears what the live version required, which an absent key would keep", async () => {
+    await withCloud({ appExists: true, existingSecrets: { OLD: "1" }, requiredSecrets: ["OLD"] }, async (cloud) => {
+      await deployToCloud(
+        {
+          ...creds(cloud.url),
+          project: "hello",
+          hosts: ["hello.acme.sproutboat.app"],
+          modulePath: join(work, "app.so"),
+          noWait: true,
+          requiredSecrets: [],
+        },
+        io,
+      );
+      expect(cloud.required).toEqual([]);
+      const put = cloud.calls.find((c) => c.method === "PUT" && c.path === "/v1/apps/hello");
+      expect(put).toBeDefined();
+    });
+  });
+});
+
 describe("secrets commands against the Cloud", () => {
   test("a secret the app does not declare comes back as a warning with the fix line", async () => {
     await withCloud({ appExists: true, declaredSecrets: ["KNOWN"] }, async (cloud) => {
@@ -176,12 +197,12 @@ describe("secrets commands against the Cloud", () => {
 });
 
 describe("--secrets-file", () => {
-  test("reads a .dev.vars file, rejects bad names, skips empty values", async () => {
+  test("reads a .dev.vars file, rejects bad names, keeps empty values", async () => {
     const file = join(work, "prod.vars");
     await writeFile(file, "ADMIN_TOKEN=abc\n# note\nEMPTY=\nexport API_KEY='x y'\n");
     const read = await readSecretsFile(file);
-    expect(read.values).toEqual({ ADMIN_TOKEN: "abc", API_KEY: "x y" });
-    expect(read.warnings.join("\n")).toContain("EMPTY");
+    expect(read.values).toEqual({ ADMIN_TOKEN: "abc", EMPTY: "", API_KEY: "x y" });
+    expect(read.warnings).toEqual([]);
     await writeFile(file, "bad-name=1\nFINE=2\n");
     await expect(readSecretsFile(file)).rejects.toThrow("not valid: bad-name");
     await expect(readSecretsFile(join(work, "missing"))).rejects.toThrow("env file not found");

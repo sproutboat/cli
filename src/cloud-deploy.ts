@@ -192,9 +192,11 @@ function applyExtras(
   mapped: CloudBindings | undefined,
   limits?: SpecLimits,
   requiredSecrets?: string[],
+  /** The PUT of the operator path keeps the app's list when the key is absent, so it always says it (an empty list clears); a build's spec without the key already clears. */
+  alwaysSendRequired = false,
 ) {
   if (limits && Object.keys(limits).length > 0) spec.limits = limits;
-  if (requiredSecrets && requiredSecrets.length > 0) spec.required_secrets = requiredSecrets;
+  if (requiredSecrets && (alwaysSendRequired || requiredSecrets.length > 0)) spec.required_secrets = requiredSecrets;
   const bindings: (RecordBinding | ServiceBindingEntry)[] = [...(mapped?.bindings ?? []), ...(wiring?.bindings ?? [])];
   if (bindings.length > MAX_BINDINGS)
     throw new CloudError(`the app has ${bindings.length} bindings; the Cloud takes at most ${MAX_BINDINGS}`);
@@ -491,7 +493,7 @@ export async function deployToCloud(plan: CloudDeployPlan, io: CloudIo): Promise
   const put = await sendWithHosts(plan, call, plan.hosts, plan.unroute ?? [], liveHosts, io, (hosts) => {
     const spec: AppSpec = { module: { sha256: sha }, ...hosts };
     if (assetsRef !== undefined) spec.assets_manifest_ref = assetsRef;
-    applyExtras(spec, wiring, plan.secrets, plan.cloudBindings, plan.limits, plan.requiredSecrets);
+    applyExtras(spec, wiring, plan.secrets, plan.cloudBindings, plan.limits, plan.requiredSecrets ?? [], true);
     return { method: "PUT", path: `/v1/apps/${plan.project}`, json: spec };
   });
   const generation = put.body?.record_generation;

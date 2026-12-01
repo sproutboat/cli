@@ -299,7 +299,7 @@ describe("a deploy binds every stored secret", () => {
 });
 
 describe("a deploy refuses required secrets that have no value (the full flow is in required-secrets.test.ts)", () => {
-  async function dryRun(options: FakeOptions, declared: string[], extra: string[] = []) {
+  async function dryRun(options: FakeOptions, declared: string[], extra: string[] = [], flags = ["--dry-run"]) {
     let out: Awaited<ReturnType<typeof cli>> | undefined;
     await withCloud(options, async (_cloud, env) => {
       const dir = project();
@@ -313,13 +313,13 @@ describe("a deploy refuses required secrets that have no value (the full flow is
         join(dir, "src", "index.js"),
         "export default { fetch(request, env) { return new Response('ok'); } };\n",
       );
-      out = await cli(dir, ["deploy", "--dry-run", ...extra], env);
+      out = await cli(dir, ["deploy", ...flags, ...extra], env);
     });
     return out!;
   }
 
   test("an unset required secret stops the deploy before anything is built, naming it and the two ways to set it", async () => {
-    const run = await dryRun({ existingSecrets: { HELD: "x" } }, ["HELD", "MY_SECRET"]);
+    const run = await dryRun({ existingSecrets: { HELD: "x" } }, ["HELD", "MY_SECRET"], [], []);
     expect(run.code).toBe(1);
     expect(run.stderr).toContain("The following required secrets have not been set: MY_SECRET");
     expect(run.stderr).toContain("sproutboat secrets put <NAME>");

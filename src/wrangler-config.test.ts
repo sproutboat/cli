@@ -159,6 +159,12 @@ describe("bindings", () => {
     expect(ok(`{ ${base}, "secrets": { "required": ["API_KEY"] } }`).value.secrets).toEqual(["API_KEY"]);
   });
 
+  test("`secrets: {}` is Wrangler's list mode with nothing required: the empty list is kept, so dev reads no secret from the env files", () => {
+    expect(ok(`{ ${base}, "secrets": {} }`).value.secrets).toEqual([]);
+    expect(ok(`{ ${base}, "secrets": { "required": [] } }`).value.secrets).toEqual([]);
+    expect(ok(`{ ${base} }`).value.secrets).toBeUndefined();
+  });
+
   test("durable objects: bindings plus migrations; another Worker's class and data moves warn", () => {
     const r =
       ok(`{ ${base}, "durable_objects": { "bindings": [{ "name": "C", "class_name": "Counter" }, { "name": "R", "class_name": "Remote", "script_name": "other" }] },

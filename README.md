@@ -165,7 +165,7 @@ preselects the team on the approval page.
   `secrets list` and `secrets delete NAME` act on the deployed app at once; they
   need the `secret:write` and `secret:list` permissions and say so on a 403. An app
   that is not deployed yet has nowhere to keep them: deploy first, or pass
-  `deploy --secrets-file <file>` (`.dev.vars` or `.env` syntax, `UPPER_SNAKE` names)
+  `deploy --secrets-file <file>` (`.dev.vars` or `.env` syntax, or JSON `{"NAME": "value"}` as in Wrangler; `UPPER_SNAKE` names; an empty value is a value)
   on the first deploy; its values are merged into the app's secrets and nothing
   else is removed. A build deploy stores its spec in plaintext, so the secrets
   are never in it: once the build is ready they are set with one
@@ -179,13 +179,13 @@ preselects the team on the approval page.
   app cannot run without. Since an unset secret reads `undefined`, as on Cloudflare, code
   that does not check it can fail open; the list makes the platform check. `deploy` stops,
   before anything is built or uploaded, when a name is neither stored on the app nor in
-  `--secrets-file` (an empty value does not count), with Wrangler's message ("The following
+  `--secrets-file` (an empty value counts, as in Wrangler), with Wrangler's message ("The following
   required secrets have not been set: ..."); a first deploy has no app to put a secret on, so
-  it can only supply them with `--secrets-file`. The Cloud enforces the same rule for a deploy
+  it can only supply them with `--secrets-file`. `--dry-run` never fails on it (it warns), as in Wrangler. The Cloud enforces the same rule for a deploy
   that does not pass the CLI (a Git push, the API, the Alchemy provider), and refuses to delete
   a secret the live version requires (`secrets delete` shows the reason) until a deploy
   without it in the list is live. `dev` reads only those names from `.dev.vars`/`.env`
-  (and the process environment) and warns "Missing required secrets: ..."; `types` writes
+  (`secrets: {}` counts too; the process environment is read in the `.env` branch, and a non-empty value there beats the file's, as in Wrangler) and warns "Missing required secrets: ..."; `types` writes
   them as `string`. The legacy `sproutboat.jsonc` `secrets` list keeps its warning. Deploy
   with a Cloud that has the rule first (an older Cloud refuses the list by name).
 - **Service bindings.** `services: [{ "binding": "PEER", "service": "quote-service" }]`
