@@ -97,6 +97,9 @@ describe("kv key and bulk act on local dev storage by default", () => {
       (await cli(dir, ["kv", "key", "get", "a", "--binding", "KV", "--text", "--persist-to", "state"])).stdout,
     ).toBe("1\n");
     expect((await cli(dir, ["kv", "key", "get", "a", "--binding", "KV", "--local", "--remote"])).code).toBe(2);
+    // The inline spelling lands in the same place.
+    await cli(dir, ["kv", "key", "put", "b", "2", "--binding=KV", "--persist-to=other"]);
+    expect(existsSync(join(dir, "other/state.sqlite"))).toBe(true);
   });
 
   test("a value comes from --path or stdin; --output writes a file", async () => {

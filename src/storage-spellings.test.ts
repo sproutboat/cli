@@ -194,6 +194,11 @@ describe("on a self-hosted endpoint, Wrangler's spellings send what the aliases 
       ["kv", "bulk", "delete", "registrations", "keys.json", "--yes"],
     ],
   ];
+  test("kv key delete --remote deletes without asking, as Wrangler does", async () => {
+    const run = await requests(["kv", "key", "delete", "a", "--binding", "registrations", "--remote"], project());
+    expect(run.run.code, run.run.stderr).toBe(0);
+    expect(run.seen.some((request) => request.method === "DELETE")).toBe(true);
+  });
   for (const [wrangler, alias] of same)
     test(`${wrangler.join(" ")} = ${alias.join(" ")}`, async () => {
       const dir = project();

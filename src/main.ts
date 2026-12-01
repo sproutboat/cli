@@ -1794,7 +1794,7 @@ async function r2Object(args: string[]) {
   if (sub !== "get" && sub !== "put" && sub !== "delete")
     usageError(
       sub ? `r2 object: unknown subcommand "${sub}"` : "r2 object: missing subcommand",
-      "r2 object <get | put | delete> <bucket>/<key>",
+      "r2 object <get | put | delete> <bucket>/<key> [--local | --remote]",
     );
   const usage = sub === "get" ? R2_GET_USAGE : sub === "put" ? R2_PUT_USAGE : R2_DELETE_USAGE;
   try {
@@ -2136,7 +2136,6 @@ async function kvContents(route: KvContents): Promise<void> {
       console.log(ok(`set ${key}`));
       return;
     }
-    if (!args.includes("--yes")) fail(`this permanently deletes "${key}"; re-run with --yes`);
     await responseText(await fetch(url, { method: "DELETE", headers: auth }), "delete rejected");
     console.log(ok(`deleted ${key}`));
     return;

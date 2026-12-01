@@ -135,6 +135,8 @@ function refuseUnsupported(
 
 /** Pulls `--flag value` out of `args` (the flag and its value, wherever they sit). */
 function take(args: string[], flag: string): string | undefined {
+  const inline = args.findIndex((arg) => arg.startsWith(`${flag}=`));
+  if (inline >= 0) return args.splice(inline, 1)[0]!.slice(flag.length + 1);
   const at = args.indexOf(flag);
   if (at < 0) return undefined;
   const value = args[at + 1];
