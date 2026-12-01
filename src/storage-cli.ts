@@ -91,8 +91,8 @@ const REASON = {
     "it names the deployed resource itself; `sproutboat dev` creates its local ones from the bindings in the config",
   preview: "Sproutboat has no preview namespaces",
   placement: "Sproutboat places storage itself",
-  expiry: "keys are stored without a TTL or expiry for now",
-  metadata: "key metadata is not stored",
+  expiry: "a TTL belongs to a key: set it with `kv key put --ttl`",
+  metadata: "metadata belongs to a key: set it with `kv key put --metadata`",
   config:
     "this command does not edit the config; declare the binding in the config and `sproutboat deploy` sets the storage up",
   persist: "this command has no local store to point at",
@@ -128,12 +128,13 @@ function refuseUnsupported(
   what: string,
   usage: string,
   honoured: readonly string[] = [],
+  exitCode = 2,
 ): void {
   for (const arg of args) {
     const name = arg.startsWith("--") && arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg;
     if (honoured.includes(name)) continue;
     const entry = UNSUPPORTED_FLAGS.get(name);
-    if (entry) throw new StorageUsageError(`${what}: ${name} is not supported: ${entry.reason}`, usage);
+    if (entry) throw new StorageUsageError(`${what}: ${name} is not supported: ${entry.reason}`, usage, exitCode);
   }
 }
 
@@ -272,6 +273,7 @@ function parseKvContents(area: string | undefined, rest: readonly string[]): KvC
     usage!,
     // A flag the command lacks is then "Unknown argument", not a reason about TTLs.
     area === "export" ? [] : ["--local", "--persist-to", "--ttl", "--expiration", "--metadata"],
+    area === "export" ? 2 : 1,
   );
   if (area !== "export") refuseUnknownFlags(args, what, bad);
   const remote = takeFlag(args, "--remote") || area === "export";

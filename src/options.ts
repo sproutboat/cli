@@ -157,7 +157,7 @@ export const COMMAND_OPTIONS = {
           "-s",
           "--persist-to",
         ],
-        flag: ["--pipe", "-p", "--remote", "--local"],
+        flag: ["--pipe", "-p", "--remote", "--local", "--force", "-y"],
       },
       "object delete": {
         value: ["--account", "--jurisdiction", "-J", "--storage-class", "-s", "--persist-to"],

@@ -45,7 +45,7 @@ export const STORAGE_VERBS = ["list", "create", "info", "rename", "delete"] as c
 
 const KV_SELECT = "(--binding <BINDING> | --namespace-id <id>) [--local | --remote] [--persist-to <dir>]";
 const STORAGE_ARGS = {
-  kv: `namespace <create <title> | list | delete (<name> | --namespace-id <id> | --binding <BINDING>) | rename <name> --new-name <new-name>> | key <put <key> [value] [--path <file>] | get <key> [--text] [--output <file>] | list [--prefix <p>] | delete <key>> ${KV_SELECT} | bulk <put | get | delete> <file> ${KV_SELECT} | export <namespace> --output <file> [--prefix <p>] [--force]`,
+  kv: `namespace <create <title> | list | delete (<name> | --namespace-id <id> | --binding <BINDING>) | rename <name> --new-name <new-name>> | key <put <key> [value] [--path <file>] [--ttl <seconds>] [--expiration <timestamp>] [--metadata <json>] | get <key> [--text] | list [--prefix <p>] | delete <key>> ${KV_SELECT} | bulk <put | get | delete [-f, --force]> <file> ${KV_SELECT} | export <namespace> --output <file> [--prefix <p>] [--force]`,
   d1: "<create <name> | list [--json] | info <name> [--json] | delete <name>",
   r2: "bucket <create <name> | list | info <name> [--json] | delete <name>>",
   queues: "<create <name> | list [--json] | info <name> [--json] | delete <name>>",

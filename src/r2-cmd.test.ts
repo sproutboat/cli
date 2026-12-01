@@ -120,6 +120,17 @@ describe("r2 object on a Cloud endpoint", () => {
     });
   });
 
+  test("put accepts Wrangler's --force and -y (they skip a Basin prompt this CLI has no use for)", async () => {
+    await withCloud({}, async (_cloud, env) => {
+      const dir = project();
+      writeFileSync(join(dir, "a.txt"), "x");
+      for (const flag of ["--force", "-y"]) {
+        const put = await cli(dir, ["r2", "object", "put", "FILES/a.txt", "--file", "a.txt", flag], env);
+        expect(put.code, put.stderr).toBe(0);
+      }
+    });
+  });
+
   test("usage mistakes: path shape, a missing source, local mode, an unknown bucket", async () => {
     await withCloud({}, async (cloud, env) => {
       const dir = project();

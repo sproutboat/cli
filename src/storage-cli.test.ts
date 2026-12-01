@@ -154,6 +154,19 @@ describe("kv key, bulk and export: Wrangler's selectors and the namespace-first 
     );
   });
 
+  test("a flag Sproutboat does not honour is refused with its reason, and exit 1 like any bad argument", () => {
+    expect(() => routeStorage("kv", ["key", "put", "k", "v", "--binding", "C", "--preview"])).toThrow(
+      expect.objectContaining({ exitCode: 1, message: expect.stringContaining("no preview namespaces") }),
+    );
+    expect(() => routeStorage("kv", ["key", "get", "k", "--binding", "C", "--jurisdiction", "eu"])).toThrow(
+      expect.objectContaining({ exitCode: 1 }),
+    );
+    // The resource verbs keep their exit 2.
+    expect(() => routeStorage("kv", ["namespace", "create", "c", "--preview"])).toThrow(
+      expect.objectContaining({ exitCode: 2 }),
+    );
+  });
+
   test("key put takes a value or --path, and --ttl, --expiration and --metadata", () => {
     const put = contents(["key", "put", "k", "v", "--binding", "C", "--ttl", "60", "--metadata", '{"a":1}']);
     expect(put.args).toEqual(["put", "k", "v", "--ttl", "60", "--metadata", '{"a":1}']);
