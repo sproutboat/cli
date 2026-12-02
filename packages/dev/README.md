@@ -43,6 +43,11 @@ await engine.close(); // stops every worker and everything the engine started
   `code`: `invalid-name`, `name-in-use`, `engine-closed`, `worker-stopped` or `port-in-use`.
 - **`checkDevToolchain()`** reports the same problems without downloading or compiling anything.
 
+## Resources pinned by id, and `.dev.vars`
+
+- **`engine.resourceFile(id)`** is the SQLite file behind a KV namespace, D1 database or R2 bucket that a Worker pins (`namespace_id`, `id`, `bucket_name`). A host applies D1 migrations to it; the broker opens the same file. The engine makes an id file-safe (`dev:abc` becomes `dev~3a~abc`; `pinnedResourceId` and `resourceFile(stateDir, id)` are exported for a host without an engine).
+- **`resolveDevVars`** reads `.dev.vars` or the `.env` files by Wrangler's rules, the same code `sproutboat dev` uses. It returns names and values for the host to pass as `secrets`; warnings never carry a value.
+
 ## What it needs on the machine
 
 A C compiler (`cc` and `ar`; on macOS `xcode-select --install`) or, on Linux, nothing: the first compile downloads the

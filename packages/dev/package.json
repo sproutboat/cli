@@ -41,6 +41,8 @@
     "./targets": "./src/targets.ts",
     "./bearssl": "./src/bearssl.ts",
     "./identity": "./src/identity.ts",
+    "./resources": "./src/resources.ts",
+    "./env-file": "./src/env-file.ts",
     "./package.json": "./package.json"
   },
   "publishConfig": {
