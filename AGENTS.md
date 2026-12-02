@@ -14,7 +14,7 @@ them reads as machine-written.
 
 **Comments only say what the code cannot.** Make the code clear instead: a good name beats a comment. Keep a comment only for a non-obvious why (an outside constraint, a workaround, a security or privacy invariant, a choice someone would otherwise "fix", an issue reference), at most 3 lines. `sproutboat/max-comment-lines` (`.oxlint/sproutboat`) fails anything longer in `bun run lint`, except `SAFETY:` comments and tool directives.
 
-Files whose bytes feed a build or generation identity, are injected into compiled apps, are copied into user projects or must stay verbatim are exempt in `.oxlintrc.json`: a comment edit there changes an identity or someone's project. They are `src/build.ts`, `compile.ts`, `sqlite.ts`, `bearssl.ts` and `toolchain.ts` (hashed by `integrationIdentity()` into the compile key), `src/node-shims.ts` and `bundle.ts` (shims injected into the app bundle), `templates/**` (copied into projects, embedded in `src/templates-embedded.ts`), `examples/*/**`, `dogfood/**`, `bench/**`, `test/fixtures/*/src/**`, `test/fixtures/workers-verbatim/**` and `test/fixtures/runtime-comparison/**` (apps and benchmark inputs that are built and compared, or hashed into reports). `types/**`, `vendor/**` and `src/templates-embedded.ts` are not linted at all.
+Files whose bytes feed a build or generation identity, are injected into compiled apps, are copied into user projects or must stay verbatim are exempt in `.oxlintrc.json`: a comment edit there changes an identity or someone's project. They are `src/build.ts`, `sqlite.ts` and `packages/dev/src/compile.ts`, `bearssl.ts` and `toolchain.ts` (hashed by `integrationIdentity()` into the compile key), `src/node-shims.ts` and `bundle.ts` (shims injected into the app bundle), `templates/**` (copied into projects, embedded in `src/templates-embedded.ts`), `examples/*/**`, `dogfood/**`, `bench/**`, `test/fixtures/*/src/**`, `test/fixtures/workers-verbatim/**` and `test/fixtures/runtime-comparison/**` (apps and benchmark inputs that are built and compared, or hashed into reports). `types/**`, `vendor/**` and `src/templates-embedded.ts` are not linted at all.
 
 A comment-only change is checked with `bun run check:comments` (necessary, not sufficient: types are erased before the comparison, so `tsc --noEmit` must also pass and any type or declaration change needs a manual look): every MODIFIED source file (.ts/.tsx/.js/.mjs/.cjs) must transpile byte-identical to `origin/main`. It does not compare added files, and fails on deleted or renamed ones; review those by hand.
 
@@ -44,6 +44,10 @@ Interrupting with Ctrl-C or SIGTERM does the same. Tune the deadlines in
 milliseconds with `SB_HARNESS_REQUEST_TIMEOUT_MS` (default 30000),
 `SB_HARNESS_READY_TIMEOUT_MS` (20000) and `SB_HARNESS_BUILD_TIMEOUT_MS`
 (900000); `SB_HARNESS_VERBOSE=1` prints each step as it starts.
+
+## The dev engine package
+
+`packages/dev` is `@sproutboat/dev`, a workspace package that `sproutboat dev` and other tools (Alchemy's provider) run on: the compile, toolchain and BearSSL code, the stable proxy and candidate swap, and `createDevEngine`. `bunfig.toml` pins the hoisted linker because the workspace would otherwise switch Bun to isolated installs. Its version is exact in the root `package.json`; bump both together, and `release.yml` publishes it before the CLI when that version is new.
 
 ## Testing unreleased `@sproutboat` packages
 

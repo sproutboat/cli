@@ -9,6 +9,7 @@ import { bearsslStamp, ensureBearssl } from "./bearssl";
 import { compileSprout, loadPrelude, ltoEnabled, porfforChannel, type Transport } from "./compile";
 import { compileCached } from "./compile-cache";
 import type { BuildTarget } from "./targets";
+import { integrationSourceFiles } from "@sproutboat/dev/identity";
 import {
   ARTIFACT_SCHEMA_VERSION,
   CAPABILITY_PROFILE,
@@ -99,9 +100,10 @@ async function integrationIdentity(): Promise<string> {
   }
   // The patched compiler and the standalone sources are keyed separately (the patch series hash and
   // A21_STANDALONE_FINGERPRINT in the compile key), so this covers the CLI's own integration code.
-  const files = ["build.ts", "compile.ts", "sqlite.ts", "bearssl.ts", "toolchain.ts"].map((file) =>
-    resolve(import.meta.dir, file),
-  );
+  const files = [
+    ...["build.ts", "sqlite.ts"].map((file) => resolve(import.meta.dir, file)),
+    ...integrationSourceFiles(),
+  ];
   return digest(Buffer.concat(await Promise.all(files.map((file) => readFile(file)))));
 }
 

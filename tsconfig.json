@@ -8,5 +8,11 @@
     "noEmit": true,
     "types": ["bun"]
   },
-  "include": ["src/**/*.ts", "examples/*.ts", "test/fixtures/lib/*.ts", "test/fixtures/conformance/*.ts"]
+  "include": [
+    "src/**/*.ts",
+    "packages/*/src/**/*.ts",
+    "examples/*.ts",
+    "test/fixtures/lib/*.ts",
+    "test/fixtures/conformance/*.ts"
+  ]
 }

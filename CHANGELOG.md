@@ -10,6 +10,14 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+### Added
+
+- **`@sproutboat/dev`: the dev engine as a library** (a workspace package, `packages/dev`). `createDevEngine({ stateDir, buildDir, log })` gives `serve` / `update` / `stop` for a Worker given as modules plus Cloudflare metadata, the shape the Cloud takes, so another tool (Alchemy's provider) can run a Worker locally without starting the CLI. It runs the Cloud's emit checks, compiles for this machine and serves it on a stable url that survives updates; a failed update keeps the old build serving. No `process.exit`, no signal handlers, no console output (lines arrive through `log`). Bun only: under Node it fails with a typed error that says to run with Bun. A missing toolchain is a typed error with the fix, never a fallback to workerd.
+
+### Changed
+
+- **`sproutboat dev` is a thin wrapper over `@sproutboat/dev`.** The compile, toolchain, BearSSL and uWebSockets code (`compile.ts`, `toolchain.ts`, `targets.ts`, `bearssl.ts`, `fetch-pinned.ts`, `dev-assets.ts` and their vendored archives) moved into the package, and the stable proxy, the candidate swap, the broker and the sprout run from it. The CLI keeps arguments, file watching, Ctrl-C and the console output. Behaviour is unchanged. `@sproutboat/emit` is now ^0.1.2, the Cloud's version.
+
 ## [0.72.0] - 2026-12-01
 
 The CLI works with a Sproutboat Cloud only (the Community endpoint kind is removed), `kv`, `r2`, `d1` and `queues` use Wrangler 4's spellings and `kv key`, `kv bulk`, `r2 object` and `d1 execute` print what Wrangler 4.170.0 prints (breaking: local dev storage by default, `--remote` is the deployed store), and `secrets.required` is enforced by `deploy`. **Deploy the Cloud first:** a Cloud that predates `secrets.required` refuses the key by name, and the CLI stops rather than send the deploy without the guard. Pins: `@sproutboat/runtime` ^0.51.5 (a bound secret with no value reads `undefined`, an empty one `""`), `@sproutboat/toolchain` ^0.31.1 (Porffor patches P18 and P19), `@sproutboat/wire` 0.23.3; `@sproutboat/emit` ^0.1.1 as in 0.71.0.
