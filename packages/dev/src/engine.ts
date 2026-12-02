@@ -97,6 +97,7 @@ export async function createDevEngine(options: DevEngineOptions): Promise<DevEng
   await mkdir(buildDir, { recursive: true });
   const workers = new Map<string, DevWorker>();
   const names = new Set<string>();
+  const serving = new Set<Promise<unknown>>();
   let closed = false;
 
   async function build(name: string, input: DevWorkerUpdate, port: number): Promise<Running> {
@@ -165,7 +166,15 @@ export async function createDevEngine(options: DevEngineOptions): Promise<DevEng
     }
   }
 
-  async function serve(input: DevWorkerInput): Promise<DevWorker> {
+  function serve(input: DevWorkerInput): Promise<DevWorker> {
+    const task = serveWorker(input);
+    serving.add(task);
+    const settle = () => serving.delete(task);
+    task.then(settle, settle);
+    return task;
+  }
+
+  async function serveWorker(input: DevWorkerInput): Promise<DevWorker> {
     if (closed) throw new Error("the dev engine is closed");
     if (names.has(input.name)) throw new Error(`a worker named ${input.name} is already served by this engine`);
     // Reserved at once: two serves of one name must not both build.
@@ -177,6 +186,10 @@ export async function createDevEngine(options: DevEngineOptions): Promise<DevEng
       } catch (error) {
         stopCandidate(running);
         throw error instanceof Error ? classifyBuildError(error, "start") : new DevBuildError("start", String(error));
+      }
+      if (closed) {
+        stopCandidate(running);
+        throw new Error("the dev engine is closed");
       }
       running.enableDispatch();
       const bind = input.host ?? "127.0.0.1";
@@ -234,6 +247,7 @@ export async function createDevEngine(options: DevEngineOptions): Promise<DevEng
     serve,
     async close() {
       closed = true;
+      await Promise.allSettled([...serving]);
       await Promise.all([...workers.values()].map((worker) => worker.stop()));
     },
   };

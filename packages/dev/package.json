@@ -18,7 +18,9 @@
     "directory": "packages/dev"
   },
   "files": [
+    "LICENSE",
     "README.md",
+    "THIRD_PARTY_NOTICES.md",
     "src",
     "!src/**/*.test.ts",
     "vendor"
