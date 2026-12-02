@@ -24,11 +24,6 @@
   "workspaces": [
     "packages/*"
   ],
-  "fledgling": {
-    "provider": "github",
-    "workflow": "release.yml",
-    "publish": true
-  },
   "files": [
     "CHANGELOG.md",
     "SURFACE.md",
@@ -106,5 +101,10 @@
   },
   "engines": {
     "node": ">=18"
+  },
+  "fledgling": {
+    "provider": "github",
+    "workflow": "release.yml",
+    "publish": true
   }
 }
