@@ -3,3 +3,8 @@
 # binary and examples/workerd.ts against workerd (bun run examples), and src/templates-run.test.ts against
 # `sproutboat dev`; a bare `bun test` at the root must not start them without one.
 pathIgnorePatterns = ["templates/**"]
+
+[install]
+# The packages/dev workspace would otherwise switch Bun to isolated installs, which drops the hoisted @types/node the
+# starters' typecheck (src/templates-run.test.ts) links in.
+linker = "hoisted"

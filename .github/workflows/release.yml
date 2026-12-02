@@ -3,8 +3,8 @@ on:
   push:
     tags: ["v*"]
 
-# Publishes the `sproutboat` package to npm on a `vX.Y.Z` tag whose number
-# matches package.json.
+# Publishes the `sproutboat` package (and its `@sproutboat/dev` workspace package, when that version is new) to npm on a
+# `vX.Y.Z` tag whose number matches package.json.
 #
 # Auth is npm Trusted Publishing (OIDC) — no token secret. One-time setup on
 # npmjs.com: the `sproutboat` package -> Settings -> Trusted Publisher ->
@@ -35,4 +35,18 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun test
+      # @sproutboat/dev first: sproutboat depends on its exact version. A version already on npm is skipped only when the files
+      # npm would publish are the files it already holds; a changed engine without a version bump fails here, because the CLI
+      # would bundle the new code while library users kept the old. Needs a Trusted Publisher for @sproutboat/dev (owner
+      # sproutboat, repo cli, workflow release.yml).
+      - name: publish @sproutboat/dev
+        working-directory: packages/dev
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if npm view "@sproutboat/dev@$version" version >/dev/null 2>&1; then
+            echo "@sproutboat/dev@$version is already on npm: checking it is the same code"
+            bun ../../tools/check-published-package.ts .
+          else
+            npm publish
+          fi
       - run: npm publish

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { emitLog } from "./log";
 
 type Fetcher = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
@@ -34,9 +35,10 @@ export async function fetchPinned(options: FetchPinnedOptions): Promise<Buffer> 
   if (options.localPath && existsSync(options.localPath)) {
     const vendored = await readFile(options.localPath);
     if (sha256Hex(vendored) === sha256) return vendored;
-    console.warn(
-      `fetchPinned: vendored ${options.localPath} does not match the pinned sha256, falling back to download`,
-    );
+    emitLog({
+      kind: "warn",
+      message: `fetchPinned: vendored ${options.localPath} does not match the pinned sha256, falling back to download`,
+    });
   }
   if (options.cachePath && existsSync(options.cachePath)) {
     const cached = await readFile(options.cachePath);

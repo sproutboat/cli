@@ -5,7 +5,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, normalize, resolve } from "node:path";
-import { findRedirect, isSproutFirst, matchHeaders, resolveAssetKey, type AssetManifest } from "./assets";
+import { findRedirect, isSproutFirst, matchHeaders, resolveAssetKey, type AssetManifest } from "@sproutboat/assets";
 
 function readManifest(assetsDir: string): AssetManifest | null {
   const path = join(dirname(assetsDir), "assets.json");

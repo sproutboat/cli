@@ -9,8 +9,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { compileWorker } from "../src/compile";
-import { ensureZig } from "../src/toolchain";
+import { compileWorker } from "../packages/dev/src/compile";
+import { ensureZig } from "../packages/dev/src/toolchain";
 
 const uwsJs = resolve(import.meta.dir, "../node_modules/porffor/compiler/uwebsockets.js");
 const commit = /UWS_COMMIT\s*=\s*['"]([0-9a-f]{40})/.exec(readFileSync(uwsJs, "utf8"))?.[1];
@@ -37,7 +37,7 @@ if (seeded) {
   });
 }
 
-const vendorDir = resolve(import.meta.dir, "../vendor");
+const vendorDir = resolve(import.meta.dir, "../packages/dev/vendor");
 Bun.spawnSync(["mkdir", "-p", vendorDir]);
 const archive = resolve(vendorDir, `uwebsockets-${short}-musl.tar.xz`);
 const tar = Bun.spawnSync(["tar", "--exclude=.git", "-cJf", archive, "-C", depsRoot, `uWebSockets-${commit}-musl`], {
@@ -48,11 +48,11 @@ if (tar.exitCode !== 0) throw new Error("tar failed");
 
 const sha = createHash("sha256").update(readFileSync(archive)).digest("hex");
 console.log(`
-  archive : vendor/uwebsockets-${short}-musl.tar.xz
+  archive : packages/dev/vendor/uwebsockets-${short}-musl.tar.xz
   sha256  : ${sha}
 
 Next:
-  1. set UWS_TARBALL_SHA256 = "${sha}" in src/toolchain.ts
-  2. rm any stale vendor/uwebsockets-*-musl.tar.xz for old commits
-  3. git add vendor/ src/toolchain.ts && commit
+  1. set UWS_TARBALL_SHA256 = "${sha}" in packages/dev/src/toolchain.ts
+  2. rm any stale packages/dev/vendor/uwebsockets-*-musl.tar.xz for old commits
+  3. git add packages/dev/vendor/ packages/dev/src/toolchain.ts && commit
 `);

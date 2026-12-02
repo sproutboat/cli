@@ -17,9 +17,9 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { homedir } from "node:os";
 import { LINUX_TARGETS, type BuildTarget } from "./targets";
-import { resolveHostCompiler } from "./toolchain";
+import { resolveHostCompiler, SQLITE_VERSION } from "./toolchain";
 
-export const SQLITE_VERSION = "3.50.4";
+export { SQLITE_VERSION };
 
 /** Same cache root Zig uses, so one `rm -rf ~/.cache/sproutboat` clears everything. */
 const cacheDir = (): string =>

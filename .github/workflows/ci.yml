@@ -108,7 +108,7 @@ jobs:
             ~/.cache/sproutboat
             !~/.cache/sproutboat/zig-*
             ~/.cache/porffor
-          key: ${{ steps.cache-key.outputs.prefix }}${{ hashFiles('bun.lock', 'src/**', 'examples/**') }}
+          key: ${{ steps.cache-key.outputs.prefix }}${{ hashFiles('bun.lock', 'src/**', 'packages/**', 'examples/**') }}
           restore-keys: ${{ steps.cache-key.outputs.prefix }}
       # Porffor prunes unit dirs unused for a week. A restored dir keeps its
       # old mtime, so mark it used now rather than have it pruned mid-run.

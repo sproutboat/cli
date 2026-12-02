@@ -1,0 +1,62 @@
+{
+  "name": "@sproutboat/dev",
+  "version": "0.1.0",
+  "description": "Sproutboat's local dev engine as a library: serve a Cloudflare-style Worker bundle on the same emitter, Porffor compiler and runtime the Cloud uses. Bun only.",
+  "keywords": [
+    "dev",
+    "local",
+    "porffor",
+    "sproutboat",
+    "workers"
+  ],
+  "homepage": "https://github.com/sproutboat/cli/tree/main/packages/dev",
+  "bugs": "https://github.com/sproutboat/cli/issues",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sproutboat/cli.git",
+    "directory": "packages/dev"
+  },
+  "files": [
+    "LICENSE",
+    "README.md",
+    "THIRD_PARTY_NOTICES.md",
+    "src",
+    "!src/**/*.test.ts",
+    "vendor"
+  ],
+  "type": "module",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "bun": "./src/index.ts",
+      "default": "./src/node.js"
+    },
+    "./host": "./src/host.ts",
+    "./candidate": "./src/candidate.ts",
+    "./log": "./src/log.ts",
+    "./compile": "./src/compile.ts",
+    "./toolchain": "./src/toolchain.ts",
+    "./targets": "./src/targets.ts",
+    "./bearssl": "./src/bearssl.ts",
+    "./identity": "./src/identity.ts",
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "bun test ./"
+  },
+  "dependencies": {
+    "@sproutboat/assets": "^0.4.0",
+    "@sproutboat/emit": "0.1.2",
+    "@sproutboat/runtime": "^0.51.5",
+    "@sproutboat/toolchain": "^0.31.1",
+    "@sproutboat/wire": "0.23.3"
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  }
+}

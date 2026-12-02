@@ -16,6 +16,7 @@
     "types/**",
     "**/worker-configuration.d.ts",
     "vendor/**",
+    "packages/dev/vendor/**",
     "src/templates-embedded.ts"
   ],
   "jsPlugins": [
@@ -32,16 +33,16 @@
     {
       // Comments here are bytes that matter, so they are left as they are: an edit changes a build or generation identity,
       // or the file is code someone copies, or it has to stay verbatim. Trim them in a change that accepts that.
-      //  - build.ts, compile.ts, sqlite.ts, bearssl.ts, toolchain.ts: hashed by integrationIdentity() (build.ts) into the compile key
+      //  - build.ts, sqlite.ts and packages/dev compile.ts, bearssl.ts, toolchain.ts: hashed by integrationIdentity() (build.ts) into the compile key
       //  - node-shims.ts, bundle.ts: shim sources and stubs injected into the app bundle, which is hashed and compiled
       //  - templates/**: copied into user projects and embedded verbatim in src/templates-embedded.ts
       //  - examples/*/**, dogfood/**, bench/**, test/fixtures: apps the benchmarks and conformance runs build and compare
       "files": [
         "src/build.ts",
-        "src/compile.ts",
         "src/sqlite.ts",
-        "src/bearssl.ts",
-        "src/toolchain.ts",
+        "packages/dev/src/compile.ts",
+        "packages/dev/src/bearssl.ts",
+        "packages/dev/src/toolchain.ts",
         "src/node-shims.ts",
         "src/bundle.ts",
         "templates/**",

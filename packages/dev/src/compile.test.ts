@@ -11,7 +11,7 @@ import {
   preludePath,
   wrapNativeFetchHandler,
 } from "./compile";
-import { DEPLOY_TARGET, hostTarget, validateManifest } from "./manifest";
+import { DEPLOY_TARGET, hostTarget, validateManifest } from "@sproutboat/artifact";
 
 test("wrap: injects prelude + env, keeps the handler body verbatim", () => {
   const out = wrapNativeFetchHandler(`export default { fetch(req) { return new Response(env.G); } };`, "/*PRELUDE*/", {

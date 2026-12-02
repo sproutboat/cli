@@ -21,6 +21,9 @@
   "bin": {
     "sproutboat": "bin/sproutboat.cjs"
   },
+  "workspaces": [
+    "packages/*"
+  ],
   "files": [
     "CHANGELOG.md",
     "SURFACE.md",
@@ -72,7 +75,8 @@
     "@sproutboat/artifact": "^0.3.0",
     "@sproutboat/assets": "^0.4.0",
     "@sproutboat/config": "^0.7.0",
-    "@sproutboat/emit": "^0.1.1",
+    "@sproutboat/dev": "0.1.0",
+    "@sproutboat/emit": "0.1.2",
     "@sproutboat/runtime": "^0.51.5",
     "@sproutboat/toolchain": "^0.31.1",
     "@sproutboat/wire": "0.23.3",
@@ -97,5 +101,10 @@
   },
   "engines": {
     "node": ">=18"
+  },
+  "fledgling": {
+    "provider": "github",
+    "workflow": "release.yml",
+    "publish": true
   }
 }
