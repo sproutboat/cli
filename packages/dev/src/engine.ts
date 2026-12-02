@@ -24,6 +24,8 @@ import { DevHost, stopCandidate, waitUntilReady, type Running } from "./host";
 import { withLog, type DevLog, type DevLogEvent } from "./log";
 import { compileSprout, loadPrelude } from "./compile";
 import { ensureBearssl } from "./bearssl";
+import { pinResourceIds } from "./pin-ids";
+import { resourceDirectory, resourceFile } from "./resources";
 import { DevEngineUnavailable, ENGINE_API } from "./unavailable.js";
 
 export type DevModule = ModuleInput;
@@ -73,6 +75,14 @@ export interface DevWorker {
 }
 
 export interface DevEngine {
+  /** The state directory this engine was created with, resolved. */
+  readonly stateDir: string;
+  /**
+   * The SQLite file behind a KV namespace, D1 database or R2 bucket that a Worker pins by id (`namespace_id`, `id`,
+   * `bucket_name`), for the id as the metadata carries it. A host applies D1 migrations to this file before, or while, the
+   * Worker runs; the broker opens the same one. The directory is shared by every worker of the engine.
+   */
+  resourceFile(id: string): string;
   /**
    * Resolves when the first build serves; rejects with `EmitError` (the Cloud would refuse this upload), `DevBuildError`,
    * `DevEngineUnavailable`, or `DevEngineError` (`invalid-name`, `name-in-use`, `engine-closed`, `port-in-use`).
@@ -128,7 +138,7 @@ export async function createDevEngine(options: DevEngineOptions): Promise<DevEng
   // Each worker's broker has its own `state.sqlite` (Durable Object storage and alarms, which are keyed by class and id only,
   // so two workers sharing one would read each other's objects and fire each other's alarms) and its own `d1/` for bare D1
   // bindings. Resources pinned by id (a KV namespace, a D1 database, an R2 bucket, a queue) are shared, as on Cloudflare.
-  const resourceDir = resolve(stateDir, "resources");
+  const resourceDir = resourceDirectory(stateDir);
   const workerStateDir = (name: string) => resolve(stateDir, "workers", workerDirName(name));
   const names = new Set<string>();
   const workers = new Map<string, DevWorker>();
@@ -153,7 +163,7 @@ export async function createDevEngine(options: DevEngineOptions): Promise<DevEng
         const prelude = await loadPrelude("broker");
         const now = new Date();
         const emitted = await emitForCloud(
-          { modules: input.modules, metadata: input.metadata },
+          { modules: input.modules, metadata: pinResourceIds(input.metadata) },
           {
             name,
             prelude,
@@ -320,6 +330,8 @@ export async function createDevEngine(options: DevEngineOptions): Promise<DevEng
   }
 
   return {
+    stateDir,
+    resourceFile: (id) => resourceFile(stateDir, id),
     serve,
     async close() {
       closed = true;

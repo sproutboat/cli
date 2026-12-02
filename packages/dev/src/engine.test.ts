@@ -378,3 +378,19 @@ test("engine: the sprout gets a minimal environment, not this process's", async 
     await worker.stop();
   }
 }, 180_000);
+
+test("engine: ids a host pins (Alchemy's `dev:<uuid>`) are made file-safe, and resourceFile names the file the broker writes", async () => {
+  const id = "dev:5f0b2c1e-9d57-4f0e-8a77-1d3c1a2b3c4d";
+  const worker = await engine.serve({
+    name: "pinned",
+    modules: modules(),
+    metadata: metadata("pinned", id),
+    secrets: { TOKEN: "s3cr3t" },
+  });
+  expect(await (await fetch(`${worker.url}/put`)).text()).toBe("ok");
+  expect(engine.resourceFile(id)).toBe(
+    join(engine.stateDir, "resources", "dev~3a~5f0b2c1e-9d57-4f0e-8a77-1d3c1a2b3c4d.sqlite"),
+  );
+  expect(await Bun.file(engine.resourceFile(id)).exists()).toBe(true);
+  await worker.stop();
+}, 180_000);
