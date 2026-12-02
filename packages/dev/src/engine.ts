@@ -324,7 +324,7 @@ export async function createDevEngine(options: DevEngineOptions): Promise<DevEng
     async close() {
       closed = true;
       closing.abort(closedError());
-      await Promise.allSettled([...serving]);
+      await Promise.allSettled(serving);
       await Promise.all([...workers.values()].map((worker) => worker.stop()));
     },
   };
