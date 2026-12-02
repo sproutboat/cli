@@ -10,6 +10,10 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+## [0.73.0] - 2026-12-02
+
+The dev engine is now a library, `@sproutboat/dev` (first published with this release), so Alchemy's local provider can run a Worker on Sproutboat's engine without starting the CLI.
+
 ### Added
 
 - **`@sproutboat/dev`: the dev engine as a library** (a workspace package, `packages/dev`). `createDevEngine({ stateDir, buildDir, log })` gives `serve` / `update` / `stop` for a Worker given as modules plus Cloudflare metadata, the shape the Cloud takes, so another tool (Alchemy's provider) can run a Worker locally without starting the CLI. It runs the Cloud's emit checks, compiles for this machine and serves it on a stable url that survives updates; a failed update keeps the old build serving. No `process.exit`, no signal handlers, no console output (lines arrive through `log`). Bun only: under Node it fails with a typed error that says to run with Bun. A missing toolchain is a typed error with the fix, never a fallback to workerd.
@@ -2133,7 +2137,8 @@ its own package.
 - Renamed the package to `sproutboat` (was `@sproutboat/cli`); dropped the
   `sprout` bin alias in favour of a user-defined shell alias.
 
-[Unreleased]: https://github.com/sproutboat/cli/compare/v0.72.0...HEAD
+[Unreleased]: https://github.com/sproutboat/cli/compare/v0.73.0...HEAD
+[0.73.0]: https://github.com/sproutboat/cli/compare/v0.72.0...v0.73.0
 [0.72.0]: https://github.com/sproutboat/cli/compare/v0.71.0...v0.72.0
 [0.71.0]: https://github.com/sproutboat/cli/compare/v0.70.0...v0.71.0
 [0.70.0]: https://github.com/sproutboat/cli/compare/v0.69.0...v0.70.0
