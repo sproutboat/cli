@@ -16,13 +16,40 @@ export class DevBuildError extends Error {
   }
 }
 
+export type DevEngineErrorCode =
+  /** The name is empty, `.`, `..`, or too long to be a directory name. */
+  | "invalid-name"
+  /** A worker with this name is already served (or still stopping) in this engine. */
+  | "name-in-use"
+  /** The engine was closed. */
+  | "engine-closed"
+  /** The worker was stopped, so it cannot be updated. */
+  | "worker-stopped"
+  /** The requested `port` on `host` is taken. */
+  | "port-in-use";
+
+/** The call cannot be served because of how the engine or the worker is being used, not because of the Worker's code. */
+export class DevEngineError extends Error {
+  readonly code: DevEngineErrorCode;
+  constructor(code: DevEngineErrorCode, message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "DevEngineError";
+    this.code = code;
+  }
+}
+
 const COMPILER_FIX = "Install a C compiler (macOS: `xcode-select --install`; Linux: `apt install build-essential`).";
 const DOWNLOAD_FIX =
   "Check the network and run again, or install a C compiler, or set SPROUTBOAT_ZIG to a Zig 0.16.0 binary.";
 
 /** A toolchain failure becomes `DevEngineUnavailable` with the fix; anything else in the Worker's own build is a `DevBuildError`. */
 export function classifyBuildError(error: Error, stage: "compile" | "start"): Error {
-  if (error instanceof EmitError || error instanceof DevEngineUnavailable || error instanceof DevBuildError)
+  if (
+    error instanceof EmitError ||
+    error instanceof DevEngineUnavailable ||
+    error instanceof DevBuildError ||
+    error instanceof DevEngineError
+  )
     return error;
   const message = error.message;
   if (error instanceof ZigToolchainError)

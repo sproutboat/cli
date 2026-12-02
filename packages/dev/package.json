@@ -43,6 +43,9 @@
     "./identity": "./src/identity.ts",
     "./package.json": "./package.json"
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "test": "bun test ./"
   },

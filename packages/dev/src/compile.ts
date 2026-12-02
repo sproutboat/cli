@@ -52,6 +52,8 @@ import {
   type Bindings,
   type Transport,
 } from "@sproutboat/runtime";
+// Any Bun-compiled executable embeds the text imports above, so this only picks the prelude source. How Porffor is launched
+// is not decided here: see `CompileInput.launch`.
 const PACKAGED = import.meta.url.includes("/$bunfs/");
 export type { Transport } from "@sproutboat/runtime";
 
@@ -129,6 +131,15 @@ export type CompileInput = {
    * binary, such as a qualification run that only inspects the source.
    */
   emitOnly?: boolean;
+  /**
+   * The command that runs Porffor's ESM launcher (the compiler appends the launcher path and its arguments). Default
+   * `[process.execPath]`, which is `bun` for a library user. A compiled Bun executable is not a general `bun`, so the
+   * `sproutboat` CLI binary passes its own private mode (`[execPath, "__porffor"]`, see `src/main.ts`); another compiled
+   * consumer passes whatever its binary understands.
+   */
+  launch?: string[];
+  /** Aborts a compile that has not finished: the render is killed, and no later stage starts. */
+  signal?: AbortSignal;
 };
 
 /**
@@ -263,6 +274,7 @@ export async function compileSprout(input: CompileInput): Promise<void> {
     await writeGenerated(input);
     return;
   }
+  input.signal?.throwIfAborted();
   // Seed the Porffor uWebSockets cache from the prebuilt archive in `vendor/` so
   // the first build needs no `git` / `make`. The two targets keep separate
   // cache trees and separate uSockets.a, so seed whichever this build wants.
@@ -312,7 +324,7 @@ export async function compileSprout(input: CompileInput): Promise<void> {
   const path = `${zigDir}${process.env.PATH ?? ""}`;
   await compileSproutA21(input, {
     generatedPath,
-    launch: PACKAGED ? [process.execPath, "__porffor"] : [process.execPath],
+    launch: input.launch ?? [process.execPath],
     path,
     hostCompiler,
     uwsVariant,
@@ -358,13 +370,14 @@ async function compileSproutA21(
       `${unitsDir}/`,
       ...STANDALONE_A21_COMPILE_FLAGS,
     ],
-    { cwd: dir, stdout: "pipe", stderr: "pipe", env: { ...process.env, PATH: build.path } },
+    { cwd: dir, stdout: "pipe", stderr: "pipe", env: { ...process.env, PATH: build.path }, signal: input.signal },
   );
   const [code, stdout, stderr] = await Promise.all([
     render.exited,
     new Response(render.stdout).text(),
     new Response(render.stderr).text(),
   ]);
+  input.signal?.throwIfAborted();
   if (code !== 0)
     throw new Error(`Porffor (${a21Channel}) render failed: ${(stderr || stdout).trim() || `exit ${code}`}`);
 
@@ -377,6 +390,8 @@ async function compileSproutA21(
     ".cache/porffor/deps",
     host ? `uWebSockets-${uwsCommitFull()}` : `uWebSockets-${uwsCommitFull()}-musl-${build.uwsVariant ?? "sa-x86_64"}`,
   );
+  // The C compile and link below run in @sproutboat/toolchain, which takes no signal: once started they finish.
+  input.signal?.throwIfAborted();
   await buildStandaloneA21({
     unitsDir,
     outPath: input.outPath,

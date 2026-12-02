@@ -37,6 +37,21 @@ later. If they differ, the gap between `$last_tag` and `$pkg_version` is
 already-decided; your job is to check whether anything landed *since* that
 bump also deserves to move the target further, not to silently re-decide it.
 
+### `@sproutboat/dev` rides along
+
+`packages/dev` is published by the same `release.yml`, before the CLI. If anything under it changed since the last tag
+(`git diff --stat ${last_tag}..HEAD -- packages/dev`, ignoring `*.test.ts`), **bump its version** in
+`packages/dev/package.json` and the exact pin in the root `package.json` (patch for a fix, minor for a feature), then
+`bun install`. Without the bump the workflow fails at "publish @sproutboat/dev" (it compares the packed files with the
+registry's tarball when the version already exists), and if you skipped that check the CLI would ship new engine code
+while library users kept the old. Check it before tagging:
+
+```bash
+bun tools/check-published-package.ts packages/dev   # "matches this checkout", or the files that differ
+```
+
+(A version that is not on npm yet makes the command fail on `npm view`; that is the case where `release.yml` publishes.)
+
 ## 2. Gather what's unreleased
 
 ```bash

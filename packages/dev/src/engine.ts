@@ -19,8 +19,8 @@ import { reachesSubtle } from "@sproutboat/runtime";
 import type { Bindings } from "@sproutboat/wire";
 import { launchCandidate } from "./candidate";
 import { checkDevToolchain } from "./check";
-import { classifyBuildError, DevBuildError } from "./errors";
-import { candidatePort, DevHost, stopCandidate, waitUntilReady, type Running } from "./host";
+import { classifyBuildError, DevBuildError, DevEngineError } from "./errors";
+import { DevHost, stopCandidate, waitUntilReady, type Running } from "./host";
 import { withLog, type DevLog, type DevLogEvent } from "./log";
 import { compileSprout, loadPrelude } from "./compile";
 import { ensureBearssl } from "./bearssl";
@@ -66,13 +66,19 @@ export interface DevWorker {
    * start, the old build keeps serving and this rejects. Updates to one worker run one at a time.
    */
   update(next: DevWorkerUpdate): Promise<{ editToReadyMs: number }>;
+  /** Stops serving and aborts an update in flight (a C build already started runs to its end). Resolves when the sprout is
+   * gone and its files removed; the name is free only then. One promise for every call; `update` after it rejects with
+   * `DevEngineError` (`worker-stopped`). A host killed without `stop` orphans its sprouts: stop workers before exiting. */
   stop(): Promise<void>;
 }
 
 export interface DevEngine {
-  /** Resolves when the first build serves; rejects with `EmitError` (the Cloud would refuse this upload), `DevBuildError` or `DevEngineUnavailable`. */
+  /**
+   * Resolves when the first build serves; rejects with `EmitError` (the Cloud would refuse this upload), `DevBuildError`,
+   * `DevEngineUnavailable`, or `DevEngineError` (`invalid-name`, `name-in-use`, `engine-closed`, `port-in-use`).
+   */
   serve(worker: DevWorkerInput): Promise<DevWorker>;
-  /** Stops every worker and everything the engine started. */
+  /** Stops every worker and everything the engine started, and waits for the processes to exit. */
   close(): Promise<void>;
 }
 
@@ -85,7 +91,31 @@ function secretsOf(input: { metadata: Input; secrets?: Record<string, string> })
   return { ...carried, ...input.secrets };
 }
 
-const unitName = (name: string): string => name.replace(/[^A-Za-z0-9._-]/g, "_");
+const MAX_NAME_FILE = 200;
+
+/**
+ * The directory name a worker's units and state live under. One-to-one on every file system: only lowercase letters, digits
+ * and `-` stand for themselves; anything else, uppercase letters included (`App` and `app` are one directory on macOS),
+ * is `_<hex code point>_`, so `a/b` and `a_b` cannot meet.
+ */
+export function workerDirName(name: string): string {
+  if (!name || name === "." || name === "..")
+    throw new DevEngineError("invalid-name", `${JSON.stringify(name)} is not a usable worker name`);
+  let out = "";
+  for (const char of name) out += /[a-z0-9-]/.test(char) ? char : `_${char.codePointAt(0)!.toString(16)}_`;
+  if (out.length > MAX_NAME_FILE)
+    throw new DevEngineError("invalid-name", `the worker name is too long (${name.length} characters)`);
+  return out;
+}
+
+/** The little the sprout needs from the machine. Everything it knows about the Worker comes from the build and the broker. */
+function sproutEnvironment() {
+  const picked = (["PATH", "HOME", "TMPDIR", "LANG"] as const).flatMap((key) => {
+    const value = process.env[key];
+    return value === undefined ? [] : [[key, value] as const];
+  });
+  return Object.fromEntries(picked);
+}
 
 export async function createDevEngine(options: DevEngineOptions): Promise<DevEngine> {
   const report = await checkDevToolchain();
@@ -95,14 +125,27 @@ export async function createDevEngine(options: DevEngineOptions): Promise<DevEng
   const buildDir = resolve(options.buildDir);
   await mkdir(stateDir, { recursive: true });
   await mkdir(buildDir, { recursive: true });
-  const workers = new Map<string, DevWorker>();
+  // Each worker's broker has its own `state.sqlite` (Durable Object storage and alarms, which are keyed by class and id only,
+  // so two workers sharing one would read each other's objects and fire each other's alarms) and its own `d1/` for bare D1
+  // bindings. Resources pinned by id (a KV namespace, a D1 database, an R2 bucket, a queue) are shared, as on Cloudflare.
+  const resourceDir = resolve(stateDir, "resources");
+  const workerStateDir = (name: string) => resolve(stateDir, "workers", workerDirName(name));
   const names = new Set<string>();
+  const workers = new Map<string, DevWorker>();
   const serving = new Set<Promise<unknown>>();
+  const closing = new AbortController();
   let closed = false;
 
-  async function build(name: string, input: DevWorkerUpdate, port: number): Promise<Running> {
+  /** Stop a candidate and wait until its process is gone and its directory removed. */
+  async function retire(running: Running): Promise<void> {
+    stopCandidate(running);
+    await running.sprout.exited;
+    await rm(running.artifactDir, { recursive: true, force: true });
+  }
+
+  async function build(name: string, input: DevWorkerUpdate, signal: AbortSignal): Promise<Running> {
     const candidateDir = resolve(buildDir, "candidates", `${Date.now()}-${randomUUID().slice(0, 8)}`);
-    const unitsDir = resolve(buildDir, "units", unitName(name));
+    const unitsDir = resolve(buildDir, "units", workerDirName(name));
     const secrets = secretsOf(input);
     let stage: "compile" | "start" = "compile";
     try {
@@ -145,24 +188,40 @@ export async function createDevEngine(options: DevEngineOptions): Promise<DevEng
           // The broker transport links no BearSSL of its own: only crypto.subtle needs it.
           extraLink: tls ? tls.objects.slice(0, -1) : [],
           extraCflags: tls ? ["-I", tls.includeDir] : [],
+          signal,
         });
+        signal.throwIfAborted();
         log({ kind: "info", message: `${name}: compiled in ${((performance.now() - started) / 1000).toFixed(1)} s` });
         stage = "start";
+        const own = workerStateDir(name);
+        await mkdir(own, { recursive: true });
+        // The candidate's port is picked inside the launch, after the compile: a port picked before it is free for minutes.
         return launchCandidate({
           sproutPath,
           artifactDir: candidateDir,
-          stateDir,
+          stateDir: own,
+          resourceDir,
           // SAFETY: emit derives the shape the broker reads; the only difference is `kind` typed as string.
           bindings: emitted.bindings.runtime as Partial<Bindings>,
           secrets,
-          port,
           token: randomUUID(),
           output: { log, worker: name },
+          env: sproutEnvironment(),
         });
       });
     } catch (error) {
       await rm(candidateDir, { recursive: true, force: true });
       throw error instanceof Error ? classifyBuildError(error, stage) : new DevBuildError(stage, String(error));
+    }
+  }
+
+  /** A candidate that must be ready before it serves; one that is not is gone (process and directory) before this throws. */
+  async function ready(candidate: Running): Promise<void> {
+    try {
+      await waitUntilReady(candidate);
+    } catch (error) {
+      await retire(candidate);
+      throw error instanceof Error ? classifyBuildError(error, "start") : new DevBuildError("start", String(error));
     }
   }
 
@@ -174,71 +233,88 @@ export async function createDevEngine(options: DevEngineOptions): Promise<DevEng
     return task;
   }
 
+  const closedError = () => new DevEngineError("engine-closed", "the dev engine is closed");
+
   async function serveWorker(input: DevWorkerInput): Promise<DevWorker> {
-    if (closed) throw new Error("the dev engine is closed");
-    if (names.has(input.name)) throw new Error(`a worker named ${input.name} is already served by this engine`);
-    // Reserved at once: two serves of one name must not both build.
-    names.add(input.name);
+    if (closed) throw closedError();
+    const { name } = input;
+    workerDirName(name); // refuses a name that cannot be a directory, before anything is reserved
+    if (names.has(name))
+      throw new DevEngineError("name-in-use", `a worker named ${name} is already served by this engine`);
+    // Reserved at once: two serves of one name must not both build. Released only once the worker is fully gone.
+    names.add(name);
     try {
-      const running = await build(input.name, input, candidatePort());
-      try {
-        await waitUntilReady(running);
-      } catch (error) {
-        stopCandidate(running);
-        throw error instanceof Error ? classifyBuildError(error, "start") : new DevBuildError("start", String(error));
-      }
+      const running = await build(name, input, closing.signal);
+      await ready(running);
       if (closed) {
-        stopCandidate(running);
-        throw new Error("the dev engine is closed");
+        await retire(running);
+        throw closedError();
       }
       running.enableDispatch();
       const bind = input.host ?? "127.0.0.1";
-      const host = DevHost.start({ host: bind, port: input.port ?? 0, running, log, onExit: input.onExit });
+      let host: DevHost;
+      try {
+        host = DevHost.start({ host: bind, port: input.port ?? 0, running, log, onExit: input.onExit });
+      } catch (error) {
+        // DevHost already stopped the candidate; wait for it to be gone.
+        await retire(running);
+        if (error instanceof Error && "code" in error && error.code === "EADDRINUSE")
+          throw new DevEngineError("port-in-use", `${bind}:${input.port} is already in use`, { cause: error });
+        throw error;
+      }
       const shown = wildcard.has(bind) ? "127.0.0.1" : bind.includes(":") ? `[${bind}]` : bind;
       let secrets = input.secrets;
       let chain: Promise<unknown> = Promise.resolve();
-      let stopped = false;
+      let stopping: Promise<void> | undefined;
+      const stopped = new AbortController();
+      const gone = () => new DevEngineError("worker-stopped", `${name} is stopped`);
+      // Aborts an update's compile when the worker is stopped or the engine closes.
+      const cancel = AbortSignal.any([stopped.signal, closing.signal]);
       const worker: DevWorker = {
-        name: input.name,
+        name,
         url: `http://${shown}:${host.port}`,
         update(next) {
           const run = chain.then(async () => {
-            if (stopped || closed) throw new Error(`${input.name} is stopped`);
+            if (stopping || closed) throw stopping ? gone() : closedError();
             const startedAt = performance.now();
             const nextSecrets = next.secrets ?? secrets;
-            const candidate = await build(input.name, { ...next, secrets: nextSecrets }, candidatePort());
-            try {
-              await waitUntilReady(candidate);
-            } catch (error) {
-              stopCandidate(candidate);
-              throw error instanceof Error
-                ? classifyBuildError(error, "start")
-                : new DevBuildError("start", String(error));
+            const candidate = await build(name, { ...next, secrets: nextSecrets }, cancel);
+            await ready(candidate);
+            if (stopping || closed) {
+              await retire(candidate);
+              throw stopping ? gone() : closedError();
             }
-            if (stopped || closed) {
-              stopCandidate(candidate);
-              throw new Error(`${input.name} is stopped`);
-            }
+            const previous = host.running;
             host.swap(candidate);
             secrets = nextSecrets;
+            await retire(previous);
             return { editToReadyMs: Math.round(performance.now() - startedAt) };
           });
           chain = run.catch(() => {});
           return run;
         },
-        async stop() {
-          if (stopped) return;
-          stopped = true;
-          workers.delete(input.name);
-          names.delete(input.name);
-          host.stop();
-          await chain;
+        // One promise for every caller (`close()` included): a second caller does not return before the first has finished.
+        stop() {
+          stopping ??= (async () => {
+            try {
+              stopped.abort(gone());
+              host.stop();
+              // The name stays taken until the update in flight (aborted above) has cleaned up after itself and the last
+              // candidate's process is gone: a `serve` of this name meanwhile would share its state dir and units.
+              await chain;
+              await retire(host.running);
+            } finally {
+              workers.delete(name);
+              names.delete(name);
+            }
+          })();
+          return stopping;
         },
       };
-      workers.set(input.name, worker);
+      workers.set(name, worker);
       return worker;
     } catch (error) {
-      names.delete(input.name);
+      names.delete(name);
       throw error;
     }
   }
@@ -247,6 +323,7 @@ export async function createDevEngine(options: DevEngineOptions): Promise<DevEng
     serve,
     async close() {
       closed = true;
+      closing.abort(closedError());
       await Promise.allSettled([...serving]);
       await Promise.all([...workers.values()].map((worker) => worker.stop()));
     },

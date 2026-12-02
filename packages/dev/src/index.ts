@@ -8,7 +8,7 @@ export {
   type DevWorkerInput,
   type DevWorkerUpdate,
 } from "./engine";
-export { DevBuildError } from "./errors";
+export { DevBuildError, DevEngineError, type DevEngineErrorCode } from "./errors";
 export { type DevLog, type DevLogEvent } from "./log";
 export { DevEngineUnavailable, ENGINE_API, type DevUnavailableReason } from "./unavailable.js";
 export { EmitError, type EmitIssue, type EmitReason } from "@sproutboat/emit";

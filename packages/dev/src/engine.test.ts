@@ -6,12 +6,14 @@ import { EmitError } from "@sproutboat/emit";
 import {
   checkDevToolchain,
   createDevEngine,
+  DevEngineError,
   DevEngineUnavailable,
   ENGINE_API,
   type DevEngine,
   type DevLogEvent,
   type DevModule,
 } from "./index";
+import { workerDirName } from "./engine";
 
 const SOURCE = `export default {
   async fetch(request, env) {
@@ -232,5 +234,147 @@ test("engine: closing during the first build leaves nothing running", async () =
     expect(left).toEqual([]);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+}, 180_000);
+
+const durable = (who: string) => `import { DurableObject } from "cloudflare:workers";
+export class Counter extends DurableObject {
+  async bump() {
+    const n = ((await this.ctx.storage.get("n")) ?? 0) + 1;
+    await this.ctx.storage.put("n", n);
+    return n;
+  }
+  async arm() {
+    await this.ctx.storage.setAlarm(Date.now() + 600);
+    return true;
+  }
+  async alarm() {
+    console.log("alarm ${who}");
+  }
+}
+export default {
+  async fetch(request, env) {
+    const stub = env.COUNTER.getByName("same");
+    return Response.json(new URL(request.url).pathname === "/arm" ? await stub.arm() : await stub.bump());
+  },
+};`;
+const durableMetadata = {
+  main_module: "index.js",
+  compatibility_date: "2026-11-25",
+  compatibility_flags: [],
+  bindings: [{ type: "durable_object_namespace", name: "COUNTER", class_name: "Counter" }],
+  migrations: { new_tag: "v1", new_sqlite_classes: ["Counter"] },
+};
+
+test("engine: two workers with a same-named Durable Object class keep separate storage and each one's alarm fires on its own worker", async () => {
+  const alpha = await engine.serve({ name: "do-alpha", modules: modules(durable("alpha")), metadata: durableMetadata });
+  try {
+    const beta = await engine.serve({ name: "do-beta", modules: modules(durable("beta")), metadata: durableMetadata });
+    try {
+      expect(await (await fetch(alpha.url)).json()).toBe(1);
+      expect(await (await fetch(alpha.url)).json()).toBe(2);
+      // The same class and the same object name, on the other worker: its own object, not alpha's.
+      expect(await (await fetch(beta.url)).json()).toBe(1);
+      expect(await (await fetch(alpha.url)).json()).toBe(3);
+      await fetch(`${alpha.url}/arm`);
+      await fetch(`${beta.url}/arm`);
+      const fired = () =>
+        events.flatMap((event) => (event.kind === "output" && event.line.startsWith("alarm ") ? [event] : []));
+      for (let tries = 0; fired().length < 2 && tries < 100; tries++) await Bun.sleep(100);
+      await Bun.sleep(1_200); // a stolen alarm would be delivered a second time or to the wrong worker by now
+      const lines = fired().map((event) => `${event.worker}: ${event.line}`);
+      expect(lines.sort()).toEqual(["do-alpha: alarm alpha", "do-beta: alarm beta"]);
+    } finally {
+      await beta.stop();
+    }
+  } finally {
+    await alpha.stop();
+  }
+}, 180_000);
+
+test("engine: stop() keeps the name taken until the update in flight is gone; the name is free after", async () => {
+  const worker = await engine.serve({
+    name: "stopping",
+    modules: modules(),
+    metadata: metadata("a"),
+    secrets: { TOKEN: "t" },
+  });
+  const update = worker.update({ modules: modules(), metadata: metadata("b") }).catch((e) => e);
+  await Bun.sleep(1_500); // the update's compile is under way
+  const stopping = worker.stop();
+  expect(worker.stop()).toBe(stopping); // one promise for every caller
+  const during = await engine.serve({ name: "stopping", modules: modules(), metadata: metadata("c") }).catch((e) => e);
+  expect(during).toBeInstanceOf(DevEngineError);
+  expect(during.code).toBe("name-in-use");
+  await stopping;
+  const aborted = await update;
+  expect(aborted).toBeInstanceOf(DevEngineError);
+  expect(aborted.code).toBe("worker-stopped");
+  const again = await engine.serve({
+    name: "stopping",
+    modules: modules(),
+    metadata: metadata("d"),
+    secrets: { TOKEN: "t" },
+  });
+  expect(await (await fetch(again.url)).json()).toMatchObject({ greeting: "d" });
+  await again.stop();
+  expect(await worker.update({ modules: modules(), metadata: metadata("e") }).catch((e) => e)).toMatchObject({
+    code: "worker-stopped",
+  });
+}, 180_000);
+
+test("engine: a port that is taken is a typed error and leaves the name free", async () => {
+  const taken = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("busy") });
+  try {
+    const refused = await engine
+      .serve({
+        name: "busy-port",
+        modules: modules(),
+        metadata: metadata("x"),
+        secrets: { TOKEN: "t" },
+        port: taken.port,
+      })
+      .catch((e) => e);
+    expect(refused).toBeInstanceOf(DevEngineError);
+    expect(refused.code).toBe("port-in-use");
+    const worker = await engine.serve({
+      name: "busy-port",
+      modules: modules(),
+      metadata: metadata("x"),
+      secrets: { TOKEN: "t" },
+    });
+    await worker.stop();
+  } finally {
+    taken.stop(true);
+  }
+}, 180_000);
+
+test("engine: a worker name is one directory, one-to-one, and never `.` or `..`", async () => {
+  expect(new Set(["a/b", "a_b", "a.b", "App", "app", "a-b", "é"].map(workerDirName)).size).toBe(7);
+  for (const bad of ["", ".", ".."]) expect(() => workerDirName(bad)).toThrow(DevEngineError);
+  expect(workerDirName("My Worker/1")).not.toContain("/");
+  const refused = await engine.serve({ name: "..", modules: modules(), metadata: metadata("x") }).catch((e) => e);
+  expect(refused).toBeInstanceOf(DevEngineError);
+  expect(refused.code).toBe("invalid-name");
+});
+
+test("engine: the sprout gets a minimal environment, not this process's", async () => {
+  process.env.SB_TEST_LEAK = "leaked";
+  const source = `export default { async fetch() { return Response.json({ leak: process.env.SB_TEST_LEAK ?? null }); } };`;
+  const worker = await engine.serve({
+    name: "env-check",
+    modules: modules(source),
+    metadata: {
+      main_module: "index.js",
+      compatibility_date: "2026-11-25",
+      compatibility_flags: ["nodejs_compat"],
+      bindings: [],
+    },
+  });
+  try {
+    expect(await (await fetch(worker.url)).json()).toEqual({ leak: null });
+  } finally {
+    delete process.env.SB_TEST_LEAK;
+    await worker.stop();
   }
 }, 180_000);

@@ -7,7 +7,7 @@ import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { createBroker, listen, listenTransfers, type Bindings } from "@sproutboat/wire";
-import type { Running } from "./host";
+import { candidatePort, type Running } from "./host";
 import type { DevLog } from "./log";
 
 /** Where the sprout's stdout and stderr go: the terminal (`sproutboat dev`) or, line by line, the caller's log. */
@@ -19,11 +19,20 @@ export type LaunchInput = {
   artifactDir: string;
   /** Broker state: KV, R2 metadata, Durable Objects and queues in `state.sqlite`, D1 in `d1/`, pinned resources in `resources/`. */
   stateDir: string;
+  /**
+   * Account-level resources pinned by id (a KV namespace, a D1 database, an R2 bucket, a queue), shared by every worker that
+   * names the same id. Default `<stateDir>/resources`. The engine points every worker at one directory here while each
+   * worker keeps its own `stateDir`, so Durable Object storage and alarms are per worker.
+   */
+  resourceDir?: string;
   bindings: Partial<Bindings> | undefined;
   secrets: Record<string, string>;
-  port: number;
+  /** The sprout's private loopback port. Absent: picked here, as late as possible (after the compile), so it is not taken meanwhile. */
+  port?: number;
   token: string;
   output: SproutOutput;
+  /** What the sprout inherits. Default: this process's whole environment (`sproutboat dev`). The engine passes a minimal one. */
+  env?: Record<string, string | undefined>;
 };
 
 async function pumpLines(stream: ReadableStream<Uint8Array>, emit: (line: string) => void): Promise<void> {
@@ -47,15 +56,16 @@ async function pumpLines(stream: ReadableStream<Uint8Array>, emit: (line: string
 
 export function launchCandidate(input: LaunchInput): Running {
   let dispatchEnabled = false;
+  const port = input.port ?? candidatePort();
   const assetsDir = resolve(input.artifactDir, "assets");
   const broker = createBroker({
     db: resolve(input.stateDir, "state.sqlite"),
     dataDir: resolve(input.stateDir, "d1"),
-    resourceDir: resolve(input.stateDir, "resources"),
+    resourceDir: input.resourceDir ?? resolve(input.stateDir, "resources"),
     token: input.token,
     bindings: input.bindings,
     secrets: input.secrets,
-    sproutUrl: `http://127.0.0.1:${input.port}/`,
+    sproutUrl: `http://127.0.0.1:${port}/`,
     assetsDir: existsSync(assetsDir) ? assetsDir : undefined,
     dispatchEnabled: () => dispatchEnabled,
   });
@@ -75,8 +85,8 @@ export function launchCandidate(input: LaunchInput): Running {
     sprout = Bun.spawn([input.sproutPath], {
       cwd: dirname(input.sproutPath),
       env: {
-        ...process.env,
-        PORT: String(input.port),
+        ...(input.env ?? process.env),
+        PORT: String(port),
         SB_BROKER_PORT: String(server!.port),
         SB_BROKER_TOKEN: input.token,
       },
@@ -107,7 +117,7 @@ export function launchCandidate(input: LaunchInput): Running {
       broker.close();
     },
     expected: false,
-    port: input.port,
+    port,
     transferPort: transferServer?.port,
     enableDispatch: () => {
       dispatchEnabled = true;

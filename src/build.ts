@@ -6,7 +6,7 @@ import { queueSettings, resourceRefs, type SproutboatConfig } from "./config";
 import { ensureSqliteObject } from "./sqlite";
 import { sqliteStamp } from "./sqlite";
 import { bearsslStamp, ensureBearssl } from "./bearssl";
-import { compileSprout, loadPrelude, ltoEnabled, porfforChannel, type Transport } from "./compile";
+import { compileSprout, loadPrelude, ltoEnabled, porfforChannel, PORFFOR_LAUNCH, type Transport } from "./compile";
 import { compileCached } from "./compile-cache";
 import type { BuildTarget } from "./targets";
 import { integrationSourceFiles } from "@sproutboat/dev/identity";
@@ -402,6 +402,7 @@ export async function buildArtifact(input: BuildInput): Promise<BuildOutput> {
           optimize: input.optimize,
           lto: input.lto,
           versionMetadata,
+          launch: PORFFOR_LAUNCH,
         });
       } finally {
         if (unitLock) await rm(unitLock, { recursive: true, force: true });

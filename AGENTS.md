@@ -49,6 +49,8 @@ milliseconds with `SB_HARNESS_REQUEST_TIMEOUT_MS` (default 30000),
 
 `packages/dev` is `@sproutboat/dev`, a workspace package that `sproutboat dev` and other tools (Alchemy's provider) run on: the compile, toolchain and BearSSL code, the stable proxy and candidate swap, and `createDevEngine`. `bunfig.toml` pins the hoisted linker because the workspace would otherwise switch Bun to isolated installs. Its version is exact in the root `package.json`; bump both together, and `release.yml` publishes it before the CLI when that version is new.
 
+**Any change under `packages/dev` that ships (everything in `files`: `src` without tests, `vendor`, the README) needs a version bump of `@sproutboat/dev`** (patch for a fix, minor for a feature), in the same PR: both `packages/dev/package.json` and the exact pin in the root `package.json`, then `bun install` for `bun.lock`. The CLI bundles the engine code of the commit it is built from, but library users get what is on npm under that version. When the version is already on npm, `release.yml` runs `tools/check-published-package.ts`, which compares the files `npm pack` would publish with the registry's tarball and fails the release on any difference, so a forgotten bump stops the release instead of shipping stale code. Run `bun tools/check-published-package.ts packages/dev` yourself before tagging.
+
 ## Testing unreleased `@sproutboat` packages
 
 To run the CLI against local `@sproutboat/runtime`, `toolchain` or `wire`

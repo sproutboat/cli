@@ -39,7 +39,8 @@ await engine.close(); // stops every worker and everything the engine started
   date below the floor builds as the floor.
 - **Typed errors, never a fallback.** A missing toolchain is a `DevEngineUnavailable` with `reason` (`not-bun`,
   `platform`, `compiler`, `toolchain`) and a one-line `fix`. A failed compile is a `DevBuildError`. There is no
-  fallback to workerd or to Cloudflare's local runtime.
+  fallback to workerd or to Cloudflare's local runtime. A call the engine cannot serve is a `DevEngineError` with a
+  `code`: `invalid-name`, `name-in-use`, `engine-closed`, `worker-stopped` or `port-in-use`.
 - **`checkDevToolchain()`** reports the same problems without downloading or compiling anything.
 
 ## What it needs on the machine
@@ -48,10 +49,33 @@ A C compiler (`cc` and `ar`; on macOS `xcode-select --install`) or, on Linux, no
 pinned Zig into `~/.cache/sproutboat` (override with `SPROUTBOAT_TOOLCHAIN_CACHE`) and says so through `log`. Porffor is
 vendored by `@sproutboat/toolchain` and unpacked offline.
 
+## State, processes and stopping
+
+- **State is per worker.** Each worker has its own broker and its own `<stateDir>/workers/<name>/` (Durable Object
+  storage and alarms, bare KV, D1 and R2 bindings), so two workers with a same-named Durable Object class never share
+  objects or steal each other's alarms. Resources pinned by id (a KV `namespace_id`, a D1 `database_id`, an R2 bucket, a
+  queue) live in `<stateDir>/resources/` and are shared by the workers that name the same id, as on Cloudflare. Names
+  become directory names one-to-one (`App` and `app` are different workers and different directories, also on macOS).
+- **The sprout gets a minimal environment** (`PATH`, `HOME`, `TMPDIR`, `LANG`, plus its port and broker settings), not
+  this process's. Vars are baked into the build and secrets come from the broker, so nothing else is needed.
+- **`stop()` and `close()` wait for the sprout process to exit** and for its files to be removed; the name is free only
+  then. `stop()` aborts an update whose compile is still in the Porffor render; a C build already started (it runs in
+  `@sproutboat/toolchain`, which takes no signal) finishes first.
+- **If the host process is killed without `stop()`, its sprouts keep running** (a child is not tied to its parent).
+  Stop workers on your way out; a leftover sprout is only the binary and its loopback ports, and `kill` on its PID
+  ends it.
+
+## Known issues
+
+- **A sprout listens on all interfaces.** The uWebSockets shim in `@sproutboat/toolchain` (`uws-shim.cpp`,
+  `.listen(port)`) takes no host, so the sprout's private port (the one the proxy forwards to) is reachable from the
+  network, not only from loopback. The proxy's own `host` is honoured. The fix is in the toolchain (a bind host the
+  shim reads from the environment) and is a follow-up there; until then, do not run the engine on an untrusted network.
+
 ## Differences from the Cloud
 
 Dev compiles for this machine at `-O0` with the broker transport. The Cloud compiles linux at `-O3` with the embedded
-transport. Each worker has its own broker (state is shared through `stateDir`). Service bindings, Cloudflare-style
+transport. Each worker has its own broker and its own state under `stateDir`. Service bindings, Cloudflare-style
 static assets and local D1 and Queue helpers are later stages.
 
 ## Internal entry points
