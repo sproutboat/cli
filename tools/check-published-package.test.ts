@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compareTarballs, describeDiff, isSame } from "./check-published-package";
+import { compareTarballs, describeDiff, isSame, packedFilename } from "./check-published-package";
 
 let root: string;
 
@@ -49,4 +49,19 @@ test("a tarball that cannot be read fails the comparison", async () => {
   const good = await tarball("good", { "package.json": "{}" });
   await writeFile(join(root, "broken.tgz"), "not a tarball");
   await expect(compareTarballs(good, join(root, "broken.tgz"))).rejects.toThrow("tar could not read");
+});
+
+test("packedFilename reads the npm pack --json output of npm 11 (array) and npm 12 (object keyed by name)", () => {
+  expect(packedFilename(JSON.stringify([{ id: "sproutboat@1.0.0", filename: "sproutboat-1.0.0.tgz" }]))).toBe(
+    "sproutboat-1.0.0.tgz",
+  );
+  expect(
+    packedFilename(JSON.stringify({ sproutboat: { id: "sproutboat@1.0.0", filename: "sproutboat-1.0.0.tgz" } })),
+  ).toBe("sproutboat-1.0.0.tgz");
+  expect(packedFilename(JSON.stringify({ filename: "sproutboat-1.0.0.tgz" }))).toBe("sproutboat-1.0.0.tgz");
+  expect(
+    packedFilename(`sync hooks: ok\n${JSON.stringify({ sproutboat: { filename: "sproutboat-1.0.0.tgz" } })}`),
+  ).toBe("sproutboat-1.0.0.tgz");
+  expect(() => packedFilename("[]")).toThrow("no filename");
+  expect(() => packedFilename("{}")).toThrow("no filename");
 });
