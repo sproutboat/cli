@@ -21,6 +21,8 @@ test("the container is the binary and nothing else, and drains on SIGTERM", () =
   expect(text).toContain('ENTRYPOINT ["/app/notes"]');
   expect(text).toContain("STOPSIGNAL SIGTERM");
   expect(text).toContain("USER 65532:65532");
+  // The binary listens on loopback by default; a container needs every interface for a published port.
+  expect(text).toMatch(/^ENV .*\bSB_HOST=\*/m);
   expect(dockerfile({ name: "notes", target: "linux-arm64" })).toContain("--platform linux/arm64");
 });
 
@@ -46,6 +48,7 @@ test("Fly terminates TLS and gets a drain window longer than the binary's", () =
   expect(toml).toContain('kill_signal = "SIGTERM"');
   expect(toml).toContain("kill_timeout = 10");
   expect(toml).toContain('SB_DRAIN_SECONDS = "8"');
+  expect(toml).toContain('SB_HOST = "*"');
   expect(toml).toContain('handlers = ["tls", "http"]');
   expect(deployFlyScript(input)).toContain("fly deploy -a notes");
 });

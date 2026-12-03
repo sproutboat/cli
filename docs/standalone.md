@@ -16,10 +16,17 @@ mini app, run it on a Pi, later `sproutboat deploy` it.
 ## Runtime surface
 
 Everything a project declares — KV and D1 names, buckets, queues, DO classes,
-cron expressions, `vars` — compiles in. Six things do
+cron expressions, `vars` — compiles in. Seven things do
 not:
 
 - `PORT`: the port to listen on.
+- `SB_HOST`: the address to listen on. The default is `127.0.0.1`, so a binary
+  is reachable from its own machine only. `SB_HOST=*` (or `all`) listens on
+  every interface, as workerd's `-s http=*:8080` does; a literal address
+  (`SB_HOST=10.0.0.5`, `SB_HOST=::1`) binds just that one. A socket handed over
+  by systemd or by `kill -USR2` is used as it is and `SB_HOST` does not apply.
+  Set it to `*` for a container with a published port, Fly, or any proxy or
+  load balancer that is not on the same machine.
 - `SB_DATA_DIR` or `SPROUTBOAT_DATA`: where state lives.
 - `SB_TRUSTED_PROXIES`: trusted reverse-proxy CIDRs, for the client IP (below).
 - `SB_EGRESS_ALLOW`: private addresses `fetch()` may reach, `*` or a
@@ -33,7 +40,7 @@ not:
   with `sproutboat run --env-file` (below), systemd's `EnvironmentFile=`, or
   your container's environment.
 
-All six arrive through the environment, and none of them through flags: a
+All seven arrive through the environment, and none of them through flags: a
 native-fetch binary never sees `argv`, because Porffor's runtime init calls
 `porf_init(0, NULL)`. That suits systemd and docker, which set environment
 variables anyway.
@@ -543,8 +550,9 @@ that triggers more than 200 starts in 2 seconds and closes it, and under load a
 restart can do that. Every later deploy is the same command: `build`, then `deploy-vps.sh`. Secrets
 go in `/etc/notes.env` (`KEY=value` per line, mode 0600), never in the binary.
 TLS is yours: Caddy or nginx on :443 proxying to `127.0.0.1:8080`. The socket
-listens on every address by default; use `ListenStream=127.0.0.1:8080` when a
-proxy on the same box is the only client.
+listens on every address by default (the binary serves on the socket systemd
+hands it, so `SB_HOST` does not apply here); use `ListenStream=127.0.0.1:8080`
+when a proxy on the same box is the only client.
 
 Without the script: `scp dist/app host:/tmp/app.new && ssh host 'sudo install
 -m755 /tmp/app.new /opt/notes/notes && sudo systemctl restart notes'`. If the
@@ -582,7 +590,7 @@ and an empty data directory, nothing else.
 FROM scratch
 COPY --chown=65532:65532 data/ /data/
 COPY --chown=65532:65532 --chmod=0755 notes /app/notes
-ENV PORT=8080 SB_DATA_DIR=/data SB_DRAIN_SECONDS=8
+ENV PORT=8080 SB_HOST=* SB_DATA_DIR=/data SB_DRAIN_SECONDS=8
 EXPOSE 8080
 VOLUME /data
 USER 65532:65532

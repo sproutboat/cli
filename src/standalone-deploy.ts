@@ -22,7 +22,8 @@ FROM scratch
 # below starts out writable by that uid without a RUN step (scratch has no shell).
 COPY --chown=65532:65532 data/ /data/
 COPY --chown=65532:65532 --chmod=0755 ${name} /app/${name}
-ENV PORT=8080 SB_DATA_DIR=/data SB_DRAIN_SECONDS=8
+# A published port reaches the container from outside it, so the binary listens on every interface.
+ENV PORT=8080 SB_HOST=* SB_DATA_DIR=/data SB_DRAIN_SECONDS=8
 EXPOSE 8080
 VOLUME /data
 USER 65532:65532
@@ -128,6 +129,8 @@ kill_timeout = 10
 
 [env]
   PORT = "8080"
+  # Fly's proxy connects from outside the machine, so listen on every interface.
+  SB_HOST = "*"
   SB_DATA_DIR = "/data"
   SB_DRAIN_SECONDS = "8"
 

@@ -72,10 +72,11 @@ vendored by `@sproutboat/toolchain` and unpacked offline.
 
 ## Known issues
 
-- **A sprout listens on all interfaces.** The uWebSockets shim in `@sproutboat/toolchain` (`uws-shim.cpp`,
-  `.listen(port)`) takes no host, so the sprout's private port (the one the proxy forwards to) is reachable from the
-  network, not only from loopback. The proxy's own `host` is honoured. The fix is in the toolchain (a bind host the
-  shim reads from the environment) and is a follow-up there; until then, do not run the engine on an untrusted network.
+- **A sprout listens on all interfaces, with a toolchain older than 0.32.** The uWebSockets shim in `@sproutboat/toolchain`
+  (`uws-shim.cpp`) took no host before 0.32, so the sprout's private port (the one the proxy forwards to) was reachable
+  from the network, not only from loopback. From 0.32 the shim binds 127.0.0.1 unless `SB_HOST` says otherwise, and
+  the engine does not set it. The proxy's own `host` is honoured. With an older toolchain, do not run the engine on an
+  untrusted network.
 
 ## Differences from the Cloud
 
