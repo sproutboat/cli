@@ -1,11 +1,12 @@
 #!/usr/bin/env bun
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync, rmSync } from "node:fs";
 import { isIP } from "node:net";
 import { basename, dirname, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { isString } from "./json";
 import { isBindingName, type SproutboatConfig } from "./config";
+import { checkWranglerFile, sproutdBuildInfo, sproutdModuleConfig, writeSproutdLayout } from "./sproutd-layout";
 import { ALLOW_LEGACY_ENV_FLAG, legacyHandlerRefusal, legacyHandlerWarning, scanForGlobalEnv } from "./legacy-handler";
 import { validateHttpSyncSource } from "./source";
 import { buildArtifact, emitGenerated } from "./build";
@@ -584,6 +585,117 @@ async function buildStandaloneBinary(
   }
 }
 
+/**
+ * `build --target sproutd`: the module compiled against a sproutd generation (the operator path `deploy --sproutd --generation` uses: sproutd's compile-app) and
+ * the folder `sproutd serve` reads: module.so, the project's wrangler file and build.json (src/sproutd-layout.ts).
+ */
+async function buildSproutd(directory: string | undefined, args: string[]) {
+  const value = (name: string) => {
+    const at = args.indexOf(name);
+    if (at < 0) return undefined;
+    const given = args[at + 1];
+    if (given === undefined || given.startsWith("--")) usageError(`${name} needs a value`, SPROUTD_BUILD_USAGE);
+    return given;
+  };
+  if (globalFlags().env !== undefined)
+    fail(
+      "build --target sproutd does not use --env: sproutd serve reads the wrangler file's top level and ignores its env sections",
+    );
+  const sproutd = value("--sproutd") ?? process.env.SPROUTBOAT_SPROUTD;
+  const generation = value("--generation") ?? process.env.SPROUTBOAT_GENERATION;
+  if (!sproutd || !generation)
+    fail(
+      [
+        "build --target sproutd compiles the module against a built sproutd generation, so it needs both:",
+        "  --sproutd <sproutd checkout>   (or SPROUTBOAT_SPROUTD)",
+        "  --generation <built generation directory>   (or SPROUTBOAT_GENERATION)",
+        "(the compile kit that removes this step is not shipped yet)",
+      ].join("\n"),
+    );
+  const project = await readProject(directory);
+  const refusal = checkWranglerFile(project.configFile, project.dialect);
+  if (refusal) fail(refusal);
+  const name = project.config.name;
+  const outDir = resolve(value("--out") ?? resolve(project.directory, "dist"));
+  const info = sproutdBuildInfo(project.config);
+  const compiled = resolve(tmpdir(), `sproutboat-${name}-${process.pid}.so`);
+  console.log(dim(`Compiling ${name} for sproutd (module.so against ${resolve(generation)})…`));
+  try {
+    await compileModule({
+      project: name,
+      emit: async () => {
+        const unit = await emitStandaloneUnit(directory, [], sproutdModuleConfig);
+        return unit.generatedPath;
+      },
+      sproutd,
+      generation,
+      out: compiled,
+      bun: process.versions.bun ? process.execPath : (Bun.which("bun") ?? "bun"),
+    });
+    const wranglerText = await readFile(resolve(project.directory, project.configFile), "utf8");
+    const written = await writeSproutdLayout({
+      outDir,
+      modulePath: compiled,
+      wranglerText,
+      wranglerName: project.configFile,
+      info,
+    });
+    console.log(ok(`built ${name} for sproutd`));
+    console.log(
+      dim(`  folder   ${written.dir}: ${written.files.join(", ")}${written.changed ? "" : " (module unchanged)"}`),
+    );
+    console.log(
+      dim(`  module   ${(written.moduleBytes / 1024).toFixed(0)} KiB, sha256 ${written.moduleSha.slice(0, 16)}`),
+    );
+    if (info.vars.env.length > 0)
+      console.log(
+        dim(
+          `  vars     ${info.vars.env.join(", ")}: read from ${project.configFile} when sproutd serve starts (change one, no rebuild)`,
+        ),
+      );
+    const baked = Object.keys(info.vars.baked);
+    if (baked.length > 0)
+      console.log(
+        dim(`  baked    ${baked.join(", ")}: not strings, so they are compiled in (a new value needs a new build)`),
+      );
+    const kinds: Array<[string, string[]]> = [
+      ["kv", info.bindings.kv],
+      ["d1", info.bindings.d1],
+      ["r2", info.bindings.r2],
+      ["queues", info.bindings.queues],
+      ["durable objects", info.bindings.durableObjects],
+      ["services", info.bindings.services],
+    ];
+    const bound = kinds.filter(([, names]) => names.length > 0);
+    if (bound.length > 0)
+      console.log(
+        dim(
+          `  bindings ${bound.map(([kind, names]) => `${kind}: ${names.join(", ")}`).join(" · ")} (compiled in; adding one needs a new build)`,
+        ),
+      );
+    if (info.bindings.secrets.length > 0)
+      console.log(
+        dim(`  secrets  ${info.bindings.secrets.join(", ")}: put them in .dev.vars or secrets.env beside module.so`),
+      );
+    if (project.config.assets)
+      console.log(
+        amber(
+          "! assets: sproutd serve has no edge program to serve static files yet; only what the worker reads through env.ASSETS is in the module",
+        ),
+      );
+    const shown = relative(process.cwd(), written.dir);
+    console.log(dim(`  run it:  sproutd serve ${shown === "" ? "." : shown.startsWith("..") ? written.dir : shown}`));
+  } catch (error) {
+    if (error instanceof CloudError) fail(error.message);
+    throw error;
+  } finally {
+    await rm(compiled, { force: true });
+  }
+}
+
+const SPROUTD_BUILD_USAGE =
+  "build --target sproutd [--out <dir>] [--sproutd <checkout> --generation <dir>] [project-dir]";
+
 /** `build --emit-only`: stop after writing `sprout.generated.js` and print its path. Every check still fails the build;
  * no compiler, SQLite or BearSSL is acquired. */
 async function emitOnly(directory: string | undefined, target: BuildTarget, standalone: boolean) {
@@ -611,10 +723,13 @@ async function emitStandaloneUnit(
   directory: string | undefined,
   /** Stored secrets the config does not declare: bound anyway, as Cloudflare binds every secret of a Worker. */
   extraSecrets: readonly string[] = [],
+  /** The config the module is compiled from, when it is not the project's as read (`build --target sproutd`: string vars become environment-backed). */
+  moduleConfig?: (config: SproutboatConfig) => SproutboatConfig,
 ): Promise<{ generatedPath: string; assetBake?: AssetBakePlan }> {
   const project = await readProject(directory);
   if (extraSecrets.length > 0)
     project.config = { ...project.config, secrets: [...new Set([...(project.config.secrets ?? []), ...extraSecrets])] };
+  if (moduleConfig) project.config = moduleConfig(project.config);
   try {
     const unit = await emitStandalone(
       {
@@ -2190,6 +2305,17 @@ switch (resolveCommand(command)) {
   case "build": {
     const targetAt = args.indexOf("--target");
     const targetArg = targetAt >= 0 ? args[targetAt + 1] : undefined;
+    if (targetArg === "sproutd") {
+      const valued = new Set(["--target", "--out", "--sproutd", "--generation"]);
+      const here = args.find((arg, at) => !arg.startsWith("--") && !valued.has(args[at - 1] ?? ""));
+      for (const flagName of ["--standalone", "--release", "--deploy-files", "--emit-only"])
+        if (args.includes(flagName))
+          usageError(`${flagName} is for the standalone build, not --target sproutd`, SPROUTD_BUILD_USAGE);
+      await buildSproutd(here, args);
+      break;
+    }
+    if (args.includes("--out") || args.includes("--sproutd") || args.includes("--generation"))
+      usageError("--out, --sproutd and --generation belong to --target sproutd", SPROUTD_BUILD_USAGE);
     const target = targetAt < 0 ? "linux-x86_64" : parseTarget(targetArg);
     if (target === undefined)
       usageError(
