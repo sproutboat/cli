@@ -10,6 +10,10 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+### Added
+
+- **`sproutboat build --target sproutd`** writes the folder `sproutd serve` reads: `module.so`, your wrangler file as it is, and `build.json` (the binding names compiled into the module, and which vars serve fills from the wrangler file). `sproutboat build --target sproutd --out dist && sproutd serve ./dist` works end to end. It compiles against a built sproutd generation (`--sproutd <checkout> --generation <dir>`, or `SPROUTBOAT_SPROUTD` and `SPROUTBOAT_GENERATION`; operators only until the compile kit ships). String `vars` are not baked into this module: the build declares each name as an environment-backed binding, as a secret is, and `sproutd serve` reads the value from the wrangler file when it starts, so a changed var is a redeploy of the same module. A var that is not a string, and every binding name (KV, D1, R2, queues, Durable Objects), stays compiled in. Secrets go in `.dev.vars` or `secrets.env` beside `module.so`; a build never writes them. It refuses `--env` and a config that is not wrangler.json or wrangler.jsonc.
+
 ### Changed
 
 - **A standalone binary listens on 127.0.0.1 by default** (with `@sproutboat/toolchain` 0.32; it used to listen on every interface). `SB_HOST=*` (or `all`) listens on all interfaces, as workerd's `-s http=*:8080` does, and `SB_HOST=<address>` binds one address. `--deploy-files` now sets `SB_HOST=*` in the Dockerfile and `fly.toml`, because a published port and Fly's proxy reach the binary from outside it. A binary run by hand, behind a reverse proxy on the same machine, or under systemd socket activation needs nothing. A binary that is reached from another machine, for example a load balancer, must set `SB_HOST=*` (`docs/standalone.md`).
