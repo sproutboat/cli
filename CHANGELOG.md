@@ -10,6 +10,10 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+### Changed
+
+- **A standalone binary listens on 127.0.0.1 by default** (with `@sproutboat/toolchain` 0.32; it used to listen on every interface). `SB_HOST=*` (or `all`) listens on all interfaces, as workerd's `-s http=*:8080` does, and `SB_HOST=<address>` binds one address. `--deploy-files` now sets `SB_HOST=*` in the Dockerfile and `fly.toml`, because a published port and Fly's proxy reach the binary from outside it. A binary run by hand, behind a reverse proxy on the same machine, or under systemd socket activation needs nothing. A binary that is reached from another machine, for example a load balancer, must set `SB_HOST=*` (`docs/standalone.md`).
+
 ## [0.73.0] - 2026-12-02
 
 The dev engine is now a library, `@sproutboat/dev` (first published with this release), so Alchemy's local provider can run a Worker on Sproutboat's engine without starting the CLI.
