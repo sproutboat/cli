@@ -61,6 +61,25 @@ export function describeDiff(diff: TarballDiff): string {
 export const isSame = (diff: TarballDiff): boolean =>
   diff.changed.length === 0 && diff.onlyLocal.length === 0 && diff.onlyPublished.length === 0;
 
+type PackEntry = { filename?: string };
+
+/**
+ * The tarball name from `npm pack --json`: npm 11 prints an array, npm 12 an object keyed by package name. `prepare` (lefthook)
+ * prints to stdout before the JSON, so parsing starts at the first line that opens it.
+ */
+export function packedFilename(output: string): string {
+  const start = output.search(/^[[{]/m);
+  // SAFETY: `npm pack --json` prints one of the three shapes in PackEntry's doc comment; a different shape finds no filename below and throws.
+  const parsed = JSON.parse(start < 0 ? output : output.slice(start)) as
+    | PackEntry[]
+    | PackEntry
+    | Record<string, PackEntry>;
+  const entries: (PackEntry | undefined)[] = Array.isArray(parsed) ? parsed : [parsed, ...Object.values(parsed)];
+  const filename = entries.find((entry) => entry?.filename)?.filename;
+  if (!filename) throw new Error(`npm pack --json gave no filename: ${output.slice(0, 200)}`);
+  return filename;
+}
+
 async function run(command: string[], cwd: string): Promise<string> {
   const child = Bun.spawn(command, { cwd, stdout: "pipe", stderr: "pipe" });
   const [code, out, err] = await Promise.all([
@@ -79,11 +98,7 @@ async function main(): Promise<void> {
   const spec = `${manifest.name}@${manifest.version}`;
   const work = await mkdtemp(join(tmpdir(), "sb-published-check-"));
   try {
-    // SAFETY: `npm pack --json` prints an array with one entry per packed package, each with its `filename`.
-    const packed = JSON.parse(await run(["npm", "pack", "--json", "--pack-destination", work], dir)) as {
-      filename: string;
-    }[];
-    const local = join(work, packed[0]!.filename);
+    const local = join(work, packedFilename(await run(["npm", "pack", "--json", "--pack-destination", work], dir)));
     const url = await run(["npm", "view", spec, "dist.tarball"], dir);
     if (!url.startsWith("https://")) throw new Error(`npm view ${spec} gave no tarball url: ${url}`);
     const response = await fetch(url);
