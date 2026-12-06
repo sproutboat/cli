@@ -247,6 +247,27 @@ test("cloudflare:workers stays an import for the compiler, and a WorkerEntrypoin
   }
 });
 
+test("cloudflare:node is refused by name, with the two modules a handler can import", async () => {
+  const dir = project({
+    "src/index.js":
+      `import { httpServerHandler } from "cloudflare:node";\n` +
+      `export default { fetch() { return new Response(typeof httpServerHandler); } };\n`,
+  });
+  try {
+    const error = await bundleHandler(join(dir, "src/index.js"), dir).then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+    expect(error).toBeInstanceOf(BundleError);
+    const message = error instanceof Error ? error.message : String(error);
+    expect(message).toContain("cloudflare:node is not available in a compiled handler");
+    expect(message).toContain("cloudflare:workers and cloudflare:sockets");
+    expect(message).not.toContain("Could not resolve");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("from the sockets date a driver bundles with its workerd condition, shimmed net/tls, and a Buffer of its own", async () => {
   const dir = project({
     "node_modules/drv/package.json": JSON.stringify({
