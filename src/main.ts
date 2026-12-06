@@ -13,6 +13,7 @@ import { buildArtifact, emitGenerated } from "./build";
 import { LEGACY_TYPES_FILE, TYPES_FILE } from "./types-gen";
 import { checkTypes, parseTypesArgs, planTypes, refreshTypes, removeLegacyTypes, TYPES_USAGE } from "./types-cmd";
 import { bundleHandler, BundleError, type BundleResult } from "./bundle";
+import { describeDynamicImports, dynamicImportRefusal } from "./dynamic-imports";
 import { runDev } from "./dev";
 import {
   assetBakeWarning,
@@ -422,6 +423,35 @@ async function legacyOnly(directory: string, dialect: string, shadowed: string[]
 
 const entryLabel = (config: { main: string }) => (config.main === ASSETS_ONLY_MAIN ? "assets only" : config.main);
 
+type DynamicImportPolicy = "runtime" | "strict" | "silent";
+
+/** `SPROUTBOAT_DYNAMIC_IMPORTS`: runtime (default), strict (refuse), silent. */
+function dynamicImportPolicy(env: Record<string, string | undefined> = process.env): DynamicImportPolicy {
+  const value = env.SPROUTBOAT_DYNAMIC_IMPORTS?.toLowerCase();
+  if (value === "strict" || value === "refuse") return "strict";
+  if (value === "silent" || value === "off") return "silent";
+  return "runtime";
+}
+
+/** Name every computed import() the build could not resolve, or refuse it under the strict policy. */
+function reportDynamicImports(bundle: BundleResult): void {
+  const policy = dynamicImportPolicy();
+  if (policy === "silent") return;
+  if (policy === "strict") {
+    const refusal = dynamicImportRefusal(bundle.dynamicImports ?? []);
+    if (refusal !== null) fail(refusal.join("\n"));
+    return;
+  }
+  const lines = describeDynamicImports(bundle.dynamicImports ?? []);
+  if (lines.length === 0) return;
+  for (const line of lines) console.warn(amber(`! ${line}`));
+  console.warn(
+    dim(
+      "  It is resolved when the call runs, as workerd does: cloudflare:workers and cloudflare:sockets resolve, anything else rejects with Module not found.",
+    ),
+  );
+}
+
 async function readProject(directory?: string) {
   const project = await readProjectConfig(directory);
   let sourcePath = resolve(project.directory, project.config.main);
@@ -451,6 +481,7 @@ async function readProject(directory?: string) {
   }
   const supported = validateHttpSyncSource(bundle.code, project.config.compatibility_date);
   if (!supported.ok) fail(supported.errors.join("\n"));
+  reportDynamicImports(bundle);
   if (project.dialect === "wrangler" && project.config.main !== ASSETS_ONLY_MAIN && !noticed.has("legacy-handler")) {
     const legacy = scanForGlobalEnv(sourcePath, project.directory);
     if (legacy !== undefined) {

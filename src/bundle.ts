@@ -14,10 +14,13 @@
 import { relative } from "node:path";
 import { SOCKETS_DATE } from "@sproutboat/runtime";
 import { NODE_SHIMS, SOCKET_NODE_SHIMS } from "./node-shims";
+import { analyzeDynamicImports, expandDynamicImportSets, type DynamicImportReport } from "./dynamic-imports";
 
 export type BundleResult = {
   /** One self-contained ESM module: what gets validated, hashed, and compiled. */
   code: string;
+  /** Every `import(expr)` in the bundle, with whether this build resolved it. */
+  dynamicImports?: DynamicImportReport[];
 };
 
 export class BundleError extends Error {
@@ -110,7 +113,6 @@ export default process;
  */
 export const PROCESS_GLOBAL_DATE = "2026-11-23";
 
-const DEPENDENCY_FILES = /node_modules\/.*\.(?:c?js|mjs)$/;
 const APP_AND_DEPENDENCY_FILES = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const loaderOf = (file: string): "js" | "jsx" | "ts" | "tsx" =>
   file.endsWith(".tsx") ? "tsx" : /\.[cm]?ts$/.test(file) ? "ts" : file.endsWith(".jsx") ? "jsx" : "js";
@@ -124,7 +126,7 @@ const loaderOf = (file: string): "js" | "jsx" | "ts" | "tsx" =>
  * handler's own code gets none; from it every project file does, which is `process` and `Buffer` being globals
  * as they are in Workers with `nodejs_compat`, and `process.env` holds the app's text bindings (POPULATE_PROCESS_ENV).
  */
-const nodeGlobalsPlugin = (appOwned: boolean): import("bun").BunPlugin => ({
+const nodeGlobalsPlugin = (appOwned: boolean, projectDir: string): import("bun").BunPlugin => ({
   name: "sproutboat-node-globals",
   setup(build) {
     build.onResolve({ filter: /^sb-node-process$/ }, () => ({ path: "sb-node-process", namespace: "sb-node-global" }));
@@ -132,12 +134,17 @@ const nodeGlobalsPlugin = (appOwned: boolean): import("bun").BunPlugin => ({
       contents: processStub(appOwned),
       loader: "js",
     }));
-    build.onLoad({ filter: appOwned ? APP_AND_DEPENDENCY_FILES : DEPENDENCY_FILES }, async (args) => {
-      const original = await Bun.file(args.path).text();
+    build.onLoad({ filter: APP_AND_DEPENDENCY_FILES }, async (args) => {
+      const source = await Bun.file(args.path).text();
+      const expansion = expandDynamicImportSets(source, { modulePath: args.path, projectDir });
+      const original = expansion.code;
       const text = original.replace(
         SHADOWED_BUILTIN_FUNCTIONS,
         (_m, lead: string, name: string) => `${lead}function ${name}_sb(`,
       );
+      const appFile = !/[\\/]node_modules[\\/]/.test(args.path);
+      if (!appOwned && appFile)
+        return expansion.expanded > 0 ? { contents: expansion.code, loader: loaderOf(args.path) } : undefined;
       const usesBuffer =
         /(?:^|[^.\w$])Buffer\s*[.(]/m.test(text) &&
         !/\b(?:import|require)\b[^;\n]*\bBuffer\b/.test(text) &&
@@ -159,6 +166,18 @@ const nodeGlobalsPlugin = (appOwned: boolean): import("bun").BunPlugin => ({
           : `var process = require("sb-node-process").default;\n`;
       if (usesGlobal) prefix += "var global = globalThis;\n";
       return { contents: prefix + text, loader: loaderOf(args.path) };
+    });
+  },
+});
+
+/** A bundle with no Node compatibility still resolves a known dynamic set: the candidate modules are literal imports. */
+const dynamicImportsPlugin = (projectDir: string): import("bun").BunPlugin => ({
+  name: "sproutboat-dynamic-imports",
+  setup(build) {
+    build.onLoad({ filter: APP_AND_DEPENDENCY_FILES }, async (args) => {
+      const source = await Bun.file(args.path).text();
+      const expansion = expandDynamicImportSets(source, { modulePath: args.path, projectDir });
+      return expansion.expanded > 0 ? { contents: expansion.code, loader: loaderOf(args.path) } : undefined;
     });
   },
 });
@@ -216,7 +235,9 @@ export async function bundleHandler(
       splitting: false,
       sourcemap: "none",
       conditions: sockets ? ["workerd", "worker"] : undefined,
-      plugins: sockets ? [nodeShimsPlugin, socketShimsPlugin, nodeGlobalsPlugin(appOwnedGlobals)] : [nodeShimsPlugin],
+      plugins: sockets
+        ? [nodeShimsPlugin, socketShimsPlugin, nodeGlobalsPlugin(appOwnedGlobals, projectDir)]
+        : [nodeShimsPlugin, dynamicImportsPlugin(projectDir)],
       // WorkerEntrypoint, DurableObject, RpcTarget and env are runtime globals; the
       // compiler turns this import into them, so it stays in the bundle as written.
       external: ["cloudflare:workers", "cloudflare:sockets"],
@@ -235,5 +256,9 @@ export async function bundleHandler(
   const [output] = built.outputs;
   if (output === undefined) throw new BundleError("the bundler produced no output");
 
-  return { code: await output.text() };
+  const code = await output.text();
+  const dynamicImports = analyzeDynamicImports(code).map((report) =>
+    report.module === undefined ? report : { ...report, module: relative(projectDir, report.module) || report.module },
+  );
+  return { code, dynamicImports };
 }
