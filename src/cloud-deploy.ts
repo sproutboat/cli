@@ -4,6 +4,7 @@
  */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { availableParallelism, freemem } from "node:os";
 import { resolve } from "node:path";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { APP_NAME_MAX } from "./wrangler-config";
@@ -548,6 +549,109 @@ export type ModuleInputs = {
   bun: string;
 };
 
+/** One link job peaks around 150 MB on a large app (doc 104 section 2.2); 400 MB leaves room so an 8 GB box does not OOM. */
+export const LINK_JOB_MEMORY_MB = 400;
+
+/**
+ * How many parts of a split link to compile at once: one per core, capped by free memory (doc 104 fix 1). The floor of
+ * one job keeps the count valid on a machine with little free memory; the split still lowers the link's own peak.
+ */
+export function linkJobs(cores: number, freeBytes: number, perJobMb = LINK_JOB_MEMORY_MB): number {
+  const byMemory = Math.floor(freeBytes / (perJobMb * 1024 * 1024));
+  return Math.max(1, Math.min(Math.max(1, Math.floor(cores)), byMemory));
+}
+
+/**
+ * Memory the link can use, in bytes, with the cache counted as reclaimable: Linux's MemAvailable and macOS's inactive
+ * and speculative pages. `freemem()` alone reads a few hundred MB on a warm Mac while several GiB are available, which
+ * would cap the jobs at one (doc 104's cap is for a box that is really small).
+ */
+export function linkFreeBytes(): number {
+  if (process.platform === "linux") {
+    const proc = procAvailableBytes();
+    const available = proc ?? freemem();
+    const cgroup = cgroupHeadroom(
+      readTextIfPresent("/sys/fs/cgroup/memory.max"),
+      readTextIfPresent("/sys/fs/cgroup/memory.current"),
+    );
+    return cgroup === undefined ? available : Math.min(available, cgroup);
+  }
+  if (process.platform === "darwin") {
+    try {
+      const p = Bun.spawnSync(["vm_stat"], { stdout: "pipe", stderr: "pipe" });
+      if (p.exitCode === 0) {
+        const available = darwinAvailableBytes(p.stdout.toString());
+        if (available !== undefined) return available;
+      }
+    } catch {
+      // No vm_stat: fall through to the standard reading.
+    }
+  }
+  return freemem();
+}
+
+function readTextIfPresent(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+/** Linux's MemAvailable, which counts reclaimable page cache; `/proc/meminfo` is absent in a few containers. */
+function procAvailableBytes(): number | undefined {
+  const meminfo = readTextIfPresent("/proc/meminfo");
+  const available = meminfo === undefined ? undefined : /^MemAvailable:\s+(\d+) kB$/m.exec(meminfo);
+  return available ? Number(available[1]) * 1024 : undefined;
+}
+
+/**
+ * Room left under the cgroup's memory limit (v2 `memory.max` minus `memory.current`); `max` or an unreadable file
+ * means the cgroup has no limit of its own. A build inside a 1 GB container must not plan eight link jobs because the
+ * host has 16 GB.
+ */
+export function cgroupHeadroom(max: string | undefined, current: string | undefined): number | undefined {
+  const limit = max?.trim();
+  if (limit === undefined || limit === "" || limit === "max") return undefined;
+  const bytes = Number(limit);
+  const used = Number(current);
+  if (!Number.isFinite(bytes) || !Number.isFinite(used)) return undefined;
+  return Math.max(0, bytes - used);
+}
+
+/** macOS `vm_stat`: free, inactive, speculative and purgeable pages are the memory a new process can get. */
+export function darwinAvailableBytes(vmStat: string): number | undefined {
+  const size = Number(/page size of (\d+) bytes/.exec(vmStat)?.[1] ?? 0);
+  if (size === 0) return undefined;
+  let pages = 0;
+  let found = false;
+  for (const label of ["Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"]) {
+    const pagesOf = new RegExp(`^${label}:\\s+(\\d+)\\.?$`, "m").exec(vmStat);
+    if (pagesOf === null) continue;
+    found = true;
+    pages += Number(pagesOf[1]);
+  }
+  return found ? pages * size : undefined;
+}
+
+/** The settings the CLI fills in; a closed shape so an env name cannot be misspelled in passing. */
+export type LinkEnv = { SPROUTD_LINK_SPLIT_KB?: string; SPROUTD_LINK_JOBS?: string };
+
+/**
+ * The split link settings the Cloud's builder passes to sproutd (SPROUTD_LINK_SPLIT_KB=1024, one part per core), only
+ * where the caller left them unset: an explicit value in the environment wins, including `0` to link as one unit.
+ */
+export function linkDefaultEnv(
+  env: Record<string, string | undefined> = process.env,
+  cores = availableParallelism(),
+  freeBytes = linkFreeBytes(),
+): LinkEnv {
+  const defaults: LinkEnv = {};
+  if (env.SPROUTD_LINK_SPLIT_KB === undefined) defaults.SPROUTD_LINK_SPLIT_KB = "1024";
+  if (env.SPROUTD_LINK_JOBS === undefined) defaults.SPROUTD_LINK_JOBS = String(linkJobs(cores, freeBytes));
+  return defaults;
+}
+
 /**
  * Operators only: compile the app into a module the way tools/sbcloud-deploy does, the CLI's standalone emit and
  * then sproutd's compile-app against a built generation. Regular deploys send the source to the Cloud to build.
@@ -568,9 +672,13 @@ export async function compileModule(input: ModuleInputs): Promise<void> {
   if (!existsSync(resolve(generation, "manifest.json")))
     throw new CloudError(`${resolve(generation)} is not a built generation (--generation)`);
   const unit = await input.emit();
+  // The Cloud's builder links the app's C as parallel parts (SPROUTD_LINK_SPLIT_KB=1024, SPROUTD_LINK_JOBS=cores);
+  // without it the CLI's link runs as one translation unit on one core (doc 104). Same flags, same bytes as the
+  // Cloud's split link at one job, and the user can still override either setting, or set SPROUTD_LINK_SPLIT_KB=0.
   const run = Bun.spawnSync([input.bun, compiler, resolve(generation), unit, input.out, "--name", input.project], {
     stdout: "pipe",
     stderr: "pipe",
+    env: { ...process.env, ...linkDefaultEnv() },
   });
   const stdout = run.stdout.toString();
   if (run.exitCode !== 0)
