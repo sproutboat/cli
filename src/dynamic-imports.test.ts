@@ -49,6 +49,7 @@ test("a literal built-in and a literal missing module are told apart", () => {
   const code = `const a = () => import("cloudflare:workers");\nconst b = () => import("./missing.js");`;
   const sites = analyzeDynamicImports(code);
   expect(sites.map((site) => site.kind)).toEqual(["builtin", "literal"]);
+  expect(describeDynamicImports(sites)).toEqual([]);
 });
 
 test("a reassigned identifier is not folded", () => {
