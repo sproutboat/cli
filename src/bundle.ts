@@ -29,6 +29,23 @@ export class BundleError extends Error {
 
 const entryLabel = (entryPath: string, projectDir: string): string => relative(projectDir, entryPath) || entryPath;
 
+/**
+ * `cloudflare:workers` and `cloudflare:sockets` are the two cloudflare: modules a compiled handler has:
+ * the compiler turns them into runtime globals or the sockets binding (see `external` below). Any other one,
+ * `cloudflare:node` included, has no implementation, and Bun's own message would be "Could not resolve
+ * \"cloudflare:node\". Maybe you need to \"bun install\"?", which points at the wrong fix.
+ */
+const unsupportedCloudflare: import("bun").BunPlugin = {
+  name: "sproutboat-cloudflare-modules",
+  setup(build) {
+    build.onResolve({ filter: /^cloudflare:(?!workers$|sockets$)/ }, (args) => {
+      throw new Error(
+        `${args.path} is not available in a compiled handler; a handler can import cloudflare:workers and cloudflare:sockets`,
+      );
+    });
+  },
+};
+
 const shimSpecifiers = new RegExp(
   `^(${Object.keys(NODE_SHIMS)
     .map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
@@ -216,7 +233,9 @@ export async function bundleHandler(
       splitting: false,
       sourcemap: "none",
       conditions: sockets ? ["workerd", "worker"] : undefined,
-      plugins: sockets ? [nodeShimsPlugin, socketShimsPlugin, nodeGlobalsPlugin(appOwnedGlobals)] : [nodeShimsPlugin],
+      plugins: sockets
+        ? [unsupportedCloudflare, nodeShimsPlugin, socketShimsPlugin, nodeGlobalsPlugin(appOwnedGlobals)]
+        : [unsupportedCloudflare, nodeShimsPlugin],
       // WorkerEntrypoint, DurableObject, RpcTarget and env are runtime globals; the
       // compiler turns this import into them, so it stays in the bundle as written.
       external: ["cloudflare:workers", "cloudflare:sockets"],
