@@ -4,9 +4,10 @@
  */
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { authHeaders, CloudError, explainApiFailure, parseBody } from "./cloud";
+import { authHeaders, cannotReach, CloudError, explainApiFailure, parseBody } from "./cloud";
 import { dataErrorMessage } from "./data-errors";
 import { isString } from "./json";
+import { fetchMulti } from "./multi-fetch";
 import { unknownArguments } from "./wrangler-output";
 
 const WHERE = "[--local | --remote] [--persist-to <dir>]";
@@ -328,16 +329,20 @@ export function cloudTarget(apiUrl: string, token: string, app: string, bucket: 
   return {
     bucket,
     app,
-    request: (method, key, init = {}) => {
+    request: async (method, key, init = {}) => {
       const headers = new Headers({ ...authHeaders(token), ...init.headers });
       if (init.body !== undefined) headers.set("content-length", String(init.body.byteLength));
       const path = key.split("/").map(encodeURIComponent).join("/");
-      return fetch(`${apiUrl}/v1/apps/${app}/r2/${encodeURIComponent(bucket)}/objects/${path}`, {
-        method,
-        headers,
-        body: init.body,
-        decompress: false,
-      });
+      try {
+        return await fetchMulti(`${apiUrl}/v1/apps/${app}/r2/${encodeURIComponent(bucket)}/objects/${path}`, {
+          method,
+          headers,
+          body: init.body,
+          decompress: false,
+        });
+      } catch (error) {
+        throw cannotReach(apiUrl, error);
+      }
     },
   };
 }

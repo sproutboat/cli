@@ -71,6 +71,7 @@ import {
   type CloudIo,
 } from "./cloud";
 import { chooseUpload, type BundleUpload } from "./bundle-deploy";
+import { fetchMulti } from "./multi-fetch";
 import {
   BundleKindUnavailable,
   buildAndDeploy,
@@ -1617,6 +1618,12 @@ async function cloudTail(parsed: TailArgs, targetUrl: string) {
       ...request,
       format: parsed.format,
       signal: controller.signal,
+      // The live tail is a GET stream: an address walk before the stream starts is safe, and none happens after it does.
+      fetchFn: Object.assign(
+        (input: string | URL | Request, init?: BunFetchRequestInit) =>
+          fetchMulti(input instanceof Request ? input.url : String(input), init),
+        { preconnect: fetch.preconnect },
+      ),
       // A Cloud API restart (an install) answers 5xx for ~15 s: keep reconnecting (backoff up to 8 s) until it is back or Ctrl-C.
       maxFailures: Number.POSITIVE_INFINITY,
       explain: (status, body) => explainTailRefusal(app, status, body),

@@ -12,8 +12,9 @@ import { readAssetRules, walkAssets, type AssetEntry, type AssetManifest } from 
 import type { SproutboatConfig } from "./config";
 import { MAX_BINDINGS, type CloudBindings, type RecordBinding, type RecordQueueConsumer } from "./cloud-bindings";
 import type { BundleUpload } from "./bundle-deploy";
-import { authHeaders, CloudError, explainApiFailure, parseBody, type CloudIo } from "./cloud";
+import { authHeaders, cannotReach, CloudError, explainApiFailure, parseBody, type CloudIo } from "./cloud";
 import { isSafeInteger, isString, jsonObject, type JsonObject, type JsonValue } from "./json";
+import { fetchMulti } from "./multi-fetch";
 import { dim, ok, rose, step } from "./style";
 
 export const CLOUD_PROJECT_RE = new RegExp(`^[a-z0-9]([a-z0-9-]{1,${APP_NAME_MAX - 2}}[a-z0-9])?$`);
@@ -297,9 +298,9 @@ export function makeCall(plan: CloudCredentials, hooks: CallHooks = {}): CallFn 
     let text = "";
     for (let attempt = 0; ; attempt++) {
       try {
-        response = await fetch(`${plan.apiUrl}${c.path}`, { method: c.method, headers, body });
-      } catch {
-        throw new CloudError(`cannot reach ${plan.apiUrl}; check the address and your network`);
+        response = await fetchMulti(`${plan.apiUrl}${c.path}`, { method: c.method, headers, body });
+      } catch (error) {
+        throw cannotReach(plan.apiUrl, error);
       }
       text = await response.text();
       // 429 is retried only when the caller did not list it as an answer it handles itself (domains and data routes do).
@@ -972,7 +973,7 @@ async function followBuild(
     reconnects++;
     let response: Response;
     try {
-      response = await fetch(`${plan.apiUrl}/v1/builds/${first.id}/events?after=${lastSeq}`, { headers, signal });
+      response = await fetchMulti(`${plan.apiUrl}/v1/builds/${first.id}/events?after=${lastSeq}`, { headers, signal });
     } catch {
       if (signal?.aborted) throw new Interrupted("build canceled");
       continue;
