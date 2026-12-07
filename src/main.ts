@@ -5,6 +5,7 @@ import { isIP } from "node:net";
 import { basename, dirname, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { isString } from "./json";
+import { MODULE_FILE, moduleInputDigest, recordModule, reusableModule } from "./module-cache";
 import { isBindingName, type SproutboatConfig } from "./config";
 import {
   checkWranglerFile,
@@ -99,6 +100,7 @@ import {
   formatKiB,
   hostFor,
   Interrupted,
+  linkSplitKb,
   makeCall,
   tailBuild,
   waitForApply,
@@ -706,40 +708,53 @@ async function buildSproutd(directory: string | undefined, args: string[]) {
   if (refusal) fail(refusal);
   const name = project.config.name;
   const outDir = resolve(value("--out") ?? resolve(project.directory, "dist"));
-
   let built: SproutdBuild;
   if (kit !== undefined) {
     console.log(dim(`Compiling ${name} for sproutd with the ${kit.manifest.version} kit (${kit.dir})…`));
-    console.log(
-      dim(
-        "  the first compile downloads about 455 MB of Zig and can take a few minutes; later builds reuse the kit's cache",
-      ),
-    );
-    const started = Date.now();
-    const result = runKitCompile(kit, { wrangler: resolve(project.directory, project.configFile), out: outDir });
-    const seconds = ((Date.now() - started) / 1000).toFixed(1);
-    if (result.code === 2) {
-      const refusals = parseKitRefusals(result.stderr);
-      const lines =
-        refusals.length > 0
-          ? refusals
-          : [{ field: "compile", reason: (result.stderr.trim() || result.stdout.trim()).slice(-2000) || "refused" }];
-      for (const entry of lines) console.error(`${rose("✗")} ${entry.field}: ${entry.reason}`);
-      process.exit(2);
+    const wrangler = resolve(project.directory, project.configFile);
+    // The kit compiles the project itself, so its wrangler file is an input beside the emitted unit (see kitInputDigest).
+    const digest = await kitInputDigest(directory, name, kit, wrangler);
+    if (digest !== undefined && reusableModule(outDir, digest) !== undefined) {
+      built = await readKitBuild(outDir).catch((error: Error) => fail(error.message));
+      console.log(
+        dim(
+          `  compile  inputs unchanged since the last build: reused module.so from ${built.dir} (delete it to rebuild)`,
+        ),
+      );
+    } else {
+      console.log(
+        dim(
+          "  the first compile downloads about 455 MB of Zig and can take a few minutes; later builds reuse the kit's cache",
+        ),
+      );
+      const started = Date.now();
+      const result = runKitCompile(kit, { wrangler, out: outDir });
+      const seconds = ((Date.now() - started) / 1000).toFixed(1);
+      if (result.code === 2) {
+        const refusals = parseKitRefusals(result.stderr);
+        const lines =
+          refusals.length > 0
+            ? refusals
+            : [{ field: "compile", reason: (result.stderr.trim() || result.stdout.trim()).slice(-2000) || "refused" }];
+        for (const entry of lines) console.error(`${rose("✗")} ${entry.field}: ${entry.reason}`);
+        process.exit(2);
+      }
+      if (result.code !== 0) {
+        const tail = (result.stderr.trim() || result.stdout.trim()).split("\n").slice(-6).join("\n");
+        fail(`the kit's compile failed (exit ${result.code})${tail === "" ? "" : `:\n${tail}`}`);
+      }
+      for (const note of kitCompatNotes(result.stderr)) console.log(dim(`  ${note}`));
+      console.log(dim(`  compiled in ${seconds} s`));
+      built = await readKitBuild(outDir, result.stdout).catch((error: Error) => fail(error.message));
+      if (digest !== undefined && (await kitInputDigest(directory, name, kit, wrangler)) === digest)
+        recordModule(outDir, digest, resolve(outDir, MODULE_FILE), CLI_VERSION);
     }
-    if (result.code !== 0) {
-      const tail = (result.stderr.trim() || result.stdout.trim()).split("\n").slice(-6).join("\n");
-      fail(`the kit's compile failed (exit ${result.code})${tail === "" ? "" : `:\n${tail}`}`);
-    }
-    for (const note of kitCompatNotes(result.stderr)) console.log(dim(`  ${note}`));
-    console.log(dim(`  compiled in ${seconds} s`));
-    built = await readKitBuild(outDir, result.stdout).catch((error: Error) => fail(error.message));
   } else {
     const info = sproutdBuildInfo(project.config);
     const compiled = resolve(tmpdir(), `sproutboat-${name}-${process.pid}.so`);
     console.log(dim(`Compiling ${name} for sproutd (module.so against ${resolve(generation!)})…`));
     try {
-      await compileModule({
+      const result = await compileModule({
         project: name,
         emit: async () => {
           const unit = await emitStandaloneUnit(directory, [], sproutdModuleConfig);
@@ -749,15 +764,22 @@ async function buildSproutd(directory: string | undefined, args: string[]) {
         generation: generation!,
         out: compiled,
         bun: process.versions.bun ? process.execPath : (Bun.which("bun") ?? "bun"),
+        cacheDir: outDir,
       });
       const wranglerText = await readFile(resolve(project.directory, project.configFile), "utf8");
       const written = await writeSproutdLayout({
         outDir,
-        modulePath: compiled,
+        modulePath: result.modulePath,
         wranglerText,
         wranglerName: project.configFile,
         info,
       });
+      if (result.reused)
+        console.log(
+          dim(
+            `  compile  inputs unchanged since the last build: reused module.so from ${written.dir} (delete it to rebuild)`,
+          ),
+        );
       built = { ...written, info };
     } catch (error) {
       if (error instanceof CloudError) fail(error.message);
@@ -822,6 +844,36 @@ async function emitStandaloneUnit(
     return unit;
   } catch (error) {
     return fail(error instanceof Error ? error.message : String(error));
+  }
+}
+
+/**
+ * The kit build's inputs, or undefined on any doubt (the caller compiles as before). The unit is the source proxy: the kit
+ * bundles the same project, and its wrangler file is a second input because the kit reads it for config and assets.
+ */
+async function kitInputDigest(
+  directory: string | undefined,
+  project: string,
+  kit: SproutdKit,
+  wrangler: string,
+): Promise<string | undefined> {
+  try {
+    const unit = await emitStandaloneUnit(directory, [], sproutdModuleConfig);
+    return moduleInputDigest({
+      cliVersion: CLI_VERSION,
+      project,
+      unit: unit.generatedPath,
+      target: { kind: "kit", version: kit.manifest.version, dir: kit.dir },
+      files: { wrangler },
+      splitKb: linkSplitKb(),
+      bun: {
+        path: process.versions.bun ? process.execPath : (Bun.which("bun") ?? "bun"),
+        version: process.versions.bun ?? "node",
+      },
+      env: process.env,
+    });
+  } catch {
+    return undefined;
   }
 }
 

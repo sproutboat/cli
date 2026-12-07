@@ -420,6 +420,39 @@ describe("sproutboat build --target sproutd --kit", () => {
     expect(existsSync(join(toolchainCache(), "sproutd-kit", `compile-${VERSION}`, "argv.json"))).toBe(true);
   }, 60_000);
 
+  test("reuses the module when nothing changed, and compiles when the kit or the wrangler file changes", async () => {
+    const dir = app("reuse-app");
+    const out = join(root, "out-reuse");
+    const first = await cli(["build", dir, "--target", "sproutd", "--kit", kitDir, "--out", out]);
+    expect(first.code, first.stderr + first.stdout).toBe(0);
+    const compiled = join(toolchainCache(), "sproutd-kit", `compile-${VERSION}`, "argv.json");
+    expect(existsSync(compiled)).toBe(true);
+
+    // Wiping the kit's own cache entry makes a compile visible: a reuse must not write it back.
+    rmSync(compiled, { force: true });
+    const second = await cli(["build", dir, "--target", "sproutd", "--kit", kitDir, "--out", out]);
+    expect(second.code, second.stderr + second.stdout).toBe(0);
+    expect(second.stdout).toContain("inputs unchanged since the last build");
+    expect(existsSync(compiled)).toBe(false);
+
+    // A rebuilt kit of the same version is a new compiler, so it compiles.
+    writeFileSync(join(kitDir, "compile"), `${FAKE_COMPILE}\n`);
+    const rebuilt = await cli(["build", dir, "--target", "sproutd", "--kit", kitDir, "--out", out]);
+    expect(rebuilt.code, rebuilt.stderr + rebuilt.stdout).toBe(0);
+    expect(existsSync(compiled)).toBe(true);
+    writeFileSync(join(kitDir, "compile"), FAKE_COMPILE);
+
+    // The kit reads the wrangler file itself: a change there is an input even when the source is the same.
+    rmSync(compiled, { force: true });
+    writeFileSync(
+      join(dir, "wrangler.jsonc"),
+      JSON.stringify({ name: "reuse-app", main: "src/index.js", compatibility_date: "2026-11-18", vars: { A: "b" } }),
+    );
+    const third = await cli(["build", dir, "--target", "sproutd", "--kit", kitDir, "--out", out]);
+    expect(third.code, third.stderr + third.stdout).toBe(0);
+    expect(existsSync(compiled)).toBe(true);
+  }, 120_000);
+
   test("the kit path refuses a Node API in the bundled handler, as the checkout path does", async () => {
     const dir = appWithSource(
       "node-api-app",
