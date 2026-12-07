@@ -1,6 +1,7 @@
 /** Sproutboat Cloud sessions: endpoint detection, the device-code login (RFC 8628), whoami, logout and the team a command
  * acts for. Nothing here exits the process or reads the terminal, so tests drive it with an injected `CloudIo`. */
 import { isSafeInteger, isString, jsonObject, parseJsonValue, type JsonObject } from "./json";
+import { addressesTried, fetchMulti } from "./multi-fetch";
 import { requiredSecretsMessage } from "./required-secrets";
 import {
   forgetToken,
@@ -40,11 +41,20 @@ function errorText(body: JsonObject | undefined, status: number): string {
   return isString(message) ? message : `HTTP ${status}`;
 }
 
+/** What every API call says when no address answered: the same sentence as before, now counting the addresses it tried. */
+export function cannotReach(apiUrl: string, cause: unknown): CloudError {
+  const tried = addressesTried(cause);
+  if (tried === undefined) return new CloudError(`cannot reach ${apiUrl}; check the address and your network`);
+  return new CloudError(
+    `cannot reach ${apiUrl} (tried ${tried} address${tried === 1 ? "" : "es"}); check the address and your network`,
+  );
+}
+
 async function fetchOrExplain(apiUrl: string, url: string, init: RequestInit): Promise<Response> {
   try {
-    return await fetch(url, init);
-  } catch {
-    throw new CloudError(`cannot reach ${apiUrl}; check the address and your network`);
+    return await fetchMulti(url, init);
+  } catch (error) {
+    throw cannotReach(apiUrl, error);
   }
 }
 
@@ -114,7 +124,7 @@ export async function deviceLogin(options: DeviceLoginOptions): Promise<DeviceLo
     await io.sleep(interval * 1000);
     let response: Response;
     try {
-      response = await fetch(`${apiUrl}/v1/device/token`, {
+      response = await fetchMulti(`${apiUrl}/v1/device/token`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ grant_type: DEVICE_GRANT, device_code: deviceCode, client_id: CLI_CLIENT_ID }),
@@ -232,7 +242,7 @@ export async function fetchWhoami(apiUrl: string, token: string, fromEnv: boolea
 export async function revokeKey(apiUrl: string, token: string): Promise<"revoked" | "already-gone" | "unreachable"> {
   let response: Response;
   try {
-    response = await fetch(`${apiUrl}/v1/keys/self`, { method: "DELETE", headers: authHeaders(token) });
+    response = await fetchMulti(`${apiUrl}/v1/keys/self`, { method: "DELETE", headers: authHeaders(token) });
   } catch {
     return "unreachable";
   }
