@@ -23,8 +23,10 @@ const write = (path: string, text: string) => {
 };
 
 /** A stub compile-app: counts its runs beside OUT and writes a different module each time, so a reuse is visible. */
-const STUB = `import { readFileSync, writeFileSync } from "node:fs";
+const STUB = `import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 const out = process.argv[4];
+// a test can ask for the unit to be rewritten while the compile runs (an overlapping save)
+if (existsSync(out + ".rewrite")) { writeFileSync(process.argv[3], readFileSync(out + ".rewrite", "utf8")); rmSync(out + ".rewrite"); }
 let runs = 0;
 try { runs = Number(readFileSync(out + ".runs", "utf8")); } catch {}
 writeFileSync(out + ".runs", String(runs + 1));
@@ -271,6 +273,19 @@ describe("compileModule with a build folder", () => {
       if (saved.jobs === undefined) delete process.env.SPROUTD_LINK_JOBS;
       else process.env.SPROUTD_LINK_JOBS = saved.jobs;
     }
+  });
+
+  test("records nothing when an input changes while the compile runs (review 112)", async () => {
+    const f = fixture();
+    write(`${f.out}.rewrite`, "// saved again mid-compile");
+    expect((await compile(f)).reused).toBe(false);
+    expect(existsSync(join(f.cacheDir, MODULE_RECORD))).toBe(false);
+    mkdirSync(f.cacheDir, { recursive: true });
+    settle(f);
+    // reverting to the first text must not reuse the module built from the second
+    write(f.unit, "// emitted unit");
+    expect((await compile(f)).reused).toBe(false);
+    expect(runs(f.out)).toBe(2);
   });
 
   test("compiles every time without a build folder", async () => {

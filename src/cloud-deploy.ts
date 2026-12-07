@@ -735,7 +735,11 @@ export async function compileModule(input: ModuleInputs): Promise<ModuleCompile>
     );
   if (!existsSync(input.out) || Bun.file(input.out).size === 0)
     throw new CloudError(`the compiler reported success but wrote no module to ${input.out}`);
-  if (cacheDir !== undefined && digest !== undefined) recordModule(cacheDir, digest, input.out, CLI_VERSION);
+  // Record only when the inputs are the same after the compile as before it: an input rewritten while the compile ran
+  // (overlapping saves, a sproutd checkout or generation changed mid-build) would otherwise be recorded under the old
+  // digest, and a later revert would reuse a module built from the newer input (review 112).
+  if (cacheDir !== undefined && digest !== undefined && reuseDigest(input, unit, sproutd, generation, link) === digest)
+    recordModule(cacheDir, digest, input.out, CLI_VERSION);
   return { modulePath: input.out, reused: false };
 }
 
