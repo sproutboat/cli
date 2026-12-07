@@ -1,0 +1,427 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import {
+  checksumFrom,
+  KIT_VERSION,
+  kitAssetName,
+  parseKitRefusals,
+  readKitManifest,
+  resolveSproutdKit,
+  runKitCompile,
+} from "./sproutd-kit";
+
+const MAIN = join(import.meta.dir, "main.ts");
+const VERSION = "2026.12.22";
+
+const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
+
+/** The kit's entry as a fake: same interface, writes the same three files, refuses by name so a test can drive exit 2. */
+const FAKE_COMPILE = `#!/usr/bin/env bun
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+const argv = process.argv.slice(2);
+const value = (name) => {
+  const at = argv.indexOf(name);
+  return at < 0 ? undefined : argv[at + 1];
+};
+const wrangler = resolve(value("--wrangler") ?? "");
+const out = resolve(value("--out") ?? "");
+const cache = resolve(value("--cache") ?? "");
+const config = JSON.parse(readFileSync(wrangler, "utf8"));
+if (config.name === "refused-app") {
+  console.error(JSON.stringify({ field: "hyperdrive", reason: "sproutd has no Hyperdrive engine" }));
+  process.exit(2);
+}
+if (config.name === "two-refusals") {
+  console.error(JSON.stringify({ field: "workflow", reason: "sproutd has no Workflows" }));
+  console.error("a progress line that is not a refusal");
+  console.error(JSON.stringify({ field: "tls", reason: "sproutd has no TLS" }));
+  process.exit(2);
+}
+if (config.name === "broken-app") {
+  console.error("the compiler crashed");
+  process.exit(1);
+}
+mkdirSync(out, { recursive: true });
+mkdirSync(cache, { recursive: true });
+writeFileSync(join(cache, "argv.json"), JSON.stringify(argv));
+writeFileSync(join(out, "module.so"), "module for " + config.name + "\\n");
+writeFileSync(join(out, "wrangler.jsonc"), readFileSync(wrangler));
+const vars = Object.keys(config.vars ?? {});
+writeFileSync(
+  join(out, "build.json"),
+  JSON.stringify({
+    schema: 1,
+    name: config.name,
+    compatibilityDate: config.compatibility_date ?? "2026-11-18",
+    bindings: { kv: [], d1: [], r2: [], queues: [], durableObjects: [], services: [], secrets: vars, crons: [] },
+    vars: { env: vars, baked: {} },
+  }),
+);
+console.log(JSON.stringify({ out, changed: true }));
+`;
+
+function makeKit(dir: string, version: string): string {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "compile"), FAKE_COMPILE);
+  writeFileSync(
+    join(dir, "manifest.json"),
+    JSON.stringify({
+      version,
+      abi: "0".repeat(64),
+      generationDigests: {},
+      runtime: "bun",
+      hostTargets: ["linux-x64"],
+      files: { compile: sha256(FAKE_COMPILE) },
+    }),
+  );
+  return dir;
+}
+
+function tarballOf(kitDir: string, out: string): string {
+  // The release tarball holds `sproutd-kit-<version>/`, not the files at its root.
+  const run = Bun.spawnSync(["tar", "-czf", out, "-C", dirname(kitDir), basename(kitDir)], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (run.exitCode !== 0) throw new Error(run.stderr.toString());
+  return out;
+}
+
+/** A kit directory named and packed the way the release packs it, so the download path sees the real layout. */
+function packedKit(label: string, version: string): string {
+  const staging = join(root, `pack-${label}`);
+  const dir = makeKit(join(staging, `sproutd-kit-${version}`), version);
+  return tarballOf(dir, join(staging, `sproutd-kit-${version}.tar.gz`));
+}
+
+type Served = Map<string, { file: string } | { text: string }>;
+type Server = {
+  base: string;
+  hits: string[];
+  stop: () => void;
+};
+
+function serve(files: Served): Server {
+  const hits: string[] = [];
+  const server = Bun.serve({
+    port: 0,
+    fetch(request) {
+      const path = new URL(request.url).pathname;
+      hits.push(path);
+      const entry = files.get(path);
+      if (entry === undefined) return new Response("not found", { status: 404 });
+      return "file" in entry ? new Response(Bun.file(entry.file)) : new Response(entry.text);
+    },
+  });
+  return { base: `http://127.0.0.1:${server.port}`, hits, stop: () => server.stop(true) };
+}
+
+const kitPath = (version: string) => `/releases/download/v${version}/${kitAssetName(version)}`;
+
+let root: string;
+beforeAll(() => {
+  root = mkdtempSync(join(tmpdir(), "sproutd-kit-"));
+});
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+describe("the manifest", () => {
+  test("a directory with a manifest is used as it is, with its version", async () => {
+    const dir = makeKit(join(root, "dir-kit"), VERSION);
+    const kit = await resolveSproutdKit(dir);
+    expect(kit).toMatchObject({ dir, source: "directory", manifest: { version: VERSION } });
+  });
+
+  test("a directory without manifest.json is refused before anything runs", async () => {
+    const dir = join(root, "no-manifest");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "compile"), FAKE_COMPILE);
+    await expect(resolveSproutdKit(dir)).rejects.toThrow(/manifest\.json is missing/);
+  });
+
+  test("a manifest that is not JSON names the file", async () => {
+    const dir = join(root, "bad-manifest");
+    makeKit(dir, VERSION);
+    writeFileSync(join(dir, "manifest.json"), "not json");
+    await expect(readKitManifest(dir)).rejects.toThrow(/is not JSON/);
+  });
+
+  test("a manifest whose version is not a date version is refused", async () => {
+    const dir = join(root, "bad-version");
+    makeKit(dir, VERSION);
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify({ version: "1.2.3" }));
+    await expect(readKitManifest(dir)).rejects.toThrow(/date version/);
+  });
+
+  test("a spec that is neither a directory nor a version says both", async () => {
+    expect(KIT_VERSION.test("2026-12-22")).toBe(false);
+    await expect(resolveSproutdKit("2026-12-22")).rejects.toThrow(/not a directory, and not a sproutd version/);
+  });
+});
+
+describe("a version is downloaded, verified and cached", () => {
+  let archivePath: string;
+  let checksum: string;
+  beforeAll(() => {
+    archivePath = packedKit("served", VERSION);
+    checksum = sha256(new Uint8Array(readFileSync(archivePath)));
+  });
+
+  test("the tarball and its .sha256 are both fetched, then the cache answers alone", async () => {
+    const server = serve(
+      new Map([
+        [kitPath(VERSION), { file: archivePath }],
+        [`${kitPath(VERSION)}.sha256`, { text: `${checksum}  ${kitAssetName(VERSION)}\n` }],
+      ]),
+    );
+    try {
+      const cacheRoot = join(root, "cache-reuse");
+      const first = await resolveSproutdKit(VERSION, { cacheRoot, releaseBase: `${server.base}/releases/download` });
+      expect(first).toMatchObject({
+        source: "download",
+        manifest: { version: VERSION },
+        dir: join(cacheRoot, VERSION),
+      });
+      expect(existsSync(join(first.dir, "compile"))).toBe(true);
+      expect(server.hits).toEqual([kitPath(VERSION), `${kitPath(VERSION)}.sha256`]);
+
+      const second = await resolveSproutdKit(VERSION, { cacheRoot, releaseBase: `${server.base}/releases/download` });
+      expect(second).toMatchObject({ source: "cache", dir: first.dir });
+      expect(server.hits.length).toBe(2);
+    } finally {
+      server.stop();
+    }
+  }, 30_000);
+
+  test("a wrong checksum is refused and nothing is cached", async () => {
+    const server = serve(
+      new Map([
+        [kitPath(VERSION), { file: archivePath }],
+        [`${kitPath(VERSION)}.sha256`, { text: `${"f".repeat(64)}  ${kitAssetName(VERSION)}\n` }],
+      ]),
+    );
+    try {
+      const cacheRoot = join(root, "cache-bad");
+      await expect(
+        resolveSproutdKit(VERSION, { cacheRoot, releaseBase: `${server.base}/releases/download` }),
+      ).rejects.toThrow(/does not match its \.sha256/);
+      expect(existsSync(join(cacheRoot, VERSION))).toBe(false);
+    } finally {
+      server.stop();
+    }
+  }, 30_000);
+
+  test("a tarball of another version is refused, not cached under this version", async () => {
+    const other = packedKit("other", "2026.12.01");
+    const otherChecksum = sha256(new Uint8Array(readFileSync(other)));
+    const server = serve(
+      new Map([
+        [kitPath(VERSION), { file: other }],
+        [`${kitPath(VERSION)}.sha256`, { text: otherChecksum }],
+      ]),
+    );
+    try {
+      const cacheRoot = join(root, "cache-other");
+      await expect(
+        resolveSproutdKit(VERSION, { cacheRoot, releaseBase: `${server.base}/releases/download` }),
+      ).rejects.toThrow(/says version 2026\.12\.01, not 2026\.12\.22/);
+      expect(existsSync(join(cacheRoot, VERSION))).toBe(false);
+    } finally {
+      server.stop();
+    }
+  }, 30_000);
+
+  test("a version the release does not have says so", async () => {
+    const server = serve(new Map());
+    try {
+      await expect(
+        resolveSproutdKit(VERSION, {
+          cacheRoot: join(root, "cache-404"),
+          releaseBase: `${server.base}/releases/download`,
+        }),
+      ).rejects.toThrow(/HTTP 404/);
+    } finally {
+      server.stop();
+    }
+  }, 30_000);
+
+  test("the .sha256 is read as sha256sum writes it, or as a bare hex line", () => {
+    expect(checksumFrom(`${"a".repeat(64)}  sproutd-kit-2026.12.22.tar.gz\n`)).toBe("a".repeat(64));
+    expect(checksumFrom(`${"B".repeat(64)}\n`)).toBe("b".repeat(64));
+    expect(() => checksumFrom("not a checksum")).toThrow(/not a SHA-256 line/);
+  });
+
+  test("the kit's refusal lines are read one per JSON line, and progress is not a refusal", () => {
+    const stderr = [
+      "compiling the app",
+      JSON.stringify({ field: "hyperdrive", reason: "no engine" }),
+      "{ this line is not JSON",
+      JSON.stringify({ field: "workflow" }),
+      JSON.stringify({ field: "tls", reason: "put a proxy in front" }),
+    ].join("\n");
+    expect(parseKitRefusals(stderr)).toEqual([
+      { field: "hyperdrive", reason: "no engine" },
+      { field: "tls", reason: "put a proxy in front" },
+    ]);
+  });
+});
+
+describe("the kit entry", () => {
+  test("is run with --wrangler, --out and --cache, and its files are read back", async () => {
+    const dir = makeKit(join(root, "run-kit"), VERSION);
+    const kit = await resolveSproutdKit(dir);
+    const project = join(root, "run-app");
+    mkdirSync(project, { recursive: true });
+    const wrangler = join(project, "wrangler.jsonc");
+    writeFileSync(
+      wrangler,
+      JSON.stringify({ name: "run-app", main: "src/index.js", compatibility_date: "2026-11-18" }),
+    );
+    const out = join(root, "run-out");
+    const cache = join(root, "run-cache");
+    const result = runKitCompile(kit, { wrangler, out, cache });
+    expect(result.code).toBe(0);
+    expect(existsSync(join(out, "module.so"))).toBe(true);
+    // SAFETY: the fake compile wrote this file itself, from its own argv.
+    const seen: string[] = JSON.parse(readFileSync(join(cache, "argv.json"), "utf8"));
+    expect(seen).toEqual(["--wrangler", wrangler, "--out", out, "--cache", cache]);
+  }, 30_000);
+});
+
+type Run = { code: number; stdout: string; stderr: string };
+
+const toolchainCache = () => join(root, "toolchain-cache");
+
+async function cli(args: string[], extra: Record<string, string> = {}): Promise<Run> {
+  const child = Bun.spawn([process.execPath, MAIN, ...args], {
+    cwd: root,
+    env: {
+      ...process.env,
+      NO_COLOR: "1",
+      SPROUTBOAT_NO_UPDATE_CHECK: "1",
+      SPROUTBOAT_TOOLCHAIN_CACHE: toolchainCache(),
+      SPROUTBOAT_SPROUTD: "",
+      SPROUTBOAT_GENERATION: "",
+      SPROUTBOAT_SPROUTD_KIT: "",
+      ...extra,
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  return { code, stdout, stderr };
+}
+
+function app(name: string): string {
+  const dir = join(root, `app-${name}`);
+  mkdirSync(join(dir, "src"), { recursive: true });
+  writeFileSync(
+    join(dir, "wrangler.jsonc"),
+    JSON.stringify({
+      name,
+      main: "src/index.js",
+      compatibility_date: "2026-11-18",
+      vars: { GREETING: "hi" },
+    }),
+  );
+  writeFileSync(join(dir, "src", "index.js"), "export default { fetch: () => new Response('hi') };\n");
+  return dir;
+}
+
+describe("sproutboat build --target sproutd --kit", () => {
+  let kitDir: string;
+  beforeAll(() => {
+    kitDir = makeKit(join(root, "cli-kit"), VERSION);
+  });
+
+  test("writes the folder serve reads and prints the same summary as the checkout path", async () => {
+    const out = join(root, "out-dir-kit");
+    const r = await cli(["build", app("demo-app"), "--target", "sproutd", "--kit", kitDir, "--out", out]);
+    expect(r.code, r.stderr + r.stdout).toBe(0);
+    expect(readFileSync(join(out, "module.so"), "utf8")).toContain("demo-app");
+    expect(existsSync(join(out, "wrangler.jsonc"))).toBe(true);
+    const info = JSON.parse(readFileSync(join(out, "build.json"), "utf8"));
+    expect(info).toMatchObject({ schema: 1, name: "demo-app", vars: { env: ["GREETING"] } });
+    expect(r.stdout).toContain("with the 2026.12.22 kit");
+    expect(r.stdout).toContain("built demo-app for sproutd");
+    expect(r.stdout).toContain("GREETING");
+    expect(r.stdout).toContain("sproutd serve");
+    expect(existsSync(join(toolchainCache(), "sproutd-kit", `compile-${VERSION}`, "argv.json"))).toBe(true);
+  }, 60_000);
+
+  test("SPROUTBOAT_SPROUTD_KIT is the same flag", async () => {
+    const out = join(root, "out-env-kit");
+    const r = await cli(["build", app("env-app"), "--target", "sproutd", "--out", out], {
+      SPROUTBOAT_SPROUTD_KIT: kitDir,
+    });
+    expect(r.code, r.stderr + r.stdout).toBe(0);
+    expect(existsSync(join(out, "module.so"))).toBe(true);
+  }, 60_000);
+
+  test("a refusal exits 2, one line per refusal with its field, and writes nothing", async () => {
+    const out = join(root, "out-refused");
+    const one = await cli(["build", app("refused-app"), "--target", "sproutd", "--kit", kitDir, "--out", out]);
+    expect(one.code).toBe(2);
+    expect(one.stderr).toContain("✗ hyperdrive: sproutd has no Hyperdrive engine");
+    expect(existsSync(join(out, "module.so"))).toBe(false);
+
+    const two = await cli(["build", app("two-refusals"), "--target", "sproutd", "--kit", kitDir, "--out", out]);
+    expect(two.code).toBe(2);
+    expect(two.stderr).toContain("✗ workflow: sproutd has no Workflows");
+    expect(two.stderr).toContain("✗ tls: sproutd has no TLS");
+    expect(two.stderr).not.toContain("progress line");
+  }, 60_000);
+
+  test("a crash is a failure, not a refusal, and shows the last lines", async () => {
+    const r = await cli(["build", app("broken-app"), "--target", "sproutd", "--kit", kitDir]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("the kit's compile failed (exit 1)");
+    expect(r.stderr).toContain("the compiler crashed");
+  }, 60_000);
+
+  test("--kit and --sproutd with --generation are refused together", async () => {
+    const r = await cli([
+      "build",
+      app("both-app"),
+      "--target",
+      "sproutd",
+      "--kit",
+      kitDir,
+      "--sproutd",
+      "/nowhere",
+      "--generation",
+      "/nowhere",
+    ]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("one path, not two");
+  }, 60_000);
+
+  test("with no compile path the error puts --kit <version> first", async () => {
+    const r = await cli(["build", app("nothing-app"), "--target", "sproutd"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr.indexOf("--kit <version>")).toBeGreaterThan(-1);
+    expect(r.stderr.indexOf("--kit <version>")).toBeLessThan(r.stderr.indexOf("--sproutd"));
+  }, 60_000);
+
+  test("--kit without --target sproutd belongs to the sproutd build", async () => {
+    const r = await cli(["build", app("no-target-app"), "--kit", kitDir]);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain("belong to --target sproutd");
+  }, 60_000);
+
+  test("a kit that is not a kit is refused before any project work", async () => {
+    const dir = join(root, "not-a-kit");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "manifest.json"), "{}");
+    const r = await cli(["build", app("not-a-kit-app"), "--target", "sproutd", "--kit", dir]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("date version");
+  }, 60_000);
+});
