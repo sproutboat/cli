@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { availableParallelism, freemem } from "node:os";
-import { resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { APP_NAME_MAX } from "./wrangler-config";
 import { readAssetRules, walkAssets, type AssetEntry, type AssetManifest } from "./assets";
@@ -14,7 +14,9 @@ import { MAX_BINDINGS, type CloudBindings, type RecordBinding, type RecordQueueC
 import type { BundleUpload } from "./bundle-deploy";
 import { authHeaders, cannotReach, CloudError, explainApiFailure, parseBody, type CloudIo } from "./cloud";
 import { isSafeInteger, isString, jsonObject, type JsonObject, type JsonValue } from "./json";
+import { moduleInputDigest, recordModule, reusableModule } from "./module-cache";
 import { fetchMulti } from "./multi-fetch";
+import { CLI_VERSION } from "./report";
 import { dim, ok, rose, step } from "./style";
 
 export const CLOUD_PROJECT_RE = new RegExp(`^[a-z0-9]([a-z0-9-]{1,${APP_NAME_MAX - 2}}[a-z0-9])?$`);
@@ -548,6 +550,14 @@ export type ModuleInputs = {
   generation?: string;
   out: string;
   bun: string;
+  /** Where the reuse record and the module it describes live (the build folder): without it, every build compiles. */
+  cacheDir?: string;
+};
+
+export type ModuleCompile = {
+  /** The module: `out`, or the intact one in `cacheDir` when nothing that feeds it changed. */
+  modulePath: string;
+  reused: boolean;
 };
 
 /** One link job peaks around 150 MB on a large app (doc 104 section 2.2); 400 MB leaves room so an 8 GB box does not OOM. */
@@ -558,8 +568,10 @@ export const LINK_JOB_MEMORY_MB = 400;
  * one job keeps the count valid on a machine with little free memory; the split still lowers the link's own peak.
  */
 export function linkJobs(cores: number, freeBytes: number, perJobMb = LINK_JOB_MEMORY_MB): number {
+  const byCores = Number.isFinite(cores) ? Math.max(1, Math.floor(cores)) : 1;
+  if (!Number.isFinite(freeBytes)) return 1;
   const byMemory = Math.floor(freeBytes / (perJobMb * 1024 * 1024));
-  return Math.max(1, Math.min(Math.max(1, Math.floor(cores)), byMemory));
+  return Math.max(1, Math.min(byCores, Number.isNaN(byMemory) ? 0 : byMemory));
 }
 
 /**
@@ -571,10 +583,7 @@ export function linkFreeBytes(): number {
   if (process.platform === "linux") {
     const proc = procAvailableBytes();
     const available = proc ?? freemem();
-    const cgroup = cgroupHeadroom(
-      readTextIfPresent("/sys/fs/cgroup/memory.max"),
-      readTextIfPresent("/sys/fs/cgroup/memory.current"),
-    );
+    const cgroup = cgroupHeadroomFrom(readTextIfPresent("/proc/self/cgroup"));
     return cgroup === undefined ? available : Math.min(available, cgroup);
   }
   if (process.platform === "darwin") {
@@ -620,6 +629,33 @@ export function cgroupHeadroom(max: string | undefined, current: string | undefi
   return Math.max(0, bytes - used);
 }
 
+/** The cgroup v2 root; `/proc/self/cgroup`'s `0::/path` is relative to it. */
+const CGROUP_ROOT = "/sys/fs/cgroup";
+
+/**
+ * The tightest room under any cgroup limit that applies to this process: its own cgroup (v2 `0::/path` in
+ * `/proc/self/cgroup`) and each ancestor up to the root. `memory.current` counts page cache, so a busy container reads
+ * low; that is the safe direction. cgroup v1 is not read (old hosts only, same effect as no limit found here).
+ */
+export function cgroupHeadroomFrom(
+  selfCgroup: string | undefined,
+  root: string = CGROUP_ROOT,
+  read: (path: string) => string | undefined = readTextIfPresent,
+): number | undefined {
+  const own = /^0::(\S*)$/m.exec(selfCgroup ?? "")?.[1];
+  if (own === undefined) return undefined;
+  const base = resolve(root);
+  const start = resolve(base, `.${own}`);
+  if (start !== base && !start.startsWith(`${base}${sep}`)) return undefined;
+  let headroom: number | undefined;
+  for (let dir = start; ; dir = dirname(dir)) {
+    const here = cgroupHeadroom(read(join(dir, "memory.max")), read(join(dir, "memory.current")));
+    if (here !== undefined) headroom = headroom === undefined ? here : Math.min(headroom, here);
+    if (dir === base) break;
+  }
+  return headroom;
+}
+
 /** macOS `vm_stat`: free, inactive, speculative and purgeable pages are the memory a new process can get. */
 export function darwinAvailableBytes(vmStat: string): number | undefined {
   const size = Number(/page size of (\d+) bytes/.exec(vmStat)?.[1] ?? 0);
@@ -637,6 +673,11 @@ export function darwinAvailableBytes(vmStat: string): number | undefined {
 
 /** The settings the CLI fills in; a closed shape so an env name cannot be misspelled in passing. */
 export type LinkEnv = { SPROUTD_LINK_SPLIT_KB?: string; SPROUTD_LINK_JOBS?: string };
+
+/** The split size as the compile will see it: the user's value wins, else the default the CLI fills in. */
+export function linkSplitKb(env: Record<string, string | undefined> = process.env): string {
+  return env.SPROUTD_LINK_SPLIT_KB ?? "1024";
+}
 
 /**
  * The split link settings the Cloud's builder passes to sproutd (SPROUTD_LINK_SPLIT_KB=1024, one part per core), only
@@ -656,8 +697,9 @@ export function linkDefaultEnv(
 /**
  * Operators only: compile the app into a module the way tools/sbcloud-deploy does, the CLI's standalone emit and
  * then sproutd's compile-app against a built generation. Regular deploys send the source to the Cloud to build.
+ * With `cacheDir`, an unchanged input digest reuses the module a previous build left there instead of compiling.
  */
-export async function compileModule(input: ModuleInputs): Promise<void> {
+export async function compileModule(input: ModuleInputs): Promise<ModuleCompile> {
   const { sproutd, generation } = input;
   if (!sproutd || !generation)
     throw new CloudError(
@@ -676,10 +718,15 @@ export async function compileModule(input: ModuleInputs): Promise<void> {
   // The Cloud's builder links the app's C as parallel parts (SPROUTD_LINK_SPLIT_KB=1024, SPROUTD_LINK_JOBS=cores);
   // without it the CLI's link runs as one translation unit on one core (doc 104). Same flags, same bytes as the
   // Cloud's split link at one job, and the user can still override either setting, or set SPROUTD_LINK_SPLIT_KB=0.
+  const link = linkDefaultEnv();
+  const cacheDir = input.cacheDir;
+  const digest = cacheDir === undefined ? undefined : reuseDigest(input, unit, sproutd, generation, link);
+  const cached = cacheDir === undefined || digest === undefined ? undefined : reusableModule(cacheDir, digest);
+  if (cached !== undefined) return { modulePath: cached, reused: true };
   const run = Bun.spawnSync([input.bun, compiler, resolve(generation), unit, input.out, "--name", input.project], {
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...process.env, ...linkDefaultEnv() },
+    env: { ...process.env, ...link },
   });
   const stdout = run.stdout.toString();
   if (run.exitCode !== 0)
@@ -688,6 +735,37 @@ export async function compileModule(input: ModuleInputs): Promise<void> {
     );
   if (!existsSync(input.out) || Bun.file(input.out).size === 0)
     throw new CloudError(`the compiler reported success but wrote no module to ${input.out}`);
+  // Record only when the inputs are the same after the compile as before it: an input rewritten while the compile ran
+  // (overlapping saves, a sproutd checkout or generation changed mid-build) would otherwise be recorded under the old
+  // digest, and a later revert would reuse a module built from the newer input (review 112).
+  if (cacheDir !== undefined && digest !== undefined && reuseDigest(input, unit, sproutd, generation, link) === digest)
+    recordModule(cacheDir, digest, input.out, CLI_VERSION);
+  return { modulePath: input.out, reused: false };
+}
+
+/** The digest, or undefined on any doubt: a cache that cannot prove a match must not skip a compile. */
+function reuseDigest(
+  input: ModuleInputs,
+  unit: string,
+  sproutd: string,
+  generation: string,
+  link: LinkEnv,
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
+  try {
+    return moduleInputDigest({
+      cliVersion: CLI_VERSION,
+      project: input.project,
+      unit,
+      target: { kind: "checkout", sproutd, generation },
+      // The split size as the compile sees it: the user's value wins, else the default the CLI fills in.
+      splitKb: link.SPROUTD_LINK_SPLIT_KB ?? linkSplitKb(env),
+      bun: { path: input.bun, version: process.versions.bun ?? "node" },
+      env,
+    });
+  } catch {
+    return undefined;
+  }
 }
 
 /** The Cloud accepts a source of at most 8 MiB. */
