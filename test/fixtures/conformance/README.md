@@ -7,7 +7,7 @@ The binding conformance fixture. It is **not an example**: nothing here is writt
 ```
 src/index.js                    the worker: root routes, a ViewCounter Durable Object, scheduled() and queue()
 public/                         index.html (the page and SPA fallback) and binary-fixture.bin (every byte value once)
-conformance.ts                  the checks, driven over HTTP: 34 on the broker, 37 on a standalone binary
+conformance.ts                  the checks, driven over HTTP: 38 on the broker, 41 on a standalone binary
 harness.ts                      broker backend: host sprout + in-process broker + a stub upstream
 harness-standalone.ts           one binary with the bindings compiled in (the same checks)
 sproutboat.jsonc                every binding, with the service binding
