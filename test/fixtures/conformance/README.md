@@ -40,7 +40,8 @@ bun run conformance:standalone   # one standalone binary
 | Analytics Engine | `/admin/stats` | `query()` reports the data points written |
 | Service binding | `GET /peer` | `env.PEER.fetch()` reaches another deployment (broker only) |
 | Crypto | `GET /hash` | SHA-256 and HMAC vectors, repeated HMAC over raw digest bytes (h1-regression), `crypto.scryptVerify` (#153) |
-| Rate limiting | `GET /throttle` | 3 then a refusal, `resetAt` within one period |
+| Rate limiting | `GET /throttle` | 3 then a refusal, `resetAt` within one period, and a promise back |
+| Cache API | `GET /cache` | `open`, a miss, a put, a hit and a delete, each a promise, and one instance per cache name |
 | Async handlers | `GET /async` | a promise-returning handler is handed back untouched |
 
 ## Adding to it
