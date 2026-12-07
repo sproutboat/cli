@@ -23,6 +23,8 @@ export const KIT_VERSION = /^\d{4}\.\d{2}\.\d{2}$/;
 export type SproutdKitManifest = {
   version: string;
   abi?: string;
+  /** sha256 per file, as the release manifest lists them. Checked on use so a corrupted cache entry repairs itself. */
+  files?: Record<string, string>;
 };
 
 export type SproutdKit = {
@@ -92,10 +94,36 @@ export async function readKitManifest(dir: string): Promise<SproutdKitManifest> 
   const version = manifest.version;
   if (!isString(version) || !KIT_VERSION.test(version))
     throw new Error(`${path}: "version" is not a date version (YYYY.MM.DD)`);
-  if (manifest.files !== undefined && jsonObject(manifest.files) === undefined)
-    throw new Error(`${path}: "files" is not an object`);
+  let files: Record<string, string> | undefined;
+  if (manifest.files !== undefined) {
+    const listed = jsonObject(manifest.files);
+    if (listed === undefined) throw new Error(`${path}: "files" is not an object`);
+    files = {};
+    for (const [name, hash] of Object.entries(listed)) {
+      if (!safeRelative(name) || !isString(hash) || !/^[0-9a-f]{64}$/i.test(hash)) continue;
+      files[name] = hash.toLowerCase();
+    }
+  }
   const abi = manifest.abi;
-  return { version, abi: isString(abi) ? abi : undefined };
+  const read: SproutdKitManifest = { version, abi: isString(abi) ? abi : undefined };
+  if (files !== undefined && Object.keys(files).length > 0) read.files = files;
+  return read;
+}
+
+const safeRelative = (name: string): boolean =>
+  name !== "" && !name.startsWith("/") && !name.split(/[\\/]/).includes("..");
+
+/** Every file the manifest lists must still hash to its entry: a flipped byte in the cache is a reason to re-download. */
+async function verifyKitFiles(dir: string, manifest: SproutdKitManifest): Promise<void> {
+  for (const [name, expected] of Object.entries(manifest.files ?? {})) {
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(await readFile(resolve(dir, name)));
+    } catch {
+      throw new Error(`${dir}: ${name} is listed in the manifest but missing`);
+    }
+    if (sha256(bytes) !== expected) throw new Error(`${dir}: ${name} does not match the manifest's sha256`);
+  }
 }
 
 async function requireCompile(dir: string): Promise<void> {
@@ -138,10 +166,33 @@ async function cachedKit(dest: string, version: string): Promise<SproutdKit | un
   if (!existsSync(dest)) return undefined;
   try {
     const manifest = await readKitManifest(dest);
+    if (manifest.version !== version) return undefined;
     await requireCompile(dest);
-    return manifest.version === version ? { dir: dest, manifest, source: "cache" } : undefined;
+    await verifyKitFiles(dest, manifest);
+    return { dir: dest, manifest, source: "cache" };
   } catch {
     return undefined;
+  }
+}
+
+/** Rename the verified kit into place. A build that got there first keeps its entry, and a broken entry is replaced. */
+async function installKit(
+  kitDir: string,
+  dest: string,
+  version: string,
+  manifest: SproutdKitManifest,
+): Promise<SproutdKit> {
+  const existing = await cachedKit(dest, version);
+  if (existing !== undefined) return existing;
+  if (existsSync(dest)) await rm(dest, { recursive: true, force: true });
+  try {
+    await rename(kitDir, dest);
+    return { dir: dest, manifest, source: "download" };
+  } catch (error) {
+    // Another build renamed its kit in between; that complete entry is as good as ours.
+    const won = await cachedKit(dest, version);
+    if (won !== undefined) return won;
+    throw error;
   }
 }
 
@@ -171,10 +222,10 @@ async function downloadKit(version: string, options: ResolveKitOptions): Promise
     if (manifest.version !== version)
       throw new Error(`the kit in ${url} says version ${manifest.version}, not ${version}; nothing was cached`);
     await requireCompile(kitDir);
-    await rm(dest, { recursive: true, force: true });
-    await rename(kitDir, dest);
-    options.log?.(`verified and cached ${dest}`);
-    return { dir: dest, manifest, source: "download" };
+    await verifyKitFiles(kitDir, manifest);
+    const installed = await installKit(kitDir, dest, version, manifest);
+    options.log?.(`verified and cached ${installed.dir}`);
+    return installed;
   } finally {
     await rm(stage, { recursive: true, force: true });
   }
@@ -215,6 +266,14 @@ export function parseKitRefusals(stderr: string): KitRefusal[] {
     if (isString(field) && isString(reason)) refusals.push({ field, reason });
   }
   return refusals;
+}
+
+/** The kit's compatibility-date note (`compat: ...`), which a successful compile writes to stderr like a native build does. */
+export function kitCompatNotes(stderr: string): string[] {
+  return stderr
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => /^compat:/i.test(line));
 }
 
 export type KitCompileResult = { code: number; stdout: string; stderr: string };

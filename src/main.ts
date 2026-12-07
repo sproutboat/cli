@@ -13,7 +13,14 @@ import {
   writeSproutdLayout,
   type SproutdBuildInfo,
 } from "./sproutd-layout";
-import { parseKitRefusals, readKitBuild, resolveSproutdKit, runKitCompile, type SproutdKit } from "./sproutd-kit";
+import {
+  kitCompatNotes,
+  parseKitRefusals,
+  readKitBuild,
+  resolveSproutdKit,
+  runKitCompile,
+  type SproutdKit,
+} from "./sproutd-kit";
 import { ALLOW_LEGACY_ENV_FLAG, legacyHandlerRefusal, legacyHandlerWarning, scanForGlobalEnv } from "./legacy-handler";
 import { validateHttpSyncSource } from "./source";
 import { buildArtifact, emitGenerated } from "./build";
@@ -693,7 +700,8 @@ async function buildSproutd(directory: string | undefined, args: string[]) {
       fail(error instanceof Error ? error.message : String(error));
     }
   }
-  const project = kit === undefined ? await readProject(directory) : await readProjectConfig(directory);
+  // Both compile paths run readProject, so the kit sees the same capability rules (#89) and legacy-env scan as a checkout build.
+  const project = await readProject(directory);
   const refusal = checkWranglerFile(project.configFile, project.dialect);
   if (refusal) fail(refusal);
   const name = project.config.name;
@@ -702,7 +710,14 @@ async function buildSproutd(directory: string | undefined, args: string[]) {
   let built: SproutdBuild;
   if (kit !== undefined) {
     console.log(dim(`Compiling ${name} for sproutd with the ${kit.manifest.version} kit (${kit.dir})…`));
+    console.log(
+      dim(
+        "  the first compile downloads about 455 MB of Zig and can take a few minutes; later builds reuse the kit's cache",
+      ),
+    );
+    const started = Date.now();
     const result = runKitCompile(kit, { wrangler: resolve(project.directory, project.configFile), out: outDir });
+    const seconds = ((Date.now() - started) / 1000).toFixed(1);
     if (result.code === 2) {
       const refusals = parseKitRefusals(result.stderr);
       const lines =
@@ -716,6 +731,8 @@ async function buildSproutd(directory: string | undefined, args: string[]) {
       const tail = (result.stderr.trim() || result.stdout.trim()).split("\n").slice(-6).join("\n");
       fail(`the kit's compile failed (exit ${result.code})${tail === "" ? "" : `:\n${tail}`}`);
     }
+    for (const note of kitCompatNotes(result.stderr)) console.log(dim(`  ${note}`));
+    console.log(dim(`  compiled in ${seconds} s`));
     built = await readKitBuild(outDir, result.stdout).catch((error: Error) => fail(error.message));
   } else {
     const info = sproutdBuildInfo(project.config);

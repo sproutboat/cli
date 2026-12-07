@@ -1,12 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
   checksumFrom,
   KIT_VERSION,
   kitAssetName,
+  kitCompatNotes,
   parseKitRefusals,
   readKitManifest,
   resolveSproutdKit,
@@ -44,6 +45,9 @@ if (config.name === "two-refusals") {
 if (config.name === "broken-app") {
   console.error("the compiler crashed");
   process.exit(1);
+}
+if (config.name === "compat-app") {
+  console.error("compat: 2026-11-17 is Cloudflare's date: the build uses 2026-11-22 (the kit's pinned Zig)");
 }
 mkdirSync(out, { recursive: true });
 mkdirSync(cache, { recursive: true });
@@ -254,6 +258,48 @@ describe("a version is downloaded, verified and cached", () => {
     expect(() => checksumFrom("not a checksum")).toThrow(/not a SHA-256 line/);
   });
 
+  test("two cold builds share one cache entry and leave no stage behind", async () => {
+    const server = serve(
+      new Map([
+        [kitPath(VERSION), { file: archivePath }],
+        [`${kitPath(VERSION)}.sha256`, { text: `${checksum}  ${kitAssetName(VERSION)}\n` }],
+      ]),
+    );
+    try {
+      const cacheRoot = join(root, "cache-concurrent");
+      const run = () => resolveSproutdKit(VERSION, { cacheRoot, releaseBase: `${server.base}/releases/download` });
+      const [a, b] = await Promise.all([run(), run()]);
+      expect(a.dir).toBe(join(cacheRoot, VERSION));
+      expect(b.dir).toBe(a.dir);
+      expect(readFileSync(join(a.dir, "compile"), "utf8")).toBe(FAKE_COMPILE);
+      expect(readdirSync(cacheRoot).filter((name) => name.startsWith("."))).toEqual([]);
+    } finally {
+      server.stop();
+    }
+  }, 30_000);
+
+  test("a corrupted cache entry is re-downloaded instead of used", async () => {
+    const server = serve(
+      new Map([
+        [kitPath(VERSION), { file: archivePath }],
+        [`${kitPath(VERSION)}.sha256`, { text: `${checksum}  ${kitAssetName(VERSION)}\n` }],
+      ]),
+    );
+    try {
+      const cacheRoot = join(root, "cache-repair");
+      const options = { cacheRoot, releaseBase: `${server.base}/releases/download` };
+      const first = await resolveSproutdKit(VERSION, options);
+      writeFileSync(join(first.dir, "compile"), "tampered\n");
+      const second = await resolveSproutdKit(VERSION, options);
+      expect(second.source).toBe("download");
+      expect(second.dir).toBe(first.dir);
+      expect(readFileSync(join(second.dir, "compile"), "utf8")).toBe(FAKE_COMPILE);
+      expect(server.hits.length).toBe(4);
+    } finally {
+      server.stop();
+    }
+  }, 30_000);
+
   test("the kit's refusal lines are read one per JSON line, and progress is not a refusal", () => {
     const stderr = [
       "compiling the app",
@@ -266,6 +312,15 @@ describe("a version is downloaded, verified and cached", () => {
       { field: "hyperdrive", reason: "no engine" },
       { field: "tls", reason: "put a proxy in front" },
     ]);
+  });
+
+  test("only the kit's compat line is kept from a successful compile's stderr", () => {
+    const stderr = [
+      "compiling",
+      "compat: 2026-11-17 is Cloudflare's date: the build uses 2026-11-22",
+      "(module unchanged)",
+    ].join("\n");
+    expect(kitCompatNotes(stderr)).toEqual(["compat: 2026-11-17 is Cloudflare's date: the build uses 2026-11-22"]);
   });
 });
 
@@ -335,6 +390,12 @@ function app(name: string): string {
   return dir;
 }
 
+function appWithSource(name: string, source: string): string {
+  const dir = app(name);
+  writeFileSync(join(dir, "src", "index.js"), source);
+  return dir;
+}
+
 describe("sproutboat build --target sproutd --kit", () => {
   let kitDir: string;
   beforeAll(() => {
@@ -350,10 +411,39 @@ describe("sproutboat build --target sproutd --kit", () => {
     const info = JSON.parse(readFileSync(join(out, "build.json"), "utf8"));
     expect(info).toMatchObject({ schema: 1, name: "demo-app", vars: { env: ["GREETING"] } });
     expect(r.stdout).toContain("with the 2026.12.22 kit");
+    expect(r.stdout).toContain("455 MB");
+    expect(r.stdout).toContain("can take a few minutes");
+    expect(r.stdout).toMatch(/compiled in \d+(\.\d+)? s/);
     expect(r.stdout).toContain("built demo-app for sproutd");
     expect(r.stdout).toContain("GREETING");
     expect(r.stdout).toContain("sproutd serve");
     expect(existsSync(join(toolchainCache(), "sproutd-kit", `compile-${VERSION}`, "argv.json"))).toBe(true);
+  }, 60_000);
+
+  test("the kit path refuses a Node API in the bundled handler, as the checkout path does", async () => {
+    const dir = appWithSource(
+      "node-api-app",
+      'export default { fetch: async () => { const p = "node:fs"; const m = await import(p); return new Response(String(m)); } };\n',
+    );
+    const out = join(root, "out-node-api");
+    const r = await cli(["build", dir, "--target", "sproutd", "--kit", kitDir, "--out", out]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("dynamic import() is not supported");
+    expect(existsSync(join(out, "module.so"))).toBe(false);
+  }, 60_000);
+
+  test("the kit path runs the legacy-env scan, as the checkout path does", async () => {
+    const dir = appWithSource("legacy-app", "export default { fetch() { return new Response(env.GREETING); } };\n");
+    const out = join(root, "out-legacy");
+    const r = await cli(["build", dir, "--target", "sproutd", "--kit", kitDir, "--out", out]);
+    expect(r.stderr).toContain("reads `env` as a global");
+  }, 60_000);
+
+  test("the kit's compatibility-date note reaches the user on success", async () => {
+    const r = await cli(["build", app("compat-app"), "--target", "sproutd", "--kit", kitDir]);
+    expect(r.code, r.stderr + r.stdout).toBe(0);
+    expect(r.stdout).toContain("compat: 2026-11-17 is Cloudflare's date");
+    expect(r.stdout).toMatch(/compiled in \d+(\.\d+)? s/);
   }, 60_000);
 
   test("SPROUTBOAT_SPROUTD_KIT is the same flag", async () => {
