@@ -425,6 +425,39 @@ describe("error mapping", () => {
       "Free alpha limit: 1000 ms of CPU per request, and this deploy asks for 5000 ms (limits.cpu_ms). Lower it. Ask for more at support@sproutboat.com.",
     );
     expect(quota).not.toContain("role");
+    const apps = explainApiFailure(
+      403,
+      JSON.stringify({
+        error: "Free alpha limit: 5 sprouts per team. Delete one, or ask for more at support@sproutboat.com.",
+        reason: "quota-apps",
+        limit: 5,
+        asked: 6,
+      }),
+      false,
+    );
+    expect(apps).toBe("Free alpha limit: 5 sprouts per team. Delete one, or ask for more at support@sproutboat.com.");
+    const roleWithoutNeed = explainApiFailure(
+      403,
+      JSON.stringify({ error: "your role no longer allows this", reason: "forbidden" }),
+      false,
+    );
+    expect(roleWithoutNeed).toContain("your role no longer allows this");
+    expect(roleWithoutNeed).toContain("Owner or Admin");
+    expect(roleWithoutNeed).not.toContain("(needs");
+    const notMember = explainApiFailure(
+      403,
+      JSON.stringify({ error: "not a member of that organization", reason: "not-a-member" }),
+      false,
+    );
+    expect(notMember).toContain("not a member of that organization");
+    expect(notMember).toContain("--account");
+    expect(notMember).not.toContain("Owner or Admin");
+    const notYours = explainApiFailure(
+      403,
+      JSON.stringify({ error: "route acme.example.com is not yours", reason: "installation-not-yours" }),
+      false,
+    );
+    expect(notYours).toBe("route acme.example.com is not yours");
     expect(explainApiFailure(413, JSON.stringify({ error: "module exceeds 64 MiB" }), false)).toContain("too large");
     expect(explainApiFailure(500, "boom", false)).toContain("HTTP 500");
   });
