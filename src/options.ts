@@ -50,7 +50,7 @@ export const COMMAND_OPTIONS = {
   dev: { value: ["--port", "--ip"], flag: ["--no-watch"] },
   run: { value: ["--binary", "--port", "--data-dir", "--require"], flag: ["--check"] },
   build: {
-    value: ["--target", "--out", "--sproutd", "--generation"],
+    value: ["--target", "--out", "--sproutd", "--generation", "--kit"],
     flag: ["--standalone", "--release", "--deploy-files", "--emit-only"],
   },
   toolchain: { flag: ["--json"] },
