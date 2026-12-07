@@ -180,8 +180,9 @@ export function explainApiFailure(status: number, text: string, fromEnv: boolean
       ? "SPROUTBOAT_API_TOKEN was rejected (invalid, expired or revoked); create a new key in Settings, API keys"
       : "this machine is not logged in, or its key was revoked; run `sproutboat login`";
   if (status === 403) {
-    const need = isString(body?.need) ? ` (needs ${body.need})` : "";
-    return `${detail}${need}: this key's role cannot do that; ask a team Owner or Admin, or use another team with --account`;
+    // Only a permission refusal names the missing grant. A quota refusal (or a "not a member" one) says what is wrong itself; a role sentence after it is wrong for an Owner key.
+    if (!isString(body?.need)) return detail;
+    return `${detail} (needs ${body.need}): this key's role cannot do that; ask a team Owner or Admin, or use another team with --account`;
   }
   if (status === 413) return `${detail}: too large for the Cloud`;
   // 409 from the Cloud's one rule for secrets.required: the live version's required names are held. Its message is the API's; these are the CLI's words.

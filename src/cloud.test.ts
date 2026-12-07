@@ -410,6 +410,21 @@ describe("error mapping", () => {
     );
     expect(forbidden).toContain("app:write");
     expect(forbidden).toContain("role");
+    const quota = explainApiFailure(
+      403,
+      JSON.stringify({
+        error:
+          "Free alpha limit: 1000 ms of CPU per request, and this deploy asks for 5000 ms (limits.cpu_ms). Lower it. Ask for more at support@sproutboat.com.",
+        reason: "quota-cpu",
+        limit: 1000,
+        asked: 5000,
+      }),
+      false,
+    );
+    expect(quota).toBe(
+      "Free alpha limit: 1000 ms of CPU per request, and this deploy asks for 5000 ms (limits.cpu_ms). Lower it. Ask for more at support@sproutboat.com.",
+    );
+    expect(quota).not.toContain("role");
     expect(explainApiFailure(413, JSON.stringify({ error: "module exceeds 64 MiB" }), false)).toContain("too large");
     expect(explainApiFailure(500, "boom", false)).toContain("HTTP 500");
   });
