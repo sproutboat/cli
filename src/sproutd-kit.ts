@@ -279,8 +279,17 @@ export function kitCompatNotes(stderr: string): string[] {
 export type KitCompileResult = { code: number; stdout: string; stderr: string };
 
 /** The kit entry is a Bun script on every host (its manifest names the lane), so run it with bun. */
-function bunRuntime(): string {
+export function bunRuntime(): string {
   return Bun.which("bun") ?? process.execPath;
+}
+
+/** The version of the Bun `runKitCompile` will spawn: read from that binary, so an upgrade on PATH is not invisible. */
+export function bunRuntimeVersion(path: string = bunRuntime()): string {
+  if (path === process.execPath && process.versions.bun !== undefined) return process.versions.bun;
+  const run = Bun.spawnSync([path, "--version"], { stdout: "pipe", stderr: "pipe" });
+  const version = run.stdout.toString().trim();
+  if (run.exitCode !== 0 || version === "") throw new Error(`could not read the version of ${path}`);
+  return version;
 }
 
 /** Run `<kit>/compile --wrangler <file> --out <dir> --cache <dir>`; exits 0 (written), 2 (refused) or a crash. */

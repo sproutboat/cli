@@ -94,6 +94,18 @@ function kitFiles(dir: string): string[] {
   return (listed.length > 0 ? listed.map((name) => resolve(root, name)) : walkAll(root)).sort();
 }
 
+/** `SPROUTD_*` settings the digest does not hash generically: the four that provably cannot change bytes, and the two
+ * hashed by their own value (the bun path, the zig binary's size and mtime). Everything else is hashed, including a
+ * variable added to build/ later. */
+const ENV_NOT_HASHED = new Set([
+  "SPROUTD_LINK_JOBS",
+  "SPROUTD_LINK_SPLIT_STRICT",
+  "SPROUTD_COMPAT_TIMEOUT_S",
+  "SPROUTD_CACHE",
+  "SPROUTD_BUN",
+  "SPROUTD_ZIG",
+]);
+
 /** A sha256 over every input, labelled and separated so two different inputs cannot hash alike. Throws on any doubt. */
 export function moduleInputDigest(input: ModuleDigestInput): string {
   const hash = createHash("sha256");
@@ -110,6 +122,12 @@ export function moduleInputDigest(input: ModuleDigestInput): string {
   if (input.env.SPROUTD_ZIG !== undefined) {
     const zig = statSync(input.env.SPROUTD_ZIG);
     add("SPROUTD_ZIG", `${resolve(input.env.SPROUTD_ZIG)}\0${zig.size}\0${zig.mtimeMs}`);
+  }
+  // Every other SPROUTD_* is hashed, because the compile inherits the environment: SPROUTD_TARGET alone changes the link
+  // target of every app (review 183).
+  for (const name of Object.keys(input.env).sort()) {
+    if (!name.startsWith("SPROUTD_") || ENV_NOT_HASHED.has(name)) continue;
+    add(`env/${name}`, input.env[name] ?? "");
   }
   add("unit", readFileSync(input.unit));
   if (input.target.kind === "checkout") {
@@ -169,16 +187,18 @@ export function reusableModule(cacheDir: string, digest: string): string | undef
   }
 }
 
-/** Record the module a successful compile wrote, for the next build with the same digest. A failure only costs a rebuild. */
-export function recordModule(cacheDir: string, digest: string, modulePath: string, cliVersion: string): void {
+/** The module a build wrote, as that build measured it: the kit reports the sha256 and size it wrote (review 183). */
+export type BuiltModule = { path: string; sha256: string; bytes: number };
+
+/** Write the record for a module of known bytes. A failure only costs a rebuild. */
+function writeRecord(cacheDir: string, digest: string, module: BuiltModule, cliVersion: string): void {
   try {
-    const bytes = readFileSync(modulePath);
     const record: ModuleRecord = {
       schema: 1,
       digest,
       module: MODULE_FILE,
-      sha256: sha256(bytes),
-      bytes: bytes.byteLength,
+      sha256: module.sha256,
+      bytes: module.bytes,
       cliVersion,
       builtAt: new Date().toISOString(),
     };
@@ -190,4 +210,29 @@ export function recordModule(cacheDir: string, digest: string, modulePath: strin
   } catch {
     // The next build compiles again.
   }
+}
+
+/** Record the module a successful compile wrote, for the next build with the same digest. A failure only costs a rebuild. */
+export function recordModule(cacheDir: string, digest: string, modulePath: string, cliVersion: string): void {
+  let bytes: Uint8Array;
+  try {
+    bytes = readFileSync(modulePath);
+  } catch {
+    return;
+  }
+  writeRecord(cacheDir, digest, { path: modulePath, sha256: sha256(bytes), bytes: bytes.byteLength }, cliVersion);
+}
+
+/**
+ * Record a module the build measured while it wrote it. It is never read again here: a second build into the same folder
+ * can replace it meanwhile, and recording that one under this digest would pin the wrong module. A file that is gone or of
+ * another size records nothing; `reusableModule` hashes whatever is there before it reuses it.
+ */
+export function recordBuiltModule(cacheDir: string, digest: string, built: BuiltModule, cliVersion: string): void {
+  try {
+    if (statSync(built.path).size !== built.bytes) return;
+  } catch {
+    return;
+  }
+  writeRecord(cacheDir, digest, built, cliVersion);
 }

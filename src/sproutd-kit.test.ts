@@ -1,6 +1,15 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
@@ -452,6 +461,84 @@ describe("sproutboat build --target sproutd --kit", () => {
     expect(third.code, third.stderr + third.stdout).toBe(0);
     expect(existsSync(compiled)).toBe(true);
   }, 120_000);
+
+  test("a changed SPROUTD_TARGET is a new input, a changed SPROUTD_LINK_JOBS is not (review 183)", async () => {
+    const dir = app("target-app");
+    const out = join(root, "out-target");
+    const compiled = join(toolchainCache(), "sproutd-kit", `compile-${VERSION}`, "argv.json");
+    const target = { SPROUTD_TARGET: "aarch64-linux-gnu.2.31" };
+    const first = await cli(["build", dir, "--target", "sproutd", "--kit", kitDir, "--out", out], target);
+    expect(first.code, first.stderr + first.stdout).toBe(0);
+
+    rmSync(compiled, { force: true });
+    const same = await cli(["build", dir, "--target", "sproutd", "--kit", kitDir, "--out", out], target);
+    expect(same.code, same.stderr + same.stdout).toBe(0);
+    expect(same.stdout).toContain("inputs unchanged since the last build");
+    expect(existsSync(compiled)).toBe(false);
+
+    // The link target of every app changes with it, so the module does too.
+    const other = await cli(["build", dir, "--target", "sproutd", "--kit", kitDir, "--out", out], {
+      SPROUTD_TARGET: "x86_64-linux-gnu.2.31",
+    });
+    expect(other.code, other.stderr + other.stdout).toBe(0);
+    expect(existsSync(compiled)).toBe(true);
+
+    rmSync(compiled, { force: true });
+    const jobs = await cli(["build", dir, "--target", "sproutd", "--kit", kitDir, "--out", out], {
+      SPROUTD_TARGET: "x86_64-linux-gnu.2.31",
+      SPROUTD_LINK_JOBS: "3",
+    });
+    expect(jobs.code, jobs.stderr + jobs.stdout).toBe(0);
+    expect(jobs.stdout).toContain("inputs unchanged since the last build");
+    expect(existsSync(compiled)).toBe(false);
+  }, 120_000);
+
+  test("the kit's Bun, not the CLI's, is in the digest (review 183)", async () => {
+    const dir = app("bun-app");
+    const out = join(root, "out-bun");
+    const compiled = join(toolchainCache(), "sproutd-kit", `compile-${VERSION}`, "argv.json");
+    const bin = join(root, "bin-fake-bun");
+    mkdirSync(bin, { recursive: true });
+    const wrapper = join(bin, "bun");
+    writeFileSync(
+      wrapper,
+      `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 9.9.9; exit 0; fi\nexec "${process.execPath}" "$@"\n`,
+    );
+    chmodSync(wrapper, 0o755);
+
+    const first = await cli(["build", dir, "--target", "sproutd", "--kit", kitDir, "--out", out], {
+      PATH: `${bin}:${process.env.PATH}`,
+    });
+    expect(first.code, first.stderr + first.stdout).toBe(0);
+
+    // The same project on the real Bun is a different compiler: it must not reuse the module.
+    rmSync(compiled, { force: true });
+    const second = await cli(["build", dir, "--target", "sproutd", "--kit", kitDir, "--out", out]);
+    expect(second.code, second.stderr + second.stdout).toBe(0);
+    expect(existsSync(compiled)).toBe(true);
+  }, 120_000);
+
+  test("an emit the CLI's Cloud build rejects does not stop the kit, and writes no .sproutboat (review 183)", async () => {
+    const dir = app("missing-assets-app");
+    writeFileSync(
+      join(dir, "wrangler.jsonc"),
+      JSON.stringify({
+        name: "missing-assets-app",
+        main: "src/index.js",
+        compatibility_date: "2026-11-18",
+        assets: { directory: "./public" },
+      }),
+    );
+    const out = join(root, "out-missing-assets");
+    const compiled = join(toolchainCache(), "sproutd-kit", `compile-${VERSION}`, "argv.json");
+    rmSync(compiled, { force: true });
+    // The kit has no assets to bake, so it compiles; the CLI's own emit would refuse the missing directory and exit 1.
+    const r = await cli(["build", dir, "--target", "sproutd", "--kit", kitDir, "--out", out]);
+    expect(r.code, r.stderr + r.stdout).toBe(0);
+    expect(existsSync(compiled)).toBe(true);
+    expect(existsSync(join(out, "module.so"))).toBe(true);
+    expect(existsSync(join(dir, ".sproutboat"))).toBe(false);
+  }, 60_000);
 
   test("the kit path refuses a Node API in the bundled handler, as the checkout path does", async () => {
     const dir = appWithSource(

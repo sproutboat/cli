@@ -5,7 +5,7 @@ import { isIP } from "node:net";
 import { basename, dirname, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { isString } from "./json";
-import { MODULE_FILE, moduleInputDigest, recordModule, reusableModule } from "./module-cache";
+import { MODULE_FILE, moduleInputDigest, recordBuiltModule, reusableModule } from "./module-cache";
 import { isBindingName, type SproutboatConfig } from "./config";
 import {
   checkWranglerFile,
@@ -15,7 +15,10 @@ import {
   type SproutdBuildInfo,
 } from "./sproutd-layout";
 import {
+  bunRuntime,
+  bunRuntimeVersion,
   kitCompatNotes,
+  kitCompileCache,
   parseKitRefusals,
   readKitBuild,
   resolveSproutdKit,
@@ -746,8 +749,15 @@ async function buildSproutd(directory: string | undefined, args: string[]) {
       for (const note of kitCompatNotes(result.stderr)) console.log(dim(`  ${note}`));
       console.log(dim(`  compiled in ${seconds} s`));
       built = await readKitBuild(outDir, result.stdout).catch((error: Error) => fail(error.message));
+      // Record what the kit reported writing, not a re-read of module.so: another build into the same --out can replace it
+      // between the two. An input edited and reverted inside the compile window still matches, and cannot be caught here.
       if (digest !== undefined && (await kitInputDigest(directory, name, kit, wrangler)) === digest)
-        recordModule(outDir, digest, resolve(outDir, MODULE_FILE), CLI_VERSION);
+        recordBuiltModule(
+          outDir,
+          digest,
+          { path: resolve(outDir, MODULE_FILE), sha256: built.moduleSha, bytes: built.moduleBytes },
+          CLI_VERSION,
+        );
     }
   } else {
     const info = sproutdBuildInfo(project.config);
@@ -823,6 +833,8 @@ async function emitStandaloneUnit(
   extraSecrets: readonly string[] = [],
   /** The config the module is compiled from, when it is not the project's as read (`build --target sproutd`: string vars become environment-backed). */
   moduleConfig?: (config: SproutboatConfig) => SproutboatConfig,
+  /** Where to write the unit (a digest must not write into the project), and whether an error exits or throws. */
+  options: { generatedPath?: string; throwing?: boolean } = {},
 ): Promise<{ generatedPath: string; assetBake?: AssetBakePlan }> {
   const project = await readProject(directory);
   if (extraSecrets.length > 0)
@@ -836,6 +848,7 @@ async function emitStandaloneUnit(
         sourcePath: project.sourcePath,
         source: project.bundle.code,
         target: "linux-x86_64",
+        generatedPath: options.generatedPath,
       },
       { forCloud: true },
     );
@@ -843,13 +856,15 @@ async function emitStandaloneUnit(
     if (warning) console.warn(amber(`! ${warning}`));
     return unit;
   } catch (error) {
+    if (options.throwing === true) throw error;
     return fail(error instanceof Error ? error.message : String(error));
   }
 }
 
 /**
  * The kit build's inputs, or undefined on any doubt (the caller compiles as before). The unit is the source proxy: the kit
- * bundles the same project, and its wrangler file is a second input because the kit reads it for config and assets.
+ * bundles the same project. It is emitted into the kit's cache, not into the project, and any error is "compile", never an
+ * exit: the kit, not the CLI's emit, decides what this project needs (review 183).
  */
 async function kitInputDigest(
   directory: string | undefined,
@@ -857,8 +872,12 @@ async function kitInputDigest(
   kit: SproutdKit,
   wrangler: string,
 ): Promise<string | undefined> {
+  const unitPath = resolve(kitCompileCache(kit.manifest.version), "digest", `${process.pid}.js`);
   try {
-    const unit = await emitStandaloneUnit(directory, [], sproutdModuleConfig);
+    const unit = await emitStandaloneUnit(directory, [], sproutdModuleConfig, {
+      generatedPath: unitPath,
+      throwing: true,
+    });
     return moduleInputDigest({
       cliVersion: CLI_VERSION,
       project,
@@ -866,14 +885,14 @@ async function kitInputDigest(
       target: { kind: "kit", version: kit.manifest.version, dir: kit.dir },
       files: { wrangler },
       splitKb: linkSplitKb(),
-      bun: {
-        path: process.versions.bun ? process.execPath : (Bun.which("bun") ?? "bun"),
-        version: process.versions.bun ?? "node",
-      },
+      // The kit runs its compile with `bun` from PATH, and Porffor on that same binary: not the CLI's own Bun.
+      bun: { path: bunRuntime(), version: bunRuntimeVersion() },
       env: process.env,
     });
   } catch {
     return undefined;
+  } finally {
+    await rm(unitPath, { force: true });
   }
 }
 

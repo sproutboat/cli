@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,6 +9,7 @@ import {
   MODULE_RECORD,
   moduleInputDigest,
   recordModule,
+  recordBuiltModule,
   reusableModule,
   type ModuleDigestInput,
 } from "./module-cache";
@@ -21,6 +23,8 @@ const write = (path: string, text: string) => {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text);
 };
+
+const sha256 = (bytes: string) => createHash("sha256").update(bytes).digest("hex");
 
 /** A stub compile-app: counts its runs beside OUT and writes a different module each time, so a reuse is visible. */
 const STUB = `import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -120,6 +124,23 @@ describe("the module input digest", () => {
     expect(moduleInputDigest({ ...input, env: { SPROUTD_BUN: "/opt/bun" } })).not.toBe(base);
   });
 
+  test("hashes every SPROUTD_* setting except the ones that cannot change bytes (review 183)", () => {
+    const { input } = fixture();
+    const base = moduleInputDigest({ ...input, env: {} });
+    expect(moduleInputDigest({ ...input, env: { SPROUTD_TARGET: "aarch64-linux-gnu.2.31" } })).not.toBe(base);
+    expect(moduleInputDigest({ ...input, env: { SPROUTD_TARGET: "aarch64-linux-gnu.2.31" } })).not.toBe(
+      moduleInputDigest({ ...input, env: { SPROUTD_TARGET: "x86_64-linux-gnu.2.31" } }),
+    );
+    expect(moduleInputDigest({ ...input, env: { SPROUTD_PORFFOR_PATCHED_TARBALL: "/tmp/porffor.tgz" } })).not.toBe(
+      base,
+    );
+    // Deny by omission: a setting added to build/ later is hashed without anyone remembering to list it.
+    expect(moduleInputDigest({ ...input, env: { SPROUTD_SOMETHING_ADDED_LATER: "1" } })).not.toBe(base);
+    for (const name of ["SPROUTD_LINK_JOBS", "SPROUTD_LINK_SPLIT_STRICT", "SPROUTD_COMPAT_TIMEOUT_S", "SPROUTD_CACHE"])
+      expect(moduleInputDigest({ ...input, env: { [name]: "7" } })).toBe(base);
+    expect(moduleInputDigest({ ...input, env: { PATH: "/nowhere" } })).toBe(base);
+  });
+
   test("throws when an input cannot be read, so the caller rebuilds", () => {
     const { input, generation } = fixture();
     rmSync(join(generation, "app-0/worker.js"));
@@ -196,6 +217,29 @@ describe("the reuse record beside the build", () => {
   test("records nothing when the module cannot be read", () => {
     const { cacheDir, input } = fixture();
     recordModule(cacheDir, moduleInputDigest(input), join(cacheDir, "missing.so"), "1.0.0");
+    expect(existsSync(join(cacheDir, MODULE_RECORD))).toBe(false);
+  });
+
+  test("records the module the build measured, not the file found there afterwards (review 183)", () => {
+    const { out, cacheDir, input } = fixture();
+    const digest = moduleInputDigest(input);
+    const ours = "a module this build wrote\n";
+    write(out, ours);
+    // Another build into the same folder replaced the module with one of the same size before this one records.
+    write(out, `${"b".repeat(ours.length - 1)}\n`);
+    expect(readFileSync(out).byteLength).toBe(ours.length);
+    recordBuiltModule(cacheDir, digest, { path: out, sha256: sha256(ours), bytes: ours.length }, "1.0.0");
+    const record = JSON.parse(readFileSync(join(cacheDir, MODULE_RECORD), "utf8"));
+    expect(record).toMatchObject({ digest, sha256: sha256(ours), bytes: ours.length });
+    // The reuse check hashes the file, so the other module is never served under this digest.
+    copyFileSync(out, join(cacheDir, MODULE_FILE));
+    expect(reusableModule(cacheDir, digest)).toBeUndefined();
+  });
+
+  test("records nothing when the module on disk is not the one the build wrote", () => {
+    const { out, cacheDir, input } = fixture();
+    write(out, "a shorter module\n");
+    recordBuiltModule(cacheDir, moduleInputDigest(input), { path: out, sha256: "b".repeat(64), bytes: 9_999 }, "1.0.0");
     expect(existsSync(join(cacheDir, MODULE_RECORD))).toBe(false);
   });
 });
