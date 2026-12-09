@@ -1,6 +1,6 @@
 {
   "name": "@sproutboat/dev",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Sproutboat's local dev engine as a library: serve a Cloudflare-style Worker bundle on the same emitter, Porffor compiler and runtime the Cloud uses. Bun only.",
   "keywords": [
     "dev",

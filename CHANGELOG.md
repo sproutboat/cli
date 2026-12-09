@@ -10,6 +10,10 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+## [0.74.1] - 2026-12-09
+
+0.74.0 was never published to npm: its release stopped at the `@sproutboat/dev` step, because that package's files had changed under the version 0.1.0 that was already on npm. 0.74.1 carries everything in 0.74.0 (below) plus `@sproutboat/dev` 0.1.1, which holds the updated pins (`@sproutboat/runtime` ^0.52.0, `@sproutboat/toolchain` ^0.32.0, `@sproutboat/assets` ^0.4.1, `@sproutboat/emit` 0.1.3, `@sproutboat/wire` 0.23.4) and a corrected note on which interfaces a sprout listens on. Use 0.74.1 where you would have used 0.74.0.
+
 ## [0.74.0] - 2026-12-09
 
 Moves to `@sproutboat/runtime` 0.52.0 and `@sproutboat/toolchain` 0.32.0 (with `@sproutboat/assets` 0.4.1, `@sproutboat/config` 0.7.1, `@sproutboat/emit` 0.1.3 and `@sproutboat/wire` 0.23.4), adds `sproutboat build --target sproutd`, and makes a standalone binary listen on 127.0.0.1 by default.
@@ -2171,7 +2175,8 @@ its own package.
 - Renamed the package to `sproutboat` (was `@sproutboat/cli`); dropped the
   `sprout` bin alias in favour of a user-defined shell alias.
 
-[Unreleased]: https://github.com/sproutboat/cli/compare/v0.74.0...HEAD
+[Unreleased]: https://github.com/sproutboat/cli/compare/v0.74.1...HEAD
+[0.74.1]: https://github.com/sproutboat/cli/compare/v0.74.0...v0.74.1
 [0.74.0]: https://github.com/sproutboat/cli/compare/v0.73.0...v0.74.0
 [0.73.0]: https://github.com/sproutboat/cli/compare/v0.72.0...v0.73.0
 [0.72.0]: https://github.com/sproutboat/cli/compare/v0.71.0...v0.72.0
