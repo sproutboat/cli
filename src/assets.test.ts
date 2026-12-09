@@ -27,9 +27,12 @@ test("walkAssets hashes every file under a directory, posix keys", () => {
   mkdirSync(join(dir, "css"));
   writeFileSync(join(dir, "index.html"), "<h1>hi</h1>");
   writeFileSync(join(dir, "css", "app.css"), "body{}");
-  writeFileSync(join(dir, ".hidden"), "skip me");
+  mkdirSync(join(dir, ".well-known"));
+  writeFileSync(join(dir, ".well-known", "security.txt"), "Contact: x");
+  writeFileSync(join(dir, ".DS_Store"), "skip me");
   const files = walkAssets(dir);
-  expect(Object.keys(files).sort()).toEqual(["/css/app.css", "/index.html"]);
+  // Dotfiles are uploaded (a site's /.well-known/), except the names the assets package never uploads.
+  expect(Object.keys(files).sort()).toEqual(["/.well-known/security.txt", "/css/app.css", "/index.html"]);
   expect(files["/index.html"]).toMatchObject({ size: 11, type: "text/html; charset=utf-8" });
   expect(files["/index.html"].hash).toMatch(/^[0-9a-f]{64}$/);
   rmSync(dir, { recursive: true, force: true });

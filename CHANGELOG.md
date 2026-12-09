@@ -10,12 +10,38 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+## [0.74.0] - 2026-12-09
+
+Moves to `@sproutboat/runtime` 0.52.0 and `@sproutboat/toolchain` 0.32.0 (with `@sproutboat/assets` 0.4.1, `@sproutboat/config` 0.7.1, `@sproutboat/emit` 0.1.3 and `@sproutboat/wire` 0.23.4), adds `sproutboat build --target sproutd`, and makes a standalone binary listen on 127.0.0.1 by default.
+
+What the new runtime and toolchain bring:
+
+- A computed `import(x)` no longer stops the build. React Router, Remix, Astro and openauth server builds carry one; it now resolves what workerd resolves (`cloudflare:workers` and `cloudflare:sockets` work, any other specifier rejects with `Module not found`).
+- Body readers (`text()`, `json()`, `arrayBuffer()`, `blob()`, `bytes()`, `formData()`) return a Promise, as in workerd, from compatibility date 2026-10-27. `request.arrayBuffer().then(...)` used to throw, which made every POST with no body to an Alchemy Effect Worker a 400.
+- `CompressionStream` and `DecompressionStream` no longer hang when an app writes, closes and only then reads.
+- A `fetch()` that asks for Cloudflare image resizing (`cf.image`) is refused with a clear error from compatibility date 2026-12-15, instead of quietly returning the original image.
+- Static assets now include dotfiles, so a site's `/.well-known/` files (security.txt and the like) are uploaded as they are with Wrangler. `.git`, `node_modules`, `.assetsignore`, `.DS_Store`, `.env*` and `.dev.vars*` are still never uploaded.
+- A streamed request body is dropped once the app has answered, in the runtime and in a standalone binary, so an app that reads only part of a body no longer holds the rest in memory.
+- A standalone binary's `Request` keeps `cf` from compatibility date 2026-12-15, and `clone()` carries it.
+- Porffor patches for CPU-heavy code: string `+=` appends in place, number comparisons and `Math.imul` / `Math.clz32` are compiled inline, recursive calls no longer allocate a function record each, and typed array element access is inlined. Compiled output changes, so every generation is rebuilt.
+- Storage capture takes a baseline of every existing database in a scope before it goes on, so a dormant Durable Object or an unused D1 database reaches the log. Nothing changes without the host turning it on.
+- The standalone build's object cache is split by compile flags, so a `--release` build and a normal build stop rebuilding every object after each other. The shared uWebSockets build is done once per cache key, so concurrent builds no longer fail with a half-built tree.
+
 ### Added
 
+- **`sproutboat build --target sproutd --kit <dir | version>`** compiles with the compile kit of a sproutd release instead of a checkout. The kit is downloaded, checked against its checksum and cached; a damaged cache repairs itself, and a cold compile prints progress. It needs a sproutd release that ships the kit.
+- **`sproutboat build --target sproutd` skips the compile when nothing it depends on changed.** The module is reused when the kit version, the bundle, the wrangler file and the build settings are the same; anything it cannot prove unchanged compiles as before.
 - **`sproutboat build --target sproutd`** writes the folder `sproutd serve` reads: `module.so`, your wrangler file as it is, and `build.json` (the binding names compiled into the module, and which vars serve fills from the wrangler file). `sproutboat build --target sproutd --out dist && sproutd serve ./dist` works end to end. It compiles against a built sproutd generation (`--sproutd <checkout> --generation <dir>`, or `SPROUTBOAT_SPROUTD` and `SPROUTBOAT_GENERATION`; operators only until the compile kit ships). String `vars` are not baked into this module: the build declares each name as an environment-backed binding, as a secret is, and `sproutd serve` reads the value from the wrangler file when it starts, so a changed var is a redeploy of the same module. A var that is not a string, and every binding name (KV, D1, R2, queues, Durable Objects), stays compiled in. Secrets go in `.dev.vars` or `secrets.env` beside `module.so`; a build never writes them. It refuses `--env` and a config that is not wrangler.json or wrangler.jsonc.
+
+### Fixed
+
+- **A bundle that imports `cloudflare:node` gets a clear refusal.** `build`, `check` and `deploy` name the module and say a handler can import `cloudflare:workers` and `cloudflare:sockets`, instead of Bun's "Could not resolve ... Maybe you need to bun install", which pointed at the wrong fix.
+- **A 403 that is not a role problem no longer says "this key's role cannot do that".** The advice follows the Cloud's reason: a role refusal keeps the Owner / Admin sentence, a team the key is not a member of says to use another team with `--account`, and any other 403 (a quota, for example) shows the Cloud's own message.
 
 ### Changed
 
+- **The CLI tries every address of the API host.** When a name resolves to several addresses and one does not answer, a read request is retried on the next one, and a request with a body is retried only when it surely never reached a server (refused, unreachable, DNS or TLS handshake failure) or the edge answered `sb-edge-refused`. A reset or a timeout after the request was sent is reported, never sent twice. Host, SNI and certificate checks stay on the name. Proxies are unchanged.
+- **`build --target sproutd` links the module split and in parallel by default**, as the Cloud builder does, so the module's bytes match the Cloud's. `SPROUTD_LINK_SPLIT_KB` and `SPROUTD_LINK_JOBS` in the environment still win.
 - **A standalone binary listens on 127.0.0.1 by default** (with `@sproutboat/toolchain` 0.32; it used to listen on every interface). `SB_HOST=*` (or `all`) listens on all interfaces, as workerd's `-s http=*:8080` does, and `SB_HOST=<address>` binds one address. `--deploy-files` now sets `SB_HOST=*` in the Dockerfile and `fly.toml`, because a published port and Fly's proxy reach the binary from outside it. A binary run by hand, behind a reverse proxy on the same machine, or under systemd socket activation needs nothing. A binary that is reached from another machine, for example a load balancer, must set `SB_HOST=*` (`docs/standalone.md`).
 
 ## [0.73.0] - 2026-12-02
@@ -2145,7 +2171,8 @@ its own package.
 - Renamed the package to `sproutboat` (was `@sproutboat/cli`); dropped the
   `sprout` bin alias in favour of a user-defined shell alias.
 
-[Unreleased]: https://github.com/sproutboat/cli/compare/v0.73.0...HEAD
+[Unreleased]: https://github.com/sproutboat/cli/compare/v0.74.0...HEAD
+[0.74.0]: https://github.com/sproutboat/cli/compare/v0.73.0...v0.74.0
 [0.73.0]: https://github.com/sproutboat/cli/compare/v0.72.0...v0.73.0
 [0.72.0]: https://github.com/sproutboat/cli/compare/v0.71.0...v0.72.0
 [0.71.0]: https://github.com/sproutboat/cli/compare/v0.70.0...v0.71.0

@@ -6,13 +6,13 @@
       "name": "@sproutboat/cli",
       "dependencies": {
         "@sproutboat/artifact": "^0.3.0",
-        "@sproutboat/assets": "^0.4.0",
-        "@sproutboat/config": "^0.7.0",
+        "@sproutboat/assets": "^0.4.1",
+        "@sproutboat/config": "^0.7.1",
         "@sproutboat/dev": "0.1.0",
-        "@sproutboat/emit": "0.1.2",
-        "@sproutboat/runtime": "^0.51.5",
-        "@sproutboat/toolchain": "^0.31.1",
-        "@sproutboat/wire": "0.23.3",
+        "@sproutboat/emit": "0.1.3",
+        "@sproutboat/runtime": "^0.52.0",
+        "@sproutboat/toolchain": "^0.32.0",
+        "@sproutboat/wire": "0.23.4",
         "jsonc-parser": "3.3.1",
         "smol-toml": "1.4.2",
       },
@@ -27,21 +27,21 @@
         "wrangler": "4.161.0",
       },
       "optionalDependencies": {
-        "@sproutboat/cli-darwin-arm64": "0.73.0",
-        "@sproutboat/cli-darwin-x64": "0.73.0",
-        "@sproutboat/cli-linux-arm64": "0.73.0",
-        "@sproutboat/cli-linux-x64": "0.73.0",
+        "@sproutboat/cli-darwin-arm64": "0.74.0",
+        "@sproutboat/cli-darwin-x64": "0.74.0",
+        "@sproutboat/cli-linux-arm64": "0.74.0",
+        "@sproutboat/cli-linux-x64": "0.74.0",
       },
     },
     "packages/dev": {
       "name": "@sproutboat/dev",
       "version": "0.1.0",
       "dependencies": {
-        "@sproutboat/assets": "^0.4.0",
-        "@sproutboat/emit": "0.1.2",
-        "@sproutboat/runtime": "^0.51.5",
-        "@sproutboat/toolchain": "^0.31.1",
-        "@sproutboat/wire": "0.23.3",
+        "@sproutboat/assets": "^0.4.1",
+        "@sproutboat/emit": "0.1.3",
+        "@sproutboat/runtime": "^0.52.0",
+        "@sproutboat/toolchain": "^0.32.0",
+        "@sproutboat/wire": "0.23.4",
       },
     },
   },
@@ -266,19 +266,19 @@
 
     "@sproutboat/artifact": ["@sproutboat/artifact@0.3.0", "", {}, "sha512-+Rs3eLezheNLBSASsdEhYdmngWTRWJd1J32akBczPhk9Dt+NsTCfhfk8qAXJFi0oho3XCfMcyT/DqU7t7o8zJQ=="],
 
-    "@sproutboat/assets": ["@sproutboat/assets@0.4.0", "", {}, "sha512-IZo84Fp37JE/veswscwh0UrXh0wlLV3H92mX3qA+zW6q+exr1KUc6jL7J1TlzxeiqWs3BReAFhT0WTkGGd5gVw=="],
+    "@sproutboat/assets": ["@sproutboat/assets@0.4.1", "", {}, "sha512-e9ok/7IEPjN890TaxEjMpvAdgY/6zeomW6kVTMIp7rNwSDC8k+tFo7J004zHRhg1gmnyaM1JWJJBFxfPQ5gCFg=="],
 
-    "@sproutboat/config": ["@sproutboat/config@0.7.0", "", {}, "sha512-FWxco9bzIDRUjnbIEvbEh4E8QmUXMqpQAznkjAd5zTWx61ktyXrynNAfVBT07Wl2mkooCGWe4+iHV+DLSQnKxg=="],
+    "@sproutboat/config": ["@sproutboat/config@0.7.1", "", {}, "sha512-gPJYBEhgwWJw+dnSZ0rUvWYR9EYATNyylPJLKPCQy9wdo5C67QsPXaeqtg8GUq94KoDjGfX5JOEhncGyWtL4bg=="],
 
     "@sproutboat/dev": ["@sproutboat/dev@workspace:packages/dev"],
 
-    "@sproutboat/emit": ["@sproutboat/emit@0.1.2", "", { "dependencies": { "@sproutboat/assets": "^0.4.0", "@sproutboat/config": "^0.7.0", "@sproutboat/runtime": "^0.51.4", "meriyah": "7.4.3" } }, "sha512-oB7pydIPqPOcNhjI40Vd2vhA/t5wvfnXKtkgd7lYNLXeiRVzG5SI3th0xgOle0xY1REBbAgqZeMESO9F3BcqHw=="],
+    "@sproutboat/emit": ["@sproutboat/emit@0.1.3", "", { "dependencies": { "@sproutboat/assets": "^0.4.1", "@sproutboat/config": "^0.7.1", "@sproutboat/runtime": "^0.52.0", "meriyah": "7.4.3" } }, "sha512-/Is9n7p653v9Myul/asW1VbbLp7lxqpZYAwTSnsbzs4UmWJSNjus6+5E9e1Skf5D40zPsHR7b7z53MQJMwWClQ=="],
 
-    "@sproutboat/runtime": ["@sproutboat/runtime@0.51.5", "", {}, "sha512-BAtDtUmVVv8NXuA0/uxwKqwuIinBvqSJCK9brgV+0u/Ge+RwTLcnjx5TExBSYDh3FcaOuYLxuOKgfyc4En+NWA=="],
+    "@sproutboat/runtime": ["@sproutboat/runtime@0.52.0", "", {}, "sha512-/cKr62sww7cBITeMg3EpJH1TBuSwNRawtCQ0fMDPzi6LThACOBgQ5oFfK3Unjna9kOL1/7u6wzgznRQTcTEs5Q=="],
 
-    "@sproutboat/toolchain": ["@sproutboat/toolchain@0.31.1", "", {}, "sha512-jHuzhikl2t8uiVRYbsusluh3r12djAoPCh0IpUVNtf7pnYpyw4kfn8upU7oCGIVUBDzstZ3ORsg1xicuVy83Xw=="],
+    "@sproutboat/toolchain": ["@sproutboat/toolchain@0.32.0", "", {}, "sha512-meYpYvwOfSt4VD9QEOxaMW6Dgba2YAKjDlEb/LUUYN5JqUHtbqd6lvRLGo5cy1xRgaXW2zlmRPIk+xqSL5YFaw=="],
 
-    "@sproutboat/wire": ["@sproutboat/wire@0.23.3", "", { "dependencies": { "@sproutboat/assets": "^0.4.0", "@sproutboat/runtime": "^0.51.5" } }, "sha512-iVfvPrnMTMXLO5iFxIaMCu5rx5IWnhSgBw//iDJT1U+NB+VHualVZM0hgZSzyD/R5ZrOZgNYn0j3Y3Ew0qFkvw=="],
+    "@sproutboat/wire": ["@sproutboat/wire@0.23.4", "", { "dependencies": { "@sproutboat/assets": "^0.4.1", "@sproutboat/runtime": "^0.52.0" } }, "sha512-X2fDlK/sorzyWOWJmn/rtXED8Zj9La+QAIODU+bLH0Rh5KnBN77RoIlUOuO2PSyAdrZQ/z3Ktd0/SzmnpPRnpg=="],
 
     "@types/bun": ["@types/bun@1.4.2", "", { "dependencies": { "bun-types": "1.4.2" } }, "sha512-GimotNn7+ZV0uVArItBbriZsR1oNf0+WTzPkdcFrzShI7k2norL0uzEaJT8T33dWr7O/c9ZDuAFQrctKCi72oQ=="],
 

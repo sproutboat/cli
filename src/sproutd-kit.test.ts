@@ -543,12 +543,12 @@ describe("sproutboat build --target sproutd --kit", () => {
   test("the kit path refuses a Node API in the bundled handler, as the checkout path does", async () => {
     const dir = appWithSource(
       "node-api-app",
-      'export default { fetch: async () => { const p = "node:fs"; const m = await import(p); return new Response(String(m)); } };\n',
+      'export default { fetch: async () => { const m = globalThis.require("node:fs"); return new Response(String(m)); } };\n',
     );
     const out = join(root, "out-node-api");
     const r = await cli(["build", dir, "--target", "sproutd", "--kit", kitDir, "--out", out]);
     expect(r.code).toBe(1);
-    expect(r.stderr).toContain("dynamic import() is not supported");
+    expect(r.stderr).toContain("CommonJS require is not supported");
     expect(existsSync(join(out, "module.so"))).toBe(false);
   }, 60_000);
 
