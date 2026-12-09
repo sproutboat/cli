@@ -20,6 +20,7 @@ What the new runtime and toolchain bring:
 - Body readers (`text()`, `json()`, `arrayBuffer()`, `blob()`, `bytes()`, `formData()`) return a Promise, as in workerd, from compatibility date 2026-10-27. `request.arrayBuffer().then(...)` used to throw, which made every POST with no body to an Alchemy Effect Worker a 400.
 - `CompressionStream` and `DecompressionStream` no longer hang when an app writes, closes and only then reads.
 - A `fetch()` that asks for Cloudflare image resizing (`cf.image`) is refused with a clear error from compatibility date 2026-12-15, instead of quietly returning the original image.
+- Static assets now include dotfiles, so a site's `/.well-known/` files (security.txt and the like) are uploaded as they are with Wrangler. `.git`, `node_modules`, `.assetsignore`, `.DS_Store`, `.env*` and `.dev.vars*` are still never uploaded.
 - A streamed request body is dropped once the app has answered, in the runtime and in a standalone binary, so an app that reads only part of a body no longer holds the rest in memory.
 - A standalone binary's `Request` keeps `cf` from compatibility date 2026-12-15, and `clone()` carries it.
 - Porffor patches for CPU-heavy code: string `+=` appends in place, number comparisons and `Math.imul` / `Math.clz32` are compiled inline, recursive calls no longer allocate a function record each, and typed array element access is inlined. Compiled output changes, so every generation is rebuilt.
