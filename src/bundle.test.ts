@@ -137,13 +137,20 @@ test("neutraliseExports handles a minified one-line bundle", () => {
   expect(out).toBe(`var d={fetch(){}};const __sbHandlers = d;`);
 });
 
-test("dynamic import() is rejected: nothing can resolve it at build time", () => {
+test("a dynamic import() of an app module passes the source check: the runtime answers it as workerd does", () => {
   const result = validateHttpSyncSource(
     `var d={async fetch(){const m=await import("./x.js");return new Response(m.v);}};export{d as default};`,
   );
+  expect(result.ok).toBe(true);
+});
+
+test("a literal dynamic import() of a Node API is still rejected", () => {
+  const result = validateHttpSyncSource(
+    `var d={async fetch(){const m=await import("node:fs");return new Response(String(m));}};export{d as default};`,
+  );
   expect(result.ok).toBe(false);
   if (result.ok) throw new Error("unreachable");
-  expect(result.errors.join(" ")).toContain("dynamic import()");
+  expect(result.errors.join(" ")).toContain("Node, Bun, and Deno APIs are not supported");
 });
 
 test("neutraliseExports rejects a module with no default export", () => {
