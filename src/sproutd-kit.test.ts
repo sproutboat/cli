@@ -169,6 +169,13 @@ describe("the manifest", () => {
     await expect(readKitManifest(dir)).rejects.toThrow(/date version/);
   });
 
+  test("a later release of the same day is a version (YYYY.MM.DD.N); .0 and leading zeros are not", () => {
+    for (const v of ["2026.12.10", "2026.12.10.1", "2026.12.10.12", "2026.12.10.1000"])
+      expect(KIT_VERSION.test(v)).toBe(true);
+    for (const v of ["2026.12.10.0", "2026.12.10.01", "2026.12.10.x", "2026.12.10.1.2"])
+      expect(KIT_VERSION.test(v)).toBe(false);
+  });
+
   test("a spec that is neither a directory nor a version says both", async () => {
     expect(KIT_VERSION.test("2026-12-22")).toBe(false);
     await expect(resolveSproutdKit("2026-12-22")).rejects.toThrow(/not a directory, and not a sproutd version/);
