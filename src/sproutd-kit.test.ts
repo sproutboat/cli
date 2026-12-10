@@ -176,6 +176,19 @@ describe("the manifest", () => {
       expect(KIT_VERSION.test(v)).toBe(false);
   });
 
+  test("a release candidate is a version (-rc.K); other pre-release suffixes are not", () => {
+    for (const v of ["2026.12.10-rc.1", "2026.12.10.2-rc.12"]) expect(KIT_VERSION.test(v)).toBe(true);
+    for (const v of [
+      "2026.12.10-rc.0",
+      "2026.12.10-rc.01",
+      "2026.12.10-rc",
+      "2026.12.10-RC.1",
+      "2026.12.10-rc.1.2",
+      "2026.12.10-beta.1",
+    ])
+      expect(KIT_VERSION.test(v)).toBe(false);
+  });
+
   test("a spec that is neither a directory nor a version says both", async () => {
     expect(KIT_VERSION.test("2026-12-22")).toBe(false);
     await expect(resolveSproutdKit("2026-12-22")).rejects.toThrow(/not a directory, and not a sproutd version/);

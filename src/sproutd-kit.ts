@@ -17,8 +17,8 @@ export const KIT_RELEASE_BASE = "https://github.com/sproutboat/sproutd/releases/
 /** One tarball for every host: the kit fetches the pinned Zig itself, on first use. */
 export const kitAssetName = (version: string): string => `sproutd-kit-${version}.tar.gz`;
 
-/** Release versions are dates, as sproutd's own versions are: the UTC date a release ships, YYYY.MM.DD, plus .N for a later release that day. */
-export const KIT_VERSION = /^\d{4}\.\d{2}\.\d{2}(\.[1-9]\d*)?$/;
+/** Release versions are dates, as sproutd's own versions are: the UTC date a release ships, YYYY.MM.DD, plus .N for a later release that day, plus -rc.K for a release candidate. */
+export const KIT_VERSION = /^\d{4}\.\d{2}\.\d{2}(\.[1-9]\d*)?(-rc\.[1-9]\d*)?$/;
 
 export type SproutdKitManifest = {
   version: string;
@@ -93,7 +93,7 @@ export async function readKitManifest(dir: string): Promise<SproutdKitManifest> 
   if (manifest === undefined) throw new Error(`${path} is not JSON (the top level must be an object)`);
   const version = manifest.version;
   if (!isString(version) || !KIT_VERSION.test(version))
-    throw new Error(`${path}: "version" is not a date version (YYYY.MM.DD or YYYY.MM.DD.N)`);
+    throw new Error(`${path}: "version" is not a date version (YYYY.MM.DD[.N][-rc.K])`);
   let files: Record<string, string> | undefined;
   if (manifest.files !== undefined) {
     const listed = jsonObject(manifest.files);
@@ -246,7 +246,7 @@ export async function resolveSproutdKit(spec: string, options: ResolveKitOptions
   }
   if (!KIT_VERSION.test(given))
     throw new Error(
-      `--kit ${spec}: not a directory, and not a sproutd version (YYYY.MM.DD or YYYY.MM.DD.N); see the releases at ${KIT_RELEASE_BASE}`,
+      `--kit ${spec}: not a directory, and not a sproutd version (YYYY.MM.DD[.N][-rc.K]); see the releases at ${KIT_RELEASE_BASE}`,
     );
   return downloadKit(given, options);
 }
