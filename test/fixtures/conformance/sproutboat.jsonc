@@ -5,7 +5,7 @@
   "$schema": "https://sproutboat.com/schema.json",
   "name": "conformance",
   "main": "src/index.js",
-  "compatibility_date": "2026-11-18",
+  "compatibility_date": "2026-12-15",
   "vars": {
     "SITE_NAME": "Sproutboat Notes",
     "QUOTE_URL": "https://api.quotable.local/random",

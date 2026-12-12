@@ -140,7 +140,7 @@ describe("compatibility dates choose the Promise types", () => {
   const at = (date: string) =>
     generateTypes(
       config(
-        `"d1_databases": ["DB"], "kv_namespaces": ["KV"], "r2_buckets": ["BUCKET"], "durable_objects": { "DO": "C" }, "services": [{ "binding": "SVC", "service": "x" }]`,
+        `"d1_databases": ["DB"], "kv_namespaces": ["KV"], "r2_buckets": ["BUCKET"], "durable_objects": { "DO": "C" }, "services": [{ "binding": "SVC", "service": "x" }], "ratelimiters": [{ "binding": "LIMIT", "limit": 3, "period": 60 }]`,
         date,
       ),
     );
@@ -153,6 +153,7 @@ describe("compatibility dates choose the Promise types", () => {
       "BUCKET: R2Bucket;",
       "DO: DurableObjectNamespace;",
       "SVC: Fetcher;",
+      "LIMIT: RateLimit;",
     ])
       expect(before).toContain(row);
     expect(at("2026-10-22")).toContain("SVC: FetcherAsync;");
@@ -163,6 +164,8 @@ describe("compatibility dates choose the Promise types", () => {
     expect(at("2026-10-26")).toContain("BUCKET: R2BucketAsync;");
     expect(at("2026-10-27")).toContain("DO: DurableObjectNamespace;");
     expect(at("2026-10-28")).toContain("DO: DurableObjectNamespaceAsync;");
+    expect(at("2026-12-14")).toContain("LIMIT: RateLimit;");
+    expect(at("2026-12-15")).toContain("LIMIT: RateLimitAsync;");
   });
 });
 

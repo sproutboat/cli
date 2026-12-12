@@ -75,7 +75,9 @@ function entries(config: SproutboatConfig, options: TypesOptions): Entry[] {
       note: `service: ${service.service}`,
     });
   }
-  for (const limiter of config.ratelimiters ?? []) out.push({ name: limiter.binding, type: "RateLimit" });
+  for (const limiter of config.ratelimiters ?? []) {
+    out.push({ name: limiter.binding, type: asyncAt(config, "2026-12-15") ? "RateLimitAsync" : "RateLimit" });
+  }
   if (config.assets?.binding) {
     out.push({ name: config.assets.binding, type: asyncAt(config, "2026-10-22") ? "FetcherAsync" : "Fetcher" });
   }
