@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bundleHandler, BundleError, PROCESS_GLOBAL_DATE } from "./bundle";
@@ -456,5 +456,67 @@ test("a code-split bundle's own chunks are inlined, a renamed export that collid
     expect(() => new Function(out)).not.toThrow();
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("inputs lists every file the bundle read, files outside the project and node_modules included, as real paths", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "sb-bundle-inputs-")));
+  try {
+    const files = {
+      "shared/util.js": `export const util = () => "u";`,
+      "unrelated/other.js": `export const other = 1;`,
+      "app/node_modules/dep/package.json": `{"name":"dep","main":"index.js"}`,
+      "app/node_modules/dep/index.js": `export const dep = "d";`,
+      "app/src/local.js": `export const local = "l";`,
+      "app/src/index.js": [
+        `import { util } from "../../shared/util.js";`,
+        `import { local } from "./local.js";`,
+        `import { dep } from "dep";`,
+        `import { join } from "node:path";`,
+        `export default { fetch() { return new Response(util() + local + dep + join("a", "b")); } };`,
+      ].join("\n"),
+    } satisfies Record<string, string>;
+    for (const [name, body] of Object.entries(files)) {
+      mkdirSync(join(root, name, ".."), { recursive: true });
+      writeFileSync(join(root, name), body);
+    }
+    const app = join(root, "app");
+    const { inputs } = await bundleHandler(join(app, "src/index.js"), app);
+    expect(inputs).toEqual(
+      [
+        join(root, "shared/util.js"),
+        join(app, "src/index.js"),
+        join(app, "src/local.js"),
+        join(app, "node_modules/dep/index.js"),
+      ].sort(),
+    );
+    // Same list whatever the working directory is: Bun's metafile keys are relative to it.
+    const before = process.cwd();
+    process.chdir(tmpdir());
+    try {
+      expect((await bundleHandler(join(app, "src/index.js"), app)).inputs).toEqual(inputs);
+    } finally {
+      process.chdir(before);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("inputs names the real file behind a symlink", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "sb-bundle-inputs-")));
+  try {
+    mkdirSync(join(root, "shared"), { recursive: true });
+    mkdirSync(join(root, "app/src"), { recursive: true });
+    writeFileSync(join(root, "shared/util.js"), `export const util = "u";`);
+    symlinkSync(join(root, "shared"), join(root, "app/src/shared"));
+    writeFileSync(
+      join(root, "app/src/index.js"),
+      `import { util } from "./shared/util.js";\nexport default { fetch() { return new Response(util); } };`,
+    );
+    const { inputs } = await bundleHandler(join(root, "app/src/index.js"), join(root, "app"));
+    expect(inputs).toContain(join(root, "shared/util.js"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
