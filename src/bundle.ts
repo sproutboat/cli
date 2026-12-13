@@ -11,13 +11,21 @@
  * checked against that output rather than the entry file, so a dependency
  * reaching for a Node API fails exactly as user code would.
  */
-import { relative } from "node:path";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { relative, resolve } from "node:path";
 import { SOCKETS_DATE } from "@sproutboat/runtime";
 import { NODE_SHIMS, SOCKET_NODE_SHIMS } from "./node-shims";
 
 export type BundleResult = {
   /** One self-contained ESM module: what gets validated, hashed, and compiled. */
   code: string;
+  /**
+   * Every file the bundler read to build `code`, the entry and the files under `node_modules` included, as real
+   * absolute paths (symlinks resolved), sorted. Files outside `projectDir` are in it when the app imports them
+   * (a monorepo's `../shared/util.js`), which is what a build cache needs to know to notice an edit there.
+   * Virtual modules (the node shims) are not files and are not listed.
+   */
+  inputs: string[];
 };
 
 export class BundleError extends Error {
@@ -207,6 +215,23 @@ function bundleDetail(cause: unknown): string {
   return `  ${cause instanceof Error ? cause.message : String(cause)}`;
 }
 
+/**
+ * The files of a build's metafile as real absolute paths. Bun writes the metafile's keys relative to the process's
+ * working directory and has resolved symlinks already; a key that is not an existing file is a virtual module.
+ */
+function metafileInputs(metafile: Pick<Bun.BuildMetafile, "inputs"> | undefined, entryPath: string): string[] {
+  const files = new Set<string>();
+  for (const key of [...Object.keys(metafile?.inputs ?? {}), entryPath]) {
+    const path = resolve(process.cwd(), key);
+    try {
+      if (existsSync(path) && statSync(path).isFile()) files.add(realpathSync(path));
+    } catch {
+      // gone between the build and now: not an input worth listing
+    }
+  }
+  return [...files].sort();
+}
+
 /** Bundle `entryPath` into a single module, resolving imports from `projectDir`. */
 export async function bundleHandler(
   entryPath: string,
@@ -239,6 +264,7 @@ export async function bundleHandler(
       // WorkerEntrypoint, DurableObject, RpcTarget and env are runtime globals; the
       // compiler turns this import into them, so it stays in the bundle as written.
       external: ["cloudflare:workers", "cloudflare:sockets"],
+      metafile: true,
     });
   } catch (cause) {
     // An unresolvable specifier arrives as an AggregateError whose `errors`
@@ -254,5 +280,5 @@ export async function bundleHandler(
   const [output] = built.outputs;
   if (output === undefined) throw new BundleError("the bundler produced no output");
 
-  return { code: await output.text() };
+  return { code: await output.text(), inputs: metafileInputs(built.metafile, entryPath) };
 }

@@ -10,6 +10,10 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+### Added
+
+- `bundleHandler` returns `inputs`: every file the bundler read, as real absolute paths, including files outside the project (a monorepo's `../shared/util.js`) and under `node_modules`. The sproutd compile kit uses it to notice an edit outside the project folder.
+
 ## [0.74.1] - 2026-12-09
 
 0.74.0 was never published to npm: its release stopped at the `@sproutboat/dev` step, because that package's files had changed under the version 0.1.0 that was already on npm. 0.74.1 carries everything in 0.74.0 (below) plus `@sproutboat/dev` 0.1.1, which holds the updated pins (`@sproutboat/runtime` ^0.52.0, `@sproutboat/toolchain` ^0.32.0, `@sproutboat/assets` ^0.4.1, `@sproutboat/emit` 0.1.3, `@sproutboat/wire` 0.23.4) and a corrected note on which interfaces a sprout listens on. Use 0.74.1 where you would have used 0.74.0.
