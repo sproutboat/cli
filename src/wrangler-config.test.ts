@@ -174,6 +174,13 @@ describe("bindings", () => {
     expect(r.warnings.join("\n")).toContain("migrations.renamed_classes");
   });
 
+  test("a deleted_classes migration warns that nothing is erased", () => {
+    const r = ok(`{ ${base}, "migrations": [{ "tag": "v2", "deleted_classes": ["Old"] }] }`);
+    expect(r.warnings.join("\n")).toContain(
+      "migrations.deleted_classes: not supported; nothing is erased: the Durable Object data of these classes is kept",
+    );
+  });
+
   test("services, ratelimits, analytics, version metadata and assets map to today's shapes", () => {
     const r = ok(`{ ${base},
       "services": [{ "binding": "PEER", "service": "other-app" }, { "binding": "E", "service": "x-app", "entrypoint": "Api" }],

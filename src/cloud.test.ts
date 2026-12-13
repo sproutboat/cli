@@ -485,6 +485,19 @@ describe("cloud deploy", () => {
     ...extra,
   });
 
+  test("a module deploy of a name with storage left by a deleted app prints the Cloud's warning", async () => {
+    const cloud = startFakeCloud({ leftoverStorage: true, applyStates: ["applied"] });
+    try {
+      const { io, lines } = fakeIo();
+      await deployToCloud(plan(cloud.url), io);
+      expect(lines).toContain(
+        "! This app reattaches the storage left by a deleted app of the same name (KV, D1, R2, queues, Durable Objects). To start empty, deploy under a new name.",
+      );
+    } finally {
+      cloud.stop();
+    }
+  });
+
   test("first deploy creates the app and waits for the host", async () => {
     const cloud = startFakeCloud({ applyStates: ["pending", "applied"] });
     try {

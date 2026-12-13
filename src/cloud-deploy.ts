@@ -502,6 +502,7 @@ export async function deployToCloud(plan: CloudDeployPlan, io: CloudIo): Promise
   });
   const generation = put.body?.record_generation;
   if (!isSafeInteger(generation)) throw new CloudError("the Cloud's reply carried no record generation");
+  for (const message of replyWarnings(put.body)) io.warn(`! ${message}`);
   const url = plan.hosts[0] === undefined ? undefined : `https://${plan.hosts[0]}`;
   const routes = routesAfter(liveHosts, plan.hosts, plan.unroute ?? []);
   if (plan.noWait) return { created, generation, url, routes, applied: "skipped" };
@@ -844,6 +845,15 @@ export type BuildDeployResult = {
 };
 
 const int = (value: JsonValue | undefined): number | null => (isSafeInteger(value) ? value : null);
+
+export function replyWarnings(body: JsonObject | undefined): string[] {
+  const list = body?.warnings;
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((entry) => {
+    const message = jsonObject(entry)?.message;
+    return isString(message) ? [message] : [];
+  });
+}
 
 export function parseBuildView(body: JsonObject | undefined): BuildView {
   const id = body?.id;
@@ -1247,6 +1257,7 @@ export async function buildAndDeploy(plan: BuildPlan, io: CloudIo, signal?: Abor
     throw new BundleKindUnavailable(explainBuildRefusal(accepted));
   if (accepted.status === 429 || accepted.status === 503) throw new CloudError(explainBuildRefusal(accepted));
   let view = parseBuildView(accepted.body);
+  for (const message of replyWarnings(accepted.body)) io.warn(`! ${message}`);
   const url = plan.hosts[0] === undefined ? undefined : `https://${plan.hosts[0]}`;
   const routes = routesAfter(liveHosts, plan.hosts, plan.unroute ?? []);
 

@@ -738,7 +738,9 @@ export function convertWrangler(raw: Rec, options: WranglerOptions = {}): Wrangl
             note(
               ctx,
               `migrations.${key}`,
-              "not supported; no data is moved (every class keeps its SQLite storage by name)",
+              key === "deleted_classes"
+                ? "not supported; nothing is erased: the Durable Object data of these classes is kept (every class keeps its SQLite storage by name)"
+                : "not supported; no data is moved (every class keeps its SQLite storage by name)",
             );
       }
   }
