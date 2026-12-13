@@ -82,7 +82,9 @@ describe("the box has to be one a deploy can go to", () => {
       "sproutd has no ARM release yet",
     );
     expect(() => refuseBox({ ...GOOD_INFO, system: "FreeBSD amd64" }, "h", true)).toThrow("Linux x86-64 only");
-    expect(() => refuseBox({ ...GOOD_INFO, installed: false }, "h", true)).toThrow("install.sh | sh -s -- --service");
+    expect(() => refuseBox({ ...GOOD_INFO, installed: false }, "h", true)).toThrow(
+      "install.sh | sh\n  sproutd service install",
+    );
     expect(() => refuseBox({ ...GOOD_INFO, missingTools: ["flock"] }, "h", true)).toThrow("lacks flock");
     expect(() => refuseBox({ ...GOOD_INFO, daemonUp: false }, "h", true)).toThrow("systemctl --user status sproutd");
     expect(() => refuseBox({ ...GOOD_INFO, reloadOfOne: false }, "h", true)).toThrow("cannot reload one app");

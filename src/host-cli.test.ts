@@ -227,7 +227,9 @@ describe("the commands, as a user runs them", () => {
     ]);
     const run = await cli(["deploy", "--host", "me@box"]);
     expect(run.code).toBe(1);
-    expect(run.stderr).toContain("curl -fsSL https://sproutboat.com/sproutd/install.sh | sh -s -- --service");
+    expect(run.stderr).toContain(
+      "curl -fsSL https://sproutboat.com/sproutd/install.sh | sh\n  sproutd service install",
+    );
   }, 30_000);
 
   test("rollback --host on an app another tool owns changes nothing", async () => {

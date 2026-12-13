@@ -13,13 +13,14 @@ the live one.
 On the server, as the user that will own the apps (not root):
 
 ```sh
-curl -fsSL https://sproutboat.com/sproutd/install.sh | sh -s -- --service
+curl -fsSL https://sproutboat.com/sproutd/install.sh | sh
+sproutd service install
 ```
 
-That installs sproutd and a systemd user service that serves
-`~/.local/share/sproutd/apps` on `127.0.0.1:8787`. The installer prints one line
+The first line installs sproutd. The second sets up a systemd user service that serves
+`~/.local/share/sproutd/apps` on `127.0.0.1:8787`. It prints one line
 to run with sudo (`sudo loginctl enable-linger $USER`) when the service should
-survive a logout and start at boot. The box needs a Linux x86-64 system with
+survive a logout and start at boot. To upgrade the box later, run both lines again. The box needs a Linux x86-64 system with
 glibc and systemd, a POSIX login shell, and `curl`, `tar`, `sha256sum` and `flock`
 (util-linux), which a stock server has. There is no ARM release yet: an ARM box is
 refused before anything is built or copied.

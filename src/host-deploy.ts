@@ -16,7 +16,7 @@ export const KEEP_RELEASES = 5;
 export const WATCH_MS = 15_000;
 const SETTLE_MS = 2_000;
 const PROBES = 5;
-export const INSTALL_LINE = "curl -fsSL https://sproutboat.com/sproutd/install.sh | sh -s -- --service";
+export const INSTALL_LINE = "curl -fsSL https://sproutboat.com/sproutd/install.sh | sh\n  sproutd service install";
 export const OWNER = "cli";
 
 export type HostIo = {
