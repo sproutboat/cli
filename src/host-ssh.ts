@@ -45,6 +45,7 @@ export function remoteCommand(script: string, args: readonly string[]): string {
   return ["sh", "-c", script, "sh", ...args].map(shellQuote).join(" ");
 }
 
+const REFUSED = /Permission denied|Host key verification failed|REMOTE HOST IDENTIFICATION|ControlPath|unix_listener/i;
 const NO_SHARING = /ControlPath|unix_listener|ControlMaster|Control socket/i;
 
 export type OpenOptions = { ssh?: string; sharing?: boolean };
@@ -59,19 +60,28 @@ export async function openSsh(host: string, options: OpenOptions = {}): Promise<
     // A short path under /tmp: the socket path must fit sockaddr_un, which a macOS temp directory does not.
     dir = await mkdtemp("/tmp/sbh-");
     socket = join(dir, "c");
-    const master = Bun.spawn([ssh, "-M", "-N", "-S", socket, "-o", "ControlPersist=120", "--", host], {
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "pipe",
-    });
-    const code = await master.exited;
-    if (code === 0) control = ["-S", socket, "-o", "ControlMaster=no"];
-    else {
+    for (let attempt = 1; ; attempt += 1) {
+      const master = Bun.spawn([ssh, "-M", "-N", "-S", socket, "-o", "ControlPersist=120", "--", host], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "pipe",
+      });
+      const code = await master.exited;
+      if (code === 0) {
+        control = ["-S", socket, "-o", "ControlMaster=no"];
+        break;
+      }
       const stderr = (await new Response(master.stderr).text()).trim();
+      // One retry for a dropped first connection (a reset, a banner timeout); a refusal to log in is not retried.
+      if (attempt === 1 && code === 255 && !REFUSED.test(stderr)) {
+        await Bun.sleep(1000);
+        continue;
+      }
       await rm(dir, { recursive: true, force: true });
       dir = undefined;
       socket = undefined;
       if (!NO_SHARING.test(stderr)) throw new SshError(sshFailure(host, code, stderr));
+      break;
     }
   }
   const base = (...extra: string[]) => [ssh, "-T", ...control, "-o", "ServerAliveInterval=15", ...extra, "--", host];
@@ -136,5 +146,5 @@ export async function openSsh(host: string, options: OpenOptions = {}): Promise<
 export function sshFailure(host: string, code: number, stderr: string): string {
   const lines = stderr.split("\n").filter((line) => line.trim() !== "");
   const why = lines.slice(-3).join("\n  ");
-  return `ssh to ${host} failed (exit ${code})${why === "" ? "" : `:\n  ${why}`}`;
+  return `ssh to ${host} failed (exit ${code})${why === "" ? " with no message from ssh" : `:\n  ${why}`}`;
 }

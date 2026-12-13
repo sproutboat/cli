@@ -269,6 +269,19 @@ describe("the transport over the user's ssh", () => {
     await transport.close();
   });
 
+  test("a dropped first connection is tried once more; a refused login is not", async () => {
+    const flaky = join(dir, "bin", "ssh-flaky");
+    const marker = join(dir, "flaky-marker");
+    writeFileSync(
+      flaky,
+      `#!/bin/sh\nif [ ! -e ${marker} ]; then touch ${marker}; echo "kex_exchange_identification: read: Connection reset by peer" >&2; exit 255; fi\nexit 0\n`,
+    );
+    chmodSync(flaky, 0o755);
+    const transport = await openSsh("me@box", { ssh: flaky });
+    await transport.close();
+    expect(readFileSync(marker, "utf8")).toBe("");
+  });
+
   test("a master that cannot connect fails with ssh's own words", async () => {
     const failing = join(dir, "bin", "ssh-fail");
     writeFileSync(failing, '#!/bin/sh\necho "me@box: Permission denied (publickey)." >&2\nexit 255\n');
