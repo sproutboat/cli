@@ -1,0 +1,247 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { assetsPathForHost, hasHostFlag, hostOnlyFlag, parseHostArgs } from "./host-cli";
+import { FAKE_SSH, PROBE_OUTPUT } from "./host-fake";
+
+const none = {};
+
+describe("the flags of deploy --host and rollback --host", () => {
+  test("a deploy: the host, the project, and the options it takes", () => {
+    expect(
+      parseHostArgs("deploy", ["--host", "me@box", "./app", "--force", "--kit=/kits/x", "--no-wait"], none),
+    ).toEqual({
+      command: "deploy",
+      host: "me@box",
+      directory: "./app",
+      force: true,
+      kit: "/kits/x",
+      probePath: "/",
+      to: undefined,
+      list: false,
+      noWait: true,
+      dryRun: false,
+    });
+  });
+
+  test("a rollback: --to, --list and the probe path", () => {
+    expect(
+      parseHostArgs("rollback", ["--host=me@box", "--to", "20261213T100000Z", "--probe-path", "/health"], none),
+    ).toMatchObject({
+      command: "rollback",
+      to: "20261213T100000Z",
+      probePath: "/health",
+      list: false,
+    });
+    expect(parseHostArgs("rollback", ["--host", "me@box", "--list"], none)).toMatchObject({ list: true });
+  });
+
+  test("it does not combine with a control plane, a profile, a team or an environment", () => {
+    for (const [globals, flag] of [
+      [{ apiUrl: "https://x.test" }, "--api-url"],
+      [{ profile: "work" }, "--profile"],
+      [{ env: "staging" }, "--env"],
+    ] as const)
+      expect(parseHostArgs("deploy", ["--host", "me@box"], globals)).toEqual({
+        error: expect.stringContaining(`cannot be combined with ${flag}`),
+      });
+    expect(parseHostArgs("deploy", ["--host", "me@box", "--account", "team"], none)).toEqual({
+      error: expect.stringContaining("cannot be combined with --account"),
+    });
+    const all = parseHostArgs("deploy", ["--host", "me@box", "--account", "t"], {
+      apiUrl: "u",
+      profile: "p",
+      env: "e",
+    });
+    expect(all).toEqual({ error: expect.stringContaining("--api-url, --profile, --account, --env") });
+  });
+
+  test("the Cloud and operator flags are refused with the reason, secrets included", () => {
+    for (const flag of ["--module", "--sproutd", "--generation", "--prepare-out", "--allow-legacy-env"])
+      expect(parseHostArgs("deploy", ["--host", "me@box", flag], none)).toEqual({
+        error: expect.stringContaining(`${flag} cannot be used with --host`),
+      });
+    expect(parseHostArgs("deploy", ["--host", "me@box", "--secrets-file", "x.env"], none)).toEqual({
+      error: expect.stringContaining("secrets.env on the box, outside the releases, and a deploy never copies them"),
+    });
+  });
+
+  test("a host that is an option, a missing value and a second project are errors", () => {
+    expect(parseHostArgs("deploy", ["--host", "-oProxyCommand=x"], none)).toEqual({
+      error: expect.stringContaining("not a host"),
+    });
+    expect(parseHostArgs("deploy", ["--host"], none)).toEqual({ error: "--host needs a value" });
+    expect(parseHostArgs("deploy", ["--host", "me@box", "a", "b"], none)).toEqual({
+      error: expect.stringContaining("one project"),
+    });
+    expect(parseHostArgs("deploy", ["--host", "me@box", "--to", "x"], none)).toEqual({
+      error: expect.stringContaining("belong to rollback"),
+    });
+    expect(parseHostArgs("rollback", ["--host", "me@box", "--kit", "x"], none)).toEqual({
+      error: expect.stringContaining("belong to deploy"),
+    });
+  });
+
+  test("which flags only mean something with --host", () => {
+    expect(hasHostFlag(["a", "--host", "x"])).toBe(true);
+    expect(hasHostFlag(["--host=x"])).toBe(true);
+    expect(hasHostFlag(["--dry-run"])).toBe(false);
+    expect(hostOnlyFlag("deploy", ["--kit", "x"])).toBe("--kit");
+    expect(hostOnlyFlag("deploy", ["--dry-run"])).toBeUndefined();
+    expect(hostOnlyFlag("rollback", ["--list"])).toBe("--list");
+  });
+
+  test("assets must sit inside the project, since the release carries them at the same path", () => {
+    expect(assetsPathForHost(undefined)).toBeUndefined();
+    expect(assetsPathForHost("./public/")).toBe("public");
+    expect(assetsPathForHost("static/site")).toBe("static/site");
+    expect(() => assetsPathForHost("../shared")).toThrow("outside the project folder");
+    expect(() => assetsPathForHost("/srv/assets")).toThrow("outside the project folder");
+  });
+});
+
+const MAIN = join(import.meta.dir, "main.ts");
+let root: string;
+let project: string;
+
+beforeAll(() => {
+  root = mkdtempSync(join(tmpdir(), "sb-host-cli-"));
+  mkdirSync(join(root, "bin"));
+  writeFileSync(join(root, "bin", "ssh"), FAKE_SSH);
+  chmodSync(join(root, "bin", "ssh"), 0o755);
+  project = join(root, "app");
+  mkdirSync(join(project, "src"), { recursive: true });
+  writeFileSync(
+    join(project, "wrangler.jsonc"),
+    JSON.stringify({
+      name: "shop",
+      main: "src/index.js",
+      compatibility_date: "2026-11-22",
+      secrets: { required: ["API_KEY"] },
+    }),
+  );
+  writeFileSync(join(project, "src", "index.js"), "export default { fetch() { return new Response('ok'); } };\n");
+});
+
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+const answers = (entries: unknown[]) => {
+  writeFileSync(join(root, "table.json"), JSON.stringify(entries));
+  writeFileSync(join(root, "ssh.log"), "");
+};
+const sshCalls = () =>
+  (existsSync(join(root, "ssh.log")) ? readFileSync(join(root, "ssh.log"), "utf8") : "")
+    .split("\n")
+    .filter((line) => line.startsWith("["))
+    .map((line) => String(JSON.parse(line).at(-1)));
+
+async function cli(args: string[]) {
+  const child = Bun.spawn([process.execPath, MAIN, ...args], {
+    cwd: project,
+    env: {
+      ...process.env,
+      PATH: `${join(root, "bin")}:${process.env.PATH}`,
+      NO_COLOR: "1",
+      SPROUTBOAT_NO_UPDATE_CHECK: "1",
+      SPROUTBOAT_SPROUTD: "",
+      SPROUTBOAT_GENERATION: "",
+      SPROUTBOAT_SPROUTD_KIT: "",
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  return { stdout, stderr, code };
+}
+
+describe("the commands, as a user runs them", () => {
+  test("dev has no --host: Wrangler's dev --host means something else", async () => {
+    const run = await cli(["dev", "--host", "me@box"]);
+    expect(run.code).not.toBe(0);
+    expect(run.stderr).toContain("--host");
+    expect(sshCalls()).toEqual([]);
+  });
+
+  test("--host with a control plane flag is a usage error before any ssh", async () => {
+    answers([]);
+    const run = await cli(["deploy", "--host", "me@box", "--api-url", "https://dash.example.com"]);
+    expect(run.code).toBe(2);
+    expect(run.stderr).toContain("cannot be combined with --api-url");
+    expect(sshCalls()).toEqual([]);
+  });
+
+  test("host-only flags without --host say so instead of being ignored", async () => {
+    for (const args of [
+      ["deploy", "--kit", "x"],
+      ["deploy", "--force"],
+      ["rollback", "--list"],
+      ["rollback", "--to", "x"],
+    ]) {
+      const run = await cli(args);
+      expect(run.code).toBe(2);
+      expect(run.stderr).toContain("belongs to --host");
+    }
+  });
+
+  test("an ARM box is refused before anything is built, locked or copied", async () => {
+    answers([{ match: "sproutd.service", stdout: "uname=Linux aarch64\n" }]);
+    const run = await cli(["deploy", "--host", "me@box"]);
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain("sproutd has no ARM release yet (me@box is Linux aarch64)");
+    expect(run.stdout).not.toContain("Compiling");
+    const calls = sshCalls();
+    expect(calls).toHaveLength(2);
+    expect(calls.at(-1)).toContain("sproutd.service");
+    expect(calls.join("\n")).not.toContain("flock -n 9");
+    expect(calls.join("\n")).not.toContain("tar -xf");
+  }, 30_000);
+
+  test("an app owned by Alchemy stops with the stack and stage, with no lock taken and nothing built", async () => {
+    answers([
+      { match: "sproutd.service", stdout: PROBE_OUTPUT },
+      {
+        match: 'echo "exists=1"',
+        stdout: "exists=1\nowner=alchemy:shop/prod/api\nreleases=\nother=0\nsecrets=API_KEY,\n",
+      },
+    ]);
+    const run = await cli(["deploy", "--host", "me@box"]);
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain(
+      "shop on me@box was deployed by Alchemy (shop/prod); use that, or --force to take it over",
+    );
+    expect(run.stdout).not.toContain("Compiling");
+    expect(sshCalls().join("\n")).not.toContain("flock -n 9");
+  }, 30_000);
+
+  test("the box that is not set up says how to set it up", async () => {
+    answers([
+      {
+        match: "sproutd.service",
+        stdout: "uname=Linux x86_64\nhas_curl=1\nhas_flock=1\nhas_tar=1\nhas_sha256sum=1\ninstalled=0\n",
+      },
+    ]);
+    const run = await cli(["deploy", "--host", "me@box"]);
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain("curl -fsSL https://sproutboat.com/sproutd/install.sh | sh -s -- --service");
+  }, 30_000);
+
+  test("rollback --host on an app another tool owns changes nothing", async () => {
+    answers([
+      { match: "sproutd.service", stdout: PROBE_OUTPUT },
+      {
+        match: 'echo "exists=1"',
+        stdout:
+          "exists=1\nowner=alchemy:shop/prod/api\ncurrent=releases/20261213T110000Z\nreleases=20261213T100000Z,20261213T110000Z,\nother=0\n",
+      },
+    ]);
+    const run = await cli(["rollback", "--host", "me@box"]);
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain("deployed by Alchemy (shop/prod)");
+    expect(sshCalls().join("\n")).not.toContain("mv -T");
+  }, 30_000);
+});

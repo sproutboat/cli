@@ -55,6 +55,10 @@ import {
 import { extractGlobalFlags, globalFlags, locateProject, setGlobalFlags } from "./global-flags";
 import { checkOptions, ENDPOINT_COMMANDS } from "./options";
 import { chooseTarget, TargetError, type Target } from "./target";
+import { HostError, sshBox } from "./host-box";
+import { assetsPathForHost, hasHostFlag, hostOnlyFlag, parseHostArgs, type HostArgs } from "./host-cli";
+import { deployToHost, listOnHost, rollbackOnHost, type HostIo } from "./host-deploy";
+import { openSsh, SshError } from "./host-ssh";
 import {
   ASSETS_ONLY_MAIN,
   assetsOnlySource,
@@ -1073,6 +1077,10 @@ async function whoami(args: string[]) {
 }
 
 async function deploy(args: string[]) {
+  if (hasHostFlag(args)) return hostCommand("deploy", args);
+  const stray = hostOnlyFlag("deploy", args);
+  if (stray !== undefined)
+    usageError(`${stray} belongs to --host, which deploys to your own server`, usageOf("deploy"));
   const flags = takeFlags(args, DEPLOY_FLAGS);
   refuseLegacyEnv(args);
   await refuseWhileLegacyDiffers(args.find((arg) => !arg.startsWith("--")));
@@ -1703,7 +1711,95 @@ async function versions(args: string[]) {
   return fail(cloudNoVersions("versions"));
 }
 
+const hostIo: HostIo = {
+  info: (line) => console.log(dim(line)),
+  ok: (line) => console.log(ok(line)),
+  warn: (line) => console.warn(amber(`! ${line}`)),
+  fail: (line) => console.error(`${rose("✗")} ${line}`),
+};
+
+/** `deploy --host` and `rollback --host`: straight to one server over the user's own ssh (src/host-deploy.ts). */
+async function hostCommand(command: "deploy" | "rollback", args: string[]) {
+  const parsed = parseHostArgs(command, args, globalFlags());
+  if ("error" in parsed) usageError(`${command}: ${parsed.error}`, usageOf(command));
+  const project = await readProjectConfig(parsed.directory);
+  const refusal = checkWranglerFile(project.configFile, project.dialect);
+  if (refusal) fail(refusal);
+  let transport: Awaited<ReturnType<typeof openSsh>> | undefined;
+  try {
+    transport = await openSsh(parsed.host);
+    const box = sshBox(transport);
+    const interrupted = async () => {
+      await transport?.close();
+      console.error(
+        `${rose("✗")} interrupted: a release that was already linked may be live; \`sproutboat rollback --host ${parsed.host}\` goes back`,
+      );
+      process.exit(130);
+    };
+    process.once("SIGINT", interrupted);
+    process.once("SIGTERM", interrupted);
+    const code = await runHost(parsed, project, box);
+    if (code !== 0) process.exitCode = code;
+  } catch (error) {
+    if (error instanceof HostError || error instanceof SshError) fail(error.message);
+    throw error;
+  } finally {
+    await transport?.close();
+  }
+}
+
+async function runHost(
+  parsed: HostArgs,
+  project: Awaited<ReturnType<typeof readProjectConfig>>,
+  box: ReturnType<typeof sshBox>,
+) {
+  const name = project.config.name;
+  const base = { host: parsed.host, name, force: parsed.force, probePath: parsed.probePath };
+  const clock = { now: () => new Date(), sleep: (ms: number) => Bun.sleep(ms) };
+  if (parsed.command === "rollback") {
+    if (parsed.list) {
+      await listOnHost({ host: parsed.host, name }, { box, io: hostIo });
+      return 0;
+    }
+    const done = await rollbackOnHost({ ...base, to: parsed.to, wait: !parsed.noWait }, { box, io: hostIo, clock });
+    return done.exitCode;
+  }
+  const assets = assetsPathForHost(project.config.assets?.directory);
+  const outcome = await deployToHost(
+    {
+      ...base,
+      dryRun: parsed.dryRun,
+      wait: !parsed.noWait,
+      kit: parsed.kit,
+      required: project.dialect === "wrangler" ? (project.config.secrets ?? []) : [],
+    },
+    {
+      box,
+      io: hostIo,
+      clock,
+      build: async (kit) => {
+        const outDir = resolve(project.directory, "dist");
+        await buildSproutd(parsed.directory, ["--kit", kit, "--out", outDir]);
+        if (!existsSync(resolve(outDir, project.configFile)))
+          fail(`the build did not write ${project.configFile} into ${outDir}`);
+        const built = await readKitBuild(outDir);
+        return {
+          buildDir: outDir,
+          files: ["module.so", project.configFile, "build.json"],
+          moduleSha: built.moduleSha,
+          project: assets === undefined ? undefined : { dir: project.directory, paths: [assets] },
+        };
+      },
+    },
+  );
+  return outcome.exitCode;
+}
+
 async function rollback(args: string[]) {
+  if (hasHostFlag(args)) return hostCommand("rollback", args);
+  const stray = hostOnlyFlag("rollback", args);
+  if (stray !== undefined)
+    usageError(`${stray} belongs to --host, which rolls back on your own server`, usageOf("rollback"));
   const id = args[0];
   if (!id) usageError("rollback: missing <version-id>", "rollback <version-id> [project-dir]");
   return fail(cloudNoVersions("rollback"));
