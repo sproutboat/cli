@@ -1,3 +1,8 @@
+# Docs-only pull requests skip the heavy jobs (`check`, `examples-workerd`, `runtime-conformance` and the four `packaged CLI` jobs). The `changes` job
+# below decides. A job skipped by its own `if` counts as passing for a required check, so a docs-only PR stays mergeable; a workflow-level
+# `paths-ignore` would leave them pending forever. That is also why `packaged CLI` is written as four plain jobs and not a matrix: a skipped
+# matrix job is reported as "packaged CLI (${{ matrix.name }})", not under the name the ruleset requires.
+# The `prose` check (style-doctor.yml) is its own workflow and is unchanged.
 name: ci
 on:
   push:
@@ -6,8 +11,41 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
 
 jobs:
+  # Does this change touch anything but documentation? On a pull request: the files the merge would change (the merge commit against its first
+  # parent). A file is documentation only if it is AGENTS.md, BENCHMARKS.md or MIGRATION.md at the top level, a *.md under docs/ or under .claude/:
+  # nothing in the build, the tests or the package reads those. Every other Markdown file counts as code, because
+  # something reads it: SURFACE.md and CONTRACTS.md (src/surface.test.ts, src/contracts.test.ts), CHANGELOG.md, README.md and THIRD_PARTY_NOTICES.md
+  # (the npm tarballs; scripts/build-cli.ts and src/package.test.ts), the READMEs of examples/, dogfood/ and templates/ (src/examples-rules.test.ts,
+  # src/templates.test.ts, scripts/embed-templates.ts), and the fixtures under test/ (test/fixtures/runtime-comparison/local-runtime.ts reads
+  # the root files, stress/BASELINE.md is read by the bench). Add a file here only after checking that nothing reads it. Anything else, an empty or
+  # unreadable diff, and every push to main or manual run counts as code: the heavy jobs run.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - id: filter
+        run: |
+          set -u
+          code=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD) || files=
+            echo "changed files:"; printf '%s\n' "$files"
+            other=$(printf '%s\n' "$files" | grep -vE '^((AGENTS|BENCHMARKS|MIGRATION)\.md|docs/.+\.md|\.claude/.+\.md)$' || true)
+            if [ -n "$files" ] && [ -z "$other" ]; then
+              code=false
+            fi
+          fi
+          echo "code=$code"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   check:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -42,7 +80,8 @@ jobs:
   # Every example under examples/ must run unchanged under workerd and typecheck against Cloudflare's types
   # (examples/workerd.ts). It is its own job so it runs beside `check` instead of inside `bun test`.
   examples-workerd:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -72,7 +111,8 @@ jobs:
       - run: bun run examples:workerd
 
   runtime-conformance:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -139,39 +179,22 @@ jobs:
       - run: bun run kitchen-sink:standalone
       - run: bun run examples
 
-  packaged-cli:
-    name: packaged CLI (${{ matrix.name }})
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # GitHub's hosted macOS pools are routinely starved (jobs cancelled after
-          # ~15 min unacquired), so a pull request must not wait on them. On a
-          # pull_request the macOS legs cross-build on Linux and only check the
-          # Mach-O architecture; on push to main they run natively on macOS and
-          # smoke-test the binary (the release workflows do the same before
-          # publishing). The job names stay the same: the ruleset requires them.
-          - name: macOS x64
-            runner: macos-15
-            dir: darwin-x64
-            macho: x86_64
-            # x64 is never run: the macOS image is arm64, so it is always cross-built and checked.
-            always-cross: true
-          - name: macOS arm64
-            runner: macos-15
-            dir: darwin-arm64
-            macho: arm64
-          - name: Linux x64
-            runner: ubuntu-24.04
-            dir: linux-x64
-          - name: Linux arm64
-            runner: ubuntu-24.04-arm
-            dir: linux-arm64
-    runs-on: ${{ github.event_name == 'pull_request' && startsWith(matrix.runner, 'macos') && 'ubuntu-24.04' || matrix.runner }}
+  # The four legs of the packaged-CLI check, with the same steps (the alias `*packaged-steps`); only the runner, the target directory and
+  # whether the binary is run or only checked differ.
+  # GitHub's hosted macOS pools are routinely starved (jobs cancelled after ~15 min unacquired), so a pull request must not wait on them. On a
+  # pull_request the macOS legs cross-build on Linux and only check the Mach-O architecture; on push to main they run natively on macOS and
+  # smoke-test the binary (the release workflows do the same before publishing). The job names stay the same: the ruleset requires them.
+  # macOS x64 is never run: the macOS image is arm64, so it is always cross-built and checked.
+  packaged-cli-macos-x64:
+    name: packaged CLI (macOS x64)
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || 'macos-15' }}
     env:
-      CROSS: ${{ matrix.always-cross == true || (github.event_name == 'pull_request' && startsWith(matrix.runner, 'macos')) }}
-    steps:
+      TARGET_DIR: darwin-x64
+      MACHO: x86_64
+      CROSS: "true"
+    steps: &packaged-steps
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
@@ -196,20 +219,20 @@ jobs:
             ln -s "$PWD/.sproutboat-packages/packages/$name" "node_modules/@sproutboat/$name"
             echo "@sproutboat/$name -> $(bun -e "console.log(Bun.resolveSync('@sproutboat/$name', process.cwd()))")"
           done
-      - run: bun scripts/build-cli.ts --target ${{ matrix.dir }}
+      - run: bun scripts/build-cli.ts --target "$TARGET_DIR"
       - name: Check the cross-built macOS executable's architecture
         if: env.CROSS == 'true'
         shell: bash
         run: |
-          cli="platform-packages/${{ matrix.dir }}/bin/sproutboat"
+          cli="platform-packages/$TARGET_DIR/bin/sproutboat"
           test -x "$cli"
           file "$cli"
-          file "$cli" | grep -q "Mach-O 64-bit ${{ matrix.macho }} executable" || { echo "not a Mach-O ${{ matrix.macho }} binary"; exit 1; }
+          file "$cli" | grep -q "Mach-O 64-bit $MACHO executable" || { echo "not a Mach-O $MACHO binary"; exit 1; }
       - name: Exercise the packaged executable with a cold host cache
         if: env.CROSS != 'true'
         shell: bash
         run: |
-          cli="platform-packages/${{ matrix.dir }}/bin/sproutboat"
+          cli="platform-packages/$TARGET_DIR/bin/sproutboat"
           test -x "$cli"
           "$cli" --version
           HOME="$RUNNER_TEMP/sproutboat-home" \
@@ -226,3 +249,34 @@ jobs:
           done
           cat "$RUNNER_TEMP/sprout.log"
           exit 1
+
+  packaged-cli-macos-arm64:
+    name: packaged CLI (macOS arm64)
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || 'macos-15' }}
+    env:
+      TARGET_DIR: darwin-arm64
+      MACHO: arm64
+      CROSS: ${{ github.event_name == 'pull_request' }}
+    steps: *packaged-steps
+
+  packaged-cli-linux-x64:
+    name: packaged CLI (Linux x64)
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-24.04
+    env:
+      TARGET_DIR: linux-x64
+      CROSS: "false"
+    steps: *packaged-steps
+
+  packaged-cli-linux-arm64:
+    name: packaged CLI (Linux arm64)
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-24.04-arm
+    env:
+      TARGET_DIR: linux-arm64
+      CROSS: "false"
+    steps: *packaged-steps
