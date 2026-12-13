@@ -695,3 +695,4 @@ suits tooling that inspects the wrapped source and never runs the binary.
 
 One exception to byte identity: a project with a `version_metadata` binding
 bakes the build time in, so two builds of it never match, emitted or not.
+
