@@ -65,7 +65,7 @@ The [`workers-verbatim`](../test/fixtures/workers-verbatim) fixtures build the J
 
 There are intentional differences. Cloudflare's bulk redirect example falls through to an origin fetch for unmapped paths; this port returns 404 because it has no origin. The security headers port sets headers on its own response instead of modifying a fetched origin response. The POST port covers JSON and text, not form data.
 
-The existing [`analytics`](analytics), [`cron`](cron), and [`outbound-fetch`](outbound-fetch) examples already cover the same basic operations as Cloudflare's analytics, Cron Trigger, and fetch examples. HTMLRewriter is outside Sproutboat's current handler surface. [Sign requests](https://developers.cloudflare.com/workers/examples/signing-requests/) needs a separate native test for its Node Buffer import and Unicode signing path.
+The existing [`analytics`](analytics), [`cron`](cron), and [`outbound-fetch`](outbound-fetch) examples already cover the same basic operations as Cloudflare's analytics, Cron Trigger, and fetch examples. HTMLRewriter is supported (written in JavaScript, not lol-html, so it reads the whole body and rejects pseudo-classes such as `:nth-child`), but no example here ports Cloudflare's HTMLRewriter example yet. [Sign requests](https://developers.cloudflare.com/workers/examples/signing-requests/) needs a separate native test for its Node Buffer import and Unicode signing path.
 
 ## Running one
 
