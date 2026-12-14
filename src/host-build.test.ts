@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { locateProject } from "./global-flags";
 import { BuildFailed, HostError, Reported, type CompileResult, type TarSource, type UploadSource } from "./host-box";
 import {
   BUILD_MIN_MIB,
@@ -10,7 +14,7 @@ import {
 } from "./host-deploy";
 import { FakeBox, GOOD_INFO, fakeClock } from "./host-fake";
 import { createHostIo, type Verbosity } from "./host-output";
-import { projectBlocksBoxBuild, withBundledMain } from "./host-stage";
+import { projectBlocksBoxBuild, stagedWrangler, tomlBlocker, tomlToJsonc, withBundledMain } from "./host-stage";
 
 const LOCAL: UploadSource = {
   buildDir: "/tmp/dist",
@@ -96,6 +100,85 @@ describe("the wrangler file the box compiles", () => {
   });
 });
 
+describe("a wrangler.toml project", () => {
+  const toml = [
+    "# the app",
+    'name = "tomlhello"',
+    'main = "src/index.ts"',
+    'compatibility_date = "2026-11-22"',
+    "",
+    "[vars]",
+    'GREETING = "hello from toml"',
+    "",
+    "[[kv_namespaces]]",
+    'binding = "KV"',
+    'id = "kv_07eda0cba339cb78383f6b8d"',
+    "",
+    "[env.production]",
+    'name = "tomlhello-prod"',
+    "",
+  ].join("\n");
+
+  test("is staged as the wrangler.jsonc the kit writes for it: the same tables as JSON, main on the bundle", () => {
+    const staged = stagedWrangler("wrangler.toml", toml);
+    expect(staged.name).toBe("wrangler.jsonc");
+    expect(JSON.parse(staged.text)).toEqual({
+      name: "tomlhello",
+      main: "dist/worker.js",
+      compatibility_date: "2026-11-22",
+      vars: { GREETING: "hello from toml" },
+      kv_namespaces: [{ binding: "KV", id: "kv_07eda0cba339cb78383f6b8d" }],
+      env: { production: { name: "tomlhello-prod" } },
+    });
+  });
+
+  test("Wrangler's order decides which file there is: a wrangler.jsonc beside the toml is the one staged", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sb-toml-order-"));
+    try {
+      writeFileSync(join(dir, "wrangler.toml"), toml);
+      expect(locateProject(undefined, undefined, dir).configPath).toBe(join(dir, "wrangler.toml"));
+      writeFileSync(join(dir, "wrangler.jsonc"), '{ "name": "from-jsonc", "main": "src/index.ts" }');
+      const found = locateProject(undefined, undefined, dir);
+      expect(basename(found.configPath)).toBe("wrangler.jsonc");
+      expect(stagedWrangler(basename(found.configPath), readFileSync(found.configPath, "utf8")).name).toBe(
+        "wrangler.jsonc",
+      );
+      writeFileSync(join(dir, "wrangler.json"), '{ "name": "from-json", "main": "src/index.ts" }');
+      expect(basename(locateProject(undefined, undefined, dir).configPath)).toBe("wrangler.json");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a project without main gets one, and the JSON projects keep their name and comments", () => {
+    expect(JSON.parse(tomlToJsonc('name = "x"\n', "wrangler.toml"))).toEqual({ name: "x", main: "dist/worker.js" });
+    const jsonc = '{\n  // note\n  "name": "x",\n  "main": "src/a.ts"\n}\n';
+    expect(stagedWrangler("wrangler.jsonc", jsonc)).toEqual({ name: "wrangler.jsonc", text: withBundledMain(jsonc) });
+    expect(stagedWrangler("wrangler.json", jsonc).name).toBe("wrangler.json");
+  });
+
+  test("a TOML date, which JSON would turn into a string, and invalid TOML are refused with where", () => {
+    expect(() => tomlToJsonc('name = "x"\ncompatibility_date = 2026-11-22\n', "wrangler.toml")).toThrow(
+      "`compatibility_date` is a TOML date or time value",
+    );
+    expect(() => tomlToJsonc('name = "x"\n[vars]\nWHEN = 2026-11-22T10:00:00Z\n', "wrangler.toml")).toThrow(
+      "`vars.WHEN` is a TOML date or time value",
+    );
+    expect(() => tomlToJsonc("name = ", "wrangler.toml")).toThrow("wrangler.toml is not valid TOML");
+  });
+
+  test("needs a sproutd whose kit reads it: 2026.12.14 on; older says so; a folder or a label is left to the kit", () => {
+    expect(tomlBlocker("2026.12.14")).toBeUndefined();
+    expect(tomlBlocker("2026.12.14-rc.1")).toBeUndefined();
+    expect(tomlBlocker("2026.12.20")).toBeUndefined();
+    expect(tomlBlocker("2027.01.05.2")).toBeUndefined();
+    expect(tomlBlocker("2026.12.10.2")).toContain("sproutd 2026.12.10.2 cannot read wrangler.toml");
+    expect(tomlBlocker("2026.11.30")).toContain("2026.12.14 is the first that does");
+    expect(tomlBlocker("/opt/sproutd-kit")).toBeUndefined();
+    expect(tomlBlocker(undefined)).toBeUndefined();
+  });
+});
+
 function setup(options: { verbosity?: Verbosity; info?: Partial<typeof GOOD_INFO> } = {}) {
   const box = new FakeBox();
   box.info = { ...GOOD_INFO, ...options.info };
@@ -147,6 +230,26 @@ const refused = (code: number): CompileResult => ({
   status: "failed",
   code,
   log: ["refused: handler: no default export"],
+});
+
+describe("a toml project on a box", () => {
+  test("is refused before anything is built or copied when the box's sproutd is older than the one that reads it", async () => {
+    const { box, events, deploy } = setup({ info: { version: "2026.12.10.2" } });
+    await expect(deploy({ toml: true })).rejects.toThrow("sproutd 2026.12.10.2 cannot read wrangler.toml");
+    expect(events).toEqual([]);
+    expect(box.calls.some((call) => /^(stage|compile|upload|switchTo)/.test(call))).toBe(false);
+  });
+
+  test("builds on a current box, here or there; --kit names the kit that decides when the build is local", async () => {
+    const { deploy, events } = setup();
+    expect(await deploy({ toml: true })).toMatchObject({ status: "deployed" });
+    expect(events).toEqual(["stage", "dispose"]);
+    const local = setup({ info: { version: "2026.12.10.2" } });
+    await expect(local.deploy({ toml: true, kit: "2026.12.14" })).resolves.toMatchObject({ status: "deployed" });
+    expect(local.events).toEqual(["build 2026.12.14"]);
+    const old = setup();
+    await expect(old.deploy({ toml: true, kit: "2026.12.10.2" })).rejects.toThrow("cannot read wrangler.toml");
+  });
 });
 
 describe("a deploy that builds on the box", () => {

@@ -16,6 +16,7 @@ import {
   type UploadSource,
 } from "./host-box";
 import { count, shortReason, type HostIo } from "./host-output";
+import { tomlBlocker } from "./host-stage";
 
 export const KEEP_RELEASES = 5;
 export const WATCH_MS = 15_000;
@@ -23,6 +24,10 @@ const SETTLE_MS = 2_000;
 const PROBES = 5;
 export const INSTALL_LINE = "curl -fsSL https://sproutboat.com/sproutd/install.sh | sh\n  sproutd service install";
 export const OWNER = "cli";
+
+/** What the daemon's own refusal leaves out: the unit `sproutd service install` writes has no such flag, and this tool does not edit it. */
+export const EXPERIMENTAL_HINT =
+  'the service on this box runs without --experimental, so it serves no app with `assets`: the operator can add the flag with a systemd drop-in (deploy-host.md, "Static assets"); this tool does not change the service';
 
 export type HostClock = { now(): Date; sleep(ms: number): Promise<void> };
 
@@ -273,6 +278,7 @@ function failedCheck(io: HostIo, row: ReloadRow, reason: string): void {
   if (row.result === "refused") {
     io.step("fail", "reload", "the daemon refused the module");
     io.why(reason);
+    if (reason.includes("--experimental")) io.why(EXPERIMENTAL_HINT);
     return;
   }
   io.step("fail", "health check", shortReason(reason));
@@ -292,6 +298,8 @@ export type HostDeployInput = {
   build?: BuildChoice;
   /** A reason this project has to be built here, whatever the box can do (it is a `!` line, or an error under `--build box`). */
   localOnly?: string;
+  /** The project's config is a wrangler.toml: the kit that compiles it has to be one that reads it. */
+  toml?: boolean;
   required: readonly string[];
 };
 
@@ -325,6 +333,10 @@ export async function deployToHost(input: HostDeployInput, deps: HostDeployDeps)
   const info = await box.probe();
   refuseBox(info, input.host, false);
   const plan = chooseBuild(info, input);
+  const unreadable = input.toml
+    ? tomlBlocker(plan.mode === "local" ? (input.kit ?? info.version) : info.version)
+    : undefined;
+  if (unreadable !== undefined) throw new HostError(unreadable);
   if (plan.mode === "local" && input.kit === undefined && info.version === undefined)
     throw new HostError(`could not read which sproutd version ${input.host} runs; pass --kit <dir | version>`);
   io.head(input.name, input.host, info.version);

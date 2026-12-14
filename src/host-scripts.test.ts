@@ -18,6 +18,7 @@ import { parseCompile } from "./host-box";
 import {
   ABANDON,
   APP_STATE,
+  PROBE,
   BUILD_ON_BOX,
   CLEAN_BUILD,
   LOCK,
@@ -140,6 +141,45 @@ describe("switching current", () => {
     expect(missing.code).toBe(66);
     expect(readlinkSync(join(dir, "current"))).toBe(`releases/${R1}`);
   });
+});
+
+describe("the probe's reading of the service unit", () => {
+  const unitFor = (lines: string[]) => {
+    const config = join(apps, "config");
+    mkdirSync(join(config, "systemd", "user"), { recursive: true });
+    writeFileSync(join(config, "systemd", "user", "sproutd.service"), `[Service]\n${lines.join("\n")}\n`);
+    const run = Bun.spawnSync(["sh", "-c", PROBE], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, XDG_CONFIG_HOME: config, HOME: apps },
+    });
+    return Object.fromEntries(
+      run.stdout
+        .toString()
+        .split("\n")
+        .flatMap((line) =>
+          line.includes("=") ? [[line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]] : [],
+        ),
+    );
+  };
+  const exec =
+    "/h/.local/share/sproutd/current/daemon/bin/sproutd serve /h/apps --state /h/state --listen 127.0.0.1:8787";
+
+  test_("a plain unit gives its apps, state and listen address", () => {
+    const read = unitFor([`ExecStart=${exec}`]);
+    expect(read).toMatchObject({ installed: "1", apps: "/h/apps", state: "/h/state", listen: "127.0.0.1:8787" });
+  });
+
+  test_(
+    "a unit that resets ExecStart and sets it again (a drop-in folded in) is read by its last line, flags and all",
+    () => {
+      const read = unitFor([`ExecStart=${exec}`, "ExecStart=", `ExecStart=${exec} --experimental`]);
+      expect(read).toMatchObject({ installed: "1", apps: "/h/apps", state: "/h/state", listen: "127.0.0.1:8787" });
+      expect(read.bin).toBe("/h/.local/share/sproutd/current/daemon/bin/sproutd");
+      expect(unitFor(["ExecStart=", `ExecStart=${exec}`])).toMatchObject({ apps: "/h/apps", state: "/h/state" });
+    },
+  );
 });
 
 describe("the small ones", () => {

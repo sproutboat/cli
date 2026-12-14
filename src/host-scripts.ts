@@ -19,7 +19,10 @@ reply() {
 }
 `;
 
-/** Where this box is: system, installed layout (read from the service unit), version, listen address, daemon answers. */
+/**
+ * Where this box is: system, installed layout (read from the service unit), version, listen address, daemon answers. The unit's
+ * last non-empty ExecStart= is the one systemd runs (an empty one resets the earlier lines), so that is the one read.
+ */
 export const PROBE = `
 echo "uname=$(uname -s) $(uname -m)"
 [ "$(uname -s)" = Linux ] || exit 0
@@ -29,7 +32,7 @@ for t in curl flock tar sha256sum; do
 done
 unit=\${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/sproutd.service
 [ -f "$unit" ] || { echo "installed=0"; exit 0; }
-line=$(sed -n 's/^ExecStart=//p' "$unit" | head -n 1)
+line=$(sed -n 's/^ExecStart=//p' "$unit" | grep -v '^$' | tail -n 1)
 set -f; set -- $line; set +f
 bin=$1; shift
 apps=; state=; listen=

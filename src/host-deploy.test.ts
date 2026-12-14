@@ -223,6 +223,20 @@ describe("deploy", () => {
     ]);
   });
 
+  test("an app with assets on a service without --experimental: the daemon's words, then what to do about it, then the way back", async () => {
+    const { box, deploy, lines } = setup();
+    const first = await deploy();
+    const bad = await deploy("assets");
+    expect(bad).toMatchObject({ status: "rolled_back", exitCode: 1 });
+    expect(box.current).toBe(first.release);
+    expect(lines.slice(-4)).toEqual([
+      "✗ reload           the daemon refused the module",
+      expect.stringContaining("`assets` is only partly served"),
+      expect.stringMatching(/^  the service on this box runs without --experimental.*systemd drop-in.*"Static assets"/),
+      `↩ rolled back      serving ${first.release}`,
+    ]);
+  });
+
   test("a first deploy the daemon refuses leaves no folder behind", async () => {
     const { box, deploy } = setup();
     const outcome = await deploy("refused");

@@ -77,10 +77,14 @@ export function sproutdBuildInfo(config: LayoutConfig): SproutdBuildInfo {
   };
 }
 
-/** Only a wrangler file serve can read goes into the folder: JSON or JSONC, from the project itself. */
-export function checkWranglerFile(configFile: string, dialect: string): string | undefined {
+/**
+ * Only a wrangler file serve can read goes into the folder: JSON or JSONC, from the project itself. A compile kit also reads a
+ * wrangler.toml (the build writes its JSON copy into the folder), so `viaKit` lets that through.
+ */
+export function checkWranglerFile(configFile: string, dialect: string, viaKit = false): string | undefined {
   if (dialect !== "wrangler")
     return `sproutd serve reads wrangler.jsonc: rename ${configFile} to wrangler.jsonc and write its bindings as Wrangler's`;
+  if (viaKit && configFile === "wrangler.toml") return undefined;
   if (!/^wrangler\.jsonc?$/.test(configFile))
     return `sproutd serve reads wrangler.jsonc or wrangler.json, not ${configFile}: convert it (the project's file is what the folder carries)`;
   return undefined;

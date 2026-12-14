@@ -60,7 +60,7 @@ import { BuildFailed, HostError, Reported, sshBox } from "./host-box";
 import { assetsPathForHost, hasHostFlag, hostOnlyFlag, parseHostArgs, type HostArgs } from "./host-cli";
 import { deployToHost, listOnHost, rollbackOnHost, type StagedProject } from "./host-deploy";
 import { createHostIo, type HostIo } from "./host-output";
-import { BUNDLE_PATH, projectBlocksBoxBuild, withBundledMain } from "./host-stage";
+import { BUNDLE_PATH, projectBlocksBoxBuild, stagedWrangler, type StagedWrangler } from "./host-stage";
 import { openSsh, SshError } from "./host-ssh";
 import {
   ASSETS_ONLY_MAIN,
@@ -738,7 +738,7 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
   }
   // Both compile paths run readProject, so the kit sees the same capability rules (#89) and legacy-env scan as a checkout build.
   const project = await readProject(directory);
-  const refusal = checkWranglerFile(project.configFile, project.dialect);
+  const refusal = checkWranglerFile(project.configFile, project.dialect, kit !== undefined);
   if (refusal) fail(refusal);
   const name = project.config.name;
   const outDir = resolve(value("--out") ?? resolve(project.directory, "dist"));
@@ -1753,7 +1753,8 @@ async function hostCommand(command: "deploy" | "rollback", args: string[]) {
   const parsed = parseHostArgs(command, args, globalFlags());
   if ("error" in parsed) usageError(`${command}: ${parsed.error}`, usageOf(command));
   const project = await readProjectConfig(parsed.directory);
-  const refusal = checkWranglerFile(project.configFile, project.dialect);
+  // --host always compiles with a kit, which reads a wrangler.toml too.
+  const refusal = checkWranglerFile(project.configFile, project.dialect, true);
   if (refusal) fail(refusal);
   const io = createHostIo(
     { verbosity: parsed.verbosity, color: colorEnabled },
@@ -1811,6 +1812,7 @@ async function runHost(
       wait: !parsed.noWait,
       kit: parsed.kit,
       build: parsed.build,
+      toml: project.configFile.endsWith(".toml"),
       localOnly: projectBlocksBoxBuild({ assetsOnly: project.config.main === ASSETS_ONLY_MAIN, assets }),
       required: project.dialect === "wrangler" ? (project.config.secrets ?? []) : [],
     },
@@ -1834,12 +1836,14 @@ async function runHost(
             hostIo.step("wait", "first build", "downloading the toolchain");
           },
         });
-        if (!existsSync(resolve(outDir, project.configFile)))
-          fail(`the build did not write ${project.configFile} into ${outDir}`);
+        // The kit writes the daemon's copy of the wrangler file as wrangler.jsonc whatever the project's was (a wrangler.toml
+        // becomes its JSON form), and that is the file the release carries.
+        const written = existsSync(resolve(outDir, "wrangler.jsonc")) ? "wrangler.jsonc" : project.configFile;
+        if (!existsSync(resolve(outDir, written))) fail(`the build did not write ${written} into ${outDir}`);
         const built = await readKitBuild(outDir);
         return {
           buildDir: outDir,
-          files: ["module.so", project.configFile, "build.json"],
+          files: ["module.so", written, "build.json"],
           moduleSha: built.moduleSha,
           project: assets === undefined ? undefined : { dir: project.directory, paths: [assets] },
         };
@@ -1857,11 +1861,17 @@ async function stageForBox(
 ): Promise<StagedProject> {
   const built = await readProject(directory);
   const root = await mkdtemp(resolve(tmpdir(), "sproutboat-box-"));
+  let staged: StagedWrangler;
   try {
     const wrangler = await readFile(resolve(project.directory, project.configFile), "utf8");
+    try {
+      staged = stagedWrangler(project.configFile, wrangler);
+    } catch (error) {
+      throw new HostError(error instanceof Error ? error.message : String(error));
+    }
     await mkdir(resolve(root, dirname(BUNDLE_PATH)), { recursive: true });
     await writeFile(resolve(root, BUNDLE_PATH), built.bundle.code);
-    await writeFile(resolve(root, project.configFile), withBundledMain(wrangler));
+    await writeFile(resolve(root, staged.name), staged.text);
   } catch (error) {
     await rm(root, { recursive: true, force: true });
     throw error;
@@ -1869,7 +1879,7 @@ async function stageForBox(
   return {
     source: {
       buildDir: root,
-      files: [project.configFile, dirname(BUNDLE_PATH)],
+      files: [staged.name, dirname(BUNDLE_PATH)],
       project: assets === undefined ? undefined : { dir: project.directory, paths: [assets] },
     },
     dispose: () => rm(root, { recursive: true, force: true }),

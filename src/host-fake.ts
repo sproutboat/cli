@@ -16,7 +16,7 @@ import {
 } from "./host-box";
 import type { HostClock } from "./host-deploy";
 
-export type FakeBuild = "good" | "broken" | "refused";
+export type FakeBuild = "good" | "broken" | "refused" | "assets";
 
 export const GOOD_INFO: BoxInfo = {
   system: "Linux x86_64",
@@ -154,6 +154,15 @@ export class FakeBox implements Box {
         version: this.serving && this.version(this.serving),
         result: "refused",
         reason: "the module did not load: abi_rejected",
+      };
+    // The daemon's own words for an app with `assets` on a service started without --experimental (sproutd 2026.12.14).
+    if (kind === "assets")
+      return {
+        id: "app",
+        version: this.serving && this.version(this.serving),
+        result: "refused",
+        reason:
+          "/home/user/.local/share/sproutd/apps/app/current/wrangler.jsonc: `assets` is only partly served (sproutd serves the files itself (directory, html_handling, not_found_handling, run_worker_first); _headers, _redirects, .assetsignore and base_path are not applied, and env.ASSETS reads the copy the build baked into the module): start `sproutd serve --experimental` to use it",
       };
     if (this.serving === this.current)
       return {
