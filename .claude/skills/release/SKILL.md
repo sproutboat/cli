@@ -211,6 +211,10 @@ A toolchain/runtime-driven release here almost never stands alone:
   `@sproutboat/toolchain`/`@sproutboat/runtime` pin and cut a matching
   release there too (its own `release` skill) — the platform and the CLI
   should land on the same toolchain/runtime version, not drift.
+- **The site's /changelog page** refreshes by itself: `release.yml`'s `changelog-site` job copies this tag's CHANGELOG.md into
+  sproutboat/site once the GitHub release exists. Look at that job's result in the run; a warning there means the page still
+  shows the old copy (AGENTS.md, Releasing, says how to run it by hand). A notable release also gets a blog post, which
+  the owner decides.
 - **Check `sproutboat-site`**'s `sproutboat` devDependency pin
   (`sproutboat-site/package.json`). It deploys itself with
   `bunx sproutboat deploy`, so a stale pin there means the flagship demo
