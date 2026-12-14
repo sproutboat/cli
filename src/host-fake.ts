@@ -8,12 +8,16 @@ import {
   type AppState,
   type Box,
   type BoxInfo,
+  type CompileInput,
+  type CompileResult,
   type ReloadRow,
+  type TarSource,
   type UploadSource,
 } from "./host-box";
 import type { HostClock } from "./host-deploy";
+import type { DeployStamp } from "./host-stamp";
 
-export type FakeBuild = "good" | "broken" | "refused";
+export type FakeBuild = "good" | "broken" | "refused" | "assets" | "services";
 
 export const GOOD_INFO: BoxInfo = {
   system: "Linux x86_64",
@@ -25,6 +29,13 @@ export const GOOD_INFO: BoxInfo = {
   reloadOfOne: true,
   daemonUp: true,
   missingTools: [],
+  bin: "/home/u/.local/share/sproutd/current/daemon/bin/sproutd",
+  buildRoot: "/home/u/.local/share/sproutd/builds",
+  compiler: true,
+  systemdRun: true,
+  kitCached: true,
+  memAvailableMiB: 6000,
+  memLimitMiB: 7400,
 };
 
 export class FakeBox implements Box {
@@ -36,6 +47,8 @@ export class FakeBox implements Box {
   currentIsDirectory = false;
   secrets: string[] = [];
   releases = new Map<string, FakeBuild>();
+  /** The `deploy` stamp in each release's build.json: what a build put there, or what a test planted. */
+  stamps = new Map<string, DeployStamp>();
   current: string | undefined;
   /** What the next upload will hold, set by the test (the build step). */
   nextBuild: FakeBuild = "good";
@@ -50,6 +63,10 @@ export class FakeBox implements Box {
   locks = 0;
   openLocks = 0;
   uploads: UploadSource[] = [];
+  staged: TarSource[] = [];
+  compiles: CompileInput[] = [];
+  /** What the next compile answers; unset, it builds the release as `nextBuild` says. */
+  nextCompile: CompileResult | undefined;
   failOn: string | undefined;
 
   private version = (release: string) => `v-${release}`;
@@ -93,6 +110,37 @@ export class FakeBox implements Box {
     this.note("upload");
     this.uploads.push(source);
     this.releases.set(release, this.nextBuild);
+    if (source.stamp !== undefined) this.stamps.set(release, source.stamp);
+  }
+
+  async stage(_name: string, _release: string, source: TarSource) {
+    this.note("stage");
+    this.staged.push(source);
+    return "/home/u/.local/share/sproutd/builds/app/ts/app";
+  }
+
+  async compile(input: CompileInput): Promise<CompileResult> {
+    this.note("compile");
+    this.compiles.push(input);
+    const answer = this.nextCompile ?? {
+      status: "built" as const,
+      sha: "cd".repeat(32),
+      log: [],
+    };
+    if (answer.status === "built") {
+      this.releases.set(input.release, this.nextBuild);
+      if (input.stamp !== undefined) this.stamps.set(input.release, input.stamp);
+    }
+    return answer;
+  }
+
+  async releaseStamp(_name: string, release: string) {
+    this.note("releaseStamp");
+    return this.stamps.get(release);
+  }
+
+  async cleanBuild() {
+    this.note("cleanBuild");
   }
 
   async setOwner(_name: string, owner: string) {
@@ -119,13 +167,39 @@ export class FakeBox implements Box {
         result: "refused",
         reason: "the module did not load: abi_rejected",
       };
-    if (this.serving === this.current) return { id: "app", version: this.version(this.current!), result: "unchanged" };
+    // The daemon's own words for an app with `assets` on a service started without --experimental (sproutd 2026.12.14).
+    if (kind === "assets")
+      return {
+        id: "app",
+        version: this.serving && this.version(this.serving),
+        result: "refused",
+        reason:
+          "/home/user/.local/share/sproutd/apps/app/current/wrangler.jsonc: `assets` is only partly served (sproutd serves the files itself (directory, html_handling, not_found_handling, run_worker_first); _headers, _redirects, .assetsignore and base_path are not applied, and env.ASSETS reads the copy the build baked into the module): start `sproutd serve --experimental` to use it",
+      };
+    if (kind === "services")
+      return {
+        id: "app",
+        version: this.serving && this.version(this.serving),
+        result: "refused",
+        reason:
+          "/home/user/.local/share/sproutd/apps/app/current/wrangler.jsonc: `services` is only partly served (a service binding reaches an app on this daemon only): start `sproutd serve --experimental` to use it",
+      };
+    if (this.serving === this.current)
+      return {
+        id: "app",
+        version: this.version(this.current!),
+        result: "unchanged",
+      };
     this.probation = this.serving !== undefined;
     this.serving = this.current;
     this.rolledBack = undefined;
     this.failuresSeen = 0;
     this.requestsSeen = 0;
-    return { id: "app", version: this.version(this.current!), result: "deployed" };
+    return {
+      id: "app",
+      version: this.version(this.current!),
+      result: "deployed",
+    };
   }
 
   async apps(): Promise<AppRow[]> {
@@ -195,7 +269,7 @@ export function fakeClock(start = Date.parse("2026-12-13T10:00:00Z")): HostClock
   };
 }
 
-/** What the probe prints on a working install: the output of a real box (sproutd 2026.12.13.1 from main). */
+/** What the probe prints on a working install with the compiler: the output of a real box (sproutd 2026.12.14; the version line is older here). */
 export const PROBE_OUTPUT = `uname=Linux x86_64
 has_curl=1
 has_flock=1
@@ -207,6 +281,12 @@ apps=/home/user/.local/share/sproutd/apps
 state=/home/user/.local/share/sproutd/state
 listen=127.0.0.1:8787
 version=2026.12.13.1
+compiler=1
+build_root=/home/user/.local/share/sproutd/builds
+systemd_run=1
+kit_cache=0
+mem_available_kib=7091336
+mem_max=7783579648
 status_code=200
 status_body={"ok":true,"pid":15817,"daemon":15827,"uptime_s":26,"listen":"127.0.0.1:8787","state":"/home/user/.local/share/sproutd/state","isolation":"isolation shared-uid","targets":["/home/user/.local/share/sproutd/apps"],"apps":0,"awake":0}
 reload_code=404

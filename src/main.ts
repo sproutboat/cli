@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync, rmSync } from "node:fs";
 import { isIP } from "node:net";
 import { basename, dirname, relative, resolve } from "node:path";
@@ -58,8 +58,10 @@ import { checkOptions, ENDPOINT_COMMANDS } from "./options";
 import { chooseTarget, TargetError, type Target } from "./target";
 import { BuildFailed, HostError, Reported, sshBox } from "./host-box";
 import { assetsPathForHost, hasHostFlag, hostOnlyFlag, parseHostArgs, type HostArgs } from "./host-cli";
-import { deployToHost, listOnHost, rollbackOnHost } from "./host-deploy";
+import { deployToHost, listOnHost, rollbackOnHost, type StagedProject } from "./host-deploy";
 import { createHostIo, type HostIo } from "./host-output";
+import { gitInfo, withStamp } from "./host-stamp";
+import { BUNDLE_PATH, projectBlocksBoxBuild, stagedWrangler, type StagedWrangler } from "./host-stage";
 import { openSsh, SshError } from "./host-ssh";
 import {
   ASSETS_ONLY_MAIN,
@@ -737,7 +739,7 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
   }
   // Both compile paths run readProject, so the kit sees the same capability rules (#89) and legacy-env scan as a checkout build.
   const project = await readProject(directory);
-  const refusal = checkWranglerFile(project.configFile, project.dialect);
+  const refusal = checkWranglerFile(project.configFile, project.dialect, kit !== undefined);
   if (refusal) fail(refusal);
   const name = project.config.name;
   const outDir = resolve(value("--out") ?? resolve(project.directory, "dist"));
@@ -1752,7 +1754,8 @@ async function hostCommand(command: "deploy" | "rollback", args: string[]) {
   const parsed = parseHostArgs(command, args, globalFlags());
   if ("error" in parsed) usageError(`${command}: ${parsed.error}`, usageOf(command));
   const project = await readProjectConfig(parsed.directory);
-  const refusal = checkWranglerFile(project.configFile, project.dialect);
+  // --host always compiles with a kit, which reads a wrangler.toml too.
+  const refusal = checkWranglerFile(project.configFile, project.dialect, true);
   if (refusal) fail(refusal);
   const io = createHostIo(
     { verbosity: parsed.verbosity, color: colorEnabled },
@@ -1809,13 +1812,18 @@ async function runHost(
       dryRun: parsed.dryRun,
       wait: !parsed.noWait,
       kit: parsed.kit,
+      build: parsed.build,
+      toml: project.configFile.endsWith(".toml"),
+      git: await gitInfo(project.directory),
+      localOnly: projectBlocksBoxBuild({ assetsOnly: project.config.main === ASSETS_ONLY_MAIN, assets }),
       required: project.dialect === "wrangler" ? (project.config.secrets ?? []) : [],
     },
     {
       box,
       io: hostIo,
       clock,
-      build: async (kit) => {
+      stage: () => stageForBox(parsed.directory, project, assets),
+      build: async (kit, stamp) => {
         const outDir = resolve(project.directory, "dist");
         // The report of `build --target sproutd` is the detail of --verbose; the status line says it was built. No "run it" line: a
         // deploy is not run by hand.
@@ -1830,19 +1838,58 @@ async function runHost(
             hostIo.step("wait", "first build", "downloading the toolchain");
           },
         });
-        if (!existsSync(resolve(outDir, project.configFile)))
-          fail(`the build did not write ${project.configFile} into ${outDir}`);
+        // The kit writes the daemon's copy of the wrangler file as wrangler.jsonc whatever the project's was (a wrangler.toml
+        // becomes its JSON form, a wrangler.json is removed from the folder), and that is the file the release carries.
+        const written = "wrangler.jsonc";
+        if (!existsSync(resolve(outDir, written))) fail(`the build did not write ${written} into ${outDir}`);
         const built = await readKitBuild(outDir);
+        // The release's build.json says which commit it was and when it was deployed; sproutd reads the keys it knows and ignores this one.
+        const buildJson = resolve(outDir, "build.json");
+        await writeFile(buildJson, withStamp(await readFile(buildJson, "utf8"), stamp));
         return {
           buildDir: outDir,
-          files: ["module.so", project.configFile, "build.json"],
+          files: ["module.so", written, "build.json"],
           moduleSha: built.moduleSha,
+          stamp,
           project: assets === undefined ? undefined : { dir: project.directory, paths: [assets] },
         };
       },
     },
   );
   return outcome.exitCode;
+}
+
+/** The project as the box compiles it: the bundle (capability rules and legacy-env scan as in a local build) and the wrangler file. */
+async function stageForBox(
+  directory: string | undefined,
+  project: Awaited<ReturnType<typeof readProjectConfig>>,
+  assets: string | undefined,
+): Promise<StagedProject> {
+  const built = await readProject(directory);
+  const root = await mkdtemp(resolve(tmpdir(), "sproutboat-box-"));
+  let staged: StagedWrangler;
+  try {
+    const wrangler = await readFile(resolve(project.directory, project.configFile), "utf8");
+    try {
+      staged = stagedWrangler(project.configFile, wrangler);
+    } catch (error) {
+      throw new HostError(error instanceof Error ? error.message : String(error));
+    }
+    await mkdir(resolve(root, dirname(BUNDLE_PATH)), { recursive: true });
+    await writeFile(resolve(root, BUNDLE_PATH), built.bundle.code);
+    await writeFile(resolve(root, staged.name), staged.text);
+  } catch (error) {
+    await rm(root, { recursive: true, force: true });
+    throw error;
+  }
+  return {
+    source: {
+      buildDir: root,
+      files: [staged.name, dirname(BUNDLE_PATH)],
+      project: assets === undefined ? undefined : { dir: project.directory, paths: [assets] },
+    },
+    dispose: () => rm(root, { recursive: true, force: true }),
+  };
 }
 
 async function rollback(args: string[]) {

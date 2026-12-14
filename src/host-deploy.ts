@@ -10,10 +10,14 @@ import {
   type AppState,
   type Box,
   type BoxInfo,
+  type CompileResult,
   type ReloadRow,
+  type TarSource,
   type UploadSource,
 } from "./host-box";
 import { count, shortReason, type HostIo } from "./host-output";
+import { makeStamp, servingText, withCommit, type DeployStamp, type GitInfo } from "./host-stamp";
+import { tomlBlocker } from "./host-stage";
 
 export const KEEP_RELEASES = 5;
 export const WATCH_MS = 15_000;
@@ -21,6 +25,10 @@ const SETTLE_MS = 2_000;
 const PROBES = 5;
 export const INSTALL_LINE = "curl -fsSL https://sproutboat.com/sproutd/install.sh | sh\n  sproutd service install";
 export const OWNER = "cli";
+
+/** What the daemon's own refusal leaves out: the unit `sproutd service install` writes has no such flag, and this tool does not edit it. */
+export const EXPERIMENTAL_HINT =
+  'the service on this box runs without --experimental, so it serves no app with `assets`: the operator can add the flag with a systemd drop-in (deploy-host.md, "Static assets"); this tool does not change the service';
 
 export type HostClock = { now(): Date; sleep(ms: number): Promise<void> };
 
@@ -31,6 +39,58 @@ export type HostOutcome = {
   reason?: string;
   exitCode: number;
 };
+
+/** A build on the box needs about this much memory free (a compile peaks near 1 GiB, and the daemon keeps its own). */
+export const BUILD_MIN_MIB = 1536;
+const BUILD_CAP_MIB = { least: 1024, most: 3072, spare: 512 };
+
+export type BuildChoice = "box" | "local";
+
+export type BuildPlan = {
+  mode: BuildChoice;
+  /** The memory cap of the compile scope, when it runs on the box. */
+  capMiB?: number;
+  /** Why the build is local though the box would be the default: the reason the `!` line gives. */
+  why?: string;
+};
+
+const gib = (mib: number) => `${(mib / 1024).toFixed(1)} GiB`;
+
+/** What keeps this box from compiling a project, or undefined when it can. */
+export function boxBuildBlocker(info: BoxInfo): string | undefined {
+  if (!info.compiler)
+    return info.bin === undefined || info.buildRoot === undefined
+      ? "install layout not recognised"
+      : "serve-only install";
+  if (info.buildRoot === undefined || info.bin === undefined) return "install layout not recognised";
+  if (!info.systemdRun) return "no systemd-run on the box";
+  const free = [info.memAvailableMiB, info.memLimitMiB].filter((mib): mib is number => mib !== undefined);
+  if (info.memAvailableMiB === undefined) return "cannot read the box's free memory";
+  const least = Math.min(...free);
+  if (least < BUILD_MIN_MIB) return `${gib(least)} free, needs ${gib(BUILD_MIN_MIB)}`;
+  return undefined;
+}
+
+/** Where the build runs: the box by default, local when the box cannot compile, or whichever `--build` forces. */
+export function chooseBuild(
+  info: BoxInfo,
+  input: { build?: BuildChoice; kit?: string; localOnly?: string },
+): BuildPlan {
+  if (input.build === "local") return { mode: "local" };
+  if (input.kit !== undefined) {
+    if (input.build === "box")
+      throw new HostError("--build box compiles with the kit the box has, so it cannot be combined with --kit");
+    return { mode: "local" };
+  }
+  const why = input.localOnly ?? boxBuildBlocker(info);
+  if (why === undefined) {
+    const free = Math.min(info.memAvailableMiB ?? 0, info.memLimitMiB ?? Infinity);
+    const capMiB = Math.min(BUILD_CAP_MIB.most, Math.max(BUILD_CAP_MIB.least, free - BUILD_CAP_MIB.spare));
+    return { mode: "box", capMiB };
+  }
+  if (input.build === "box") throw new HostError(`--build box: this box cannot compile: ${why}`);
+  return { mode: "local", why };
+}
 
 const APP_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 
@@ -136,7 +196,12 @@ type Verdict =
   | ({ kind: "failing"; reason: string } & Probes)
   | { kind: "bad"; reason: string };
 
-export type WatchInput = { name: string; probePath: string; wait: boolean; windowMs: number };
+export type WatchInput = {
+  name: string;
+  probePath: string;
+  wait: boolean;
+  windowMs: number;
+};
 
 /** The probe address of an app from its daemon row: its first hostname, and the route's path prefix when it has one. */
 export function probeTarget(app: AppRow | undefined, name: string, path: string) {
@@ -145,7 +210,10 @@ export function probeTarget(app: AppRow | undefined, name: string, path: string)
   const slash = first.indexOf("/");
   if (slash < 0) return { host: first, path };
   const prefix = first.slice(slash).replace(/\/$/, "");
-  return { host: first.slice(0, slash), path: path === "/" ? `${prefix}/` : `${prefix}${path}` };
+  return {
+    host: first.slice(0, slash),
+    path: path === "/" ? `${prefix}/` : `${prefix}${path}`,
+  };
 }
 
 const rolledBack = (app: AppRow | undefined, version: string | undefined): string | undefined =>
@@ -172,7 +240,10 @@ export async function judge(box: Box, clock: HostClock, row: ReloadRow, input: W
     const why = rolledBack(app, row.version);
     if (why !== undefined) return { kind: "bad", reason: why };
     if (app?.version !== undefined && row.version !== undefined && app.version !== row.version)
-      return { kind: "bad", reason: `the daemon serves ${app.version} instead of ${row.version}` };
+      return {
+        kind: "bad",
+        reason: `the daemon serves ${app.version} instead of ${row.version}`,
+      };
     const elapsed = clock.now().getTime() - started;
     if (sent < PROBES) {
       const code = await box.request(target.host, target.path);
@@ -208,6 +279,8 @@ function failedCheck(io: HostIo, row: ReloadRow, reason: string): void {
   if (row.result === "refused") {
     io.step("fail", "reload", "the daemon refused the module");
     io.why(reason);
+    // The daemon says "start --experimental" for `services` and `analytics_engine_datasets` too; the hint is about assets only.
+    if (reason.includes("--experimental") && reason.includes("`assets`")) io.why(EXPERIMENTAL_HINT);
     return;
   }
   io.step("fail", "health check", shortReason(reason));
@@ -223,15 +296,28 @@ export type HostDeployInput = {
   windowMs?: number;
   probePath: string;
   kit?: string;
+  /** Forces where the build runs; unset, the box compiles when it can and the laptop when it cannot. */
+  build?: BuildChoice;
+  /** A reason this project has to be built here, whatever the box can do (it is a `!` line, or an error under `--build box`). */
+  localOnly?: string;
+  /** The project's config is a wrangler.toml: the kit that compiles it has to be one that reads it. */
+  toml?: boolean;
+  /** The commit the project is at, recorded in the release; unset when it is not a git repository. */
+  git?: GitInfo;
   required: readonly string[];
 };
+
+/** The project as the box compiles it: the bundled handler and the wrangler file, in a folder `dispose` removes. */
+export type StagedProject = { source: TarSource; dispose(): Promise<void> };
 
 export type HostDeployDeps = {
   box: Box;
   io: HostIo;
   clock: HostClock;
-  /** Compiles the project with the kit (a version or a directory) and says what to copy. */
-  build(kit: string): Promise<UploadSource>;
+  /** Compiles the project with the kit (a version or a directory), puts the stamp into its build.json and says what to copy. */
+  build(kit: string, stamp: DeployStamp): Promise<UploadSource>;
+  /** Bundles the project and writes what the box compiles: needed when the build can run on the box. */
+  stage?(): Promise<StagedProject>;
 };
 
 async function relink(box: Box, name: string, back: string | undefined, io: HostIo): Promise<void> {
@@ -249,7 +335,14 @@ export async function deployToHost(input: HostDeployInput, deps: HostDeployDeps)
   const { box, io, clock } = deps;
   checkAppName(input.name);
   const info = await box.probe();
-  refuseBox(info, input.host, input.kit === undefined);
+  refuseBox(info, input.host, false);
+  const plan = chooseBuild(info, input);
+  const unreadable = input.toml
+    ? tomlBlocker(plan.mode === "local" ? (input.kit ?? info.version) : info.version)
+    : undefined;
+  if (unreadable !== undefined) throw new HostError(unreadable);
+  if (plan.mode === "local" && input.kit === undefined && info.version === undefined)
+    throw new HostError(`could not read which sproutd version ${input.host} runs; pass --kit <dir | version>`);
   io.head(input.name, input.host, info.version);
   io.detail(`box       ${input.host}: sproutd ${info.version ?? "(version unknown)"}, ${info.system}`);
   // Read first, so an app of another tool is refused before the lock puts a file in its folder; read again under the lock.
@@ -275,18 +368,33 @@ export async function deployToHost(input: HostDeployInput, deps: HostDeployDeps)
     io.detail(
       `app       ${input.name}${empty ? " (new)" : ` (${count(state.releases.length, "release")}, serving ${state.current ?? "none"})`}`,
     );
+    io.detail(
+      plan.mode === "box"
+        ? `build     on the box (${gib(info.memAvailableMiB ?? 0)} free, memory cap ${plan.capMiB} MiB)`
+        : `build     locally${plan.why === undefined ? "" : ` (the box cannot compile: ${plan.why})`}`,
+    );
     if (input.dryRun) {
       io.step("ok", "dry run", "nothing built or copied", { final: true });
       return { status: "dry_run", exitCode: 0 };
     }
-    const kit = input.kit ?? info.version!;
-    const source = await buildStep(deps, kit);
     const release = releaseId(clock.now(), state.releases);
-    io.detail(
-      `copy      releases/${release} (${source.files.join(", ")}${source.project ? `, ${source.project.paths.join(", ")}` : ""})`,
-    );
-    await box.upload(input.name, release, source);
-    io.step("ok", "copied", release);
+    const stamp = makeStamp(input.git, clock.now());
+    if (stamp.sha !== undefined) io.detail(`commit    ${stamp.sha}${stamp.dirty ? " (with uncommitted changes)" : ""}`);
+    const source = await buildRelease(deps, {
+      input,
+      info,
+      plan,
+      release,
+      stamp,
+      kit: input.kit ?? info.version!,
+    });
+    if (source !== undefined) {
+      io.detail(
+        `copy      releases/${release} (${source.files.join(", ")}${source.project ? `, ${source.project.paths.join(", ")}` : ""})`,
+      );
+      await box.upload(input.name, release, source);
+      io.step("ok", "copied", withCommit(release, stamp));
+    } else io.step("ok", "release", withCommit(release, stamp));
     empty = false;
     if (owner === "write") await box.setOwner(input.name, OWNER);
     const previous = (await box.switchTo(input.name, release)) ?? state.current;
@@ -306,78 +414,203 @@ export async function deployToHost(input: HostDeployInput, deps: HostDeployDeps)
       throw error;
     }
     const first = previous === undefined && state.releases.length === 0;
-    return await finish({ box, io, name: input.name, release, previous, row, verdict, first, state });
+    return await finish({
+      box,
+      io,
+      clock,
+      name: input.name,
+      release,
+      stamp,
+      previous,
+      row,
+      verdict,
+      first,
+      state,
+    });
   } finally {
     if (empty) await box.abandon(input.name).catch(() => undefined);
     await lock.release();
   }
 }
 
-/** The build, timed. A failed one prints its `✗ built` line and the lines that explain it, and ends the run with its exit code. */
-async function buildStep(deps: HostDeployDeps, kit: string): Promise<UploadSource> {
+const seconds = (from: number, clock: HostClock) => `${((clock.now().getTime() - from) / 1000).toFixed(1)} s`;
+
+type BuildContext = {
+  input: HostDeployInput;
+  info: BoxInfo;
+  plan: BuildPlan;
+  release: string;
+  stamp: DeployStamp;
+  kit: string;
+};
+
+/**
+ * The build, timed, on the box or here. Answers the files to copy for a local build, and nothing when the box built the release
+ * in place. A failed one prints its `✗ built` line and the lines that explain it, and ends the run with its exit code.
+ */
+async function buildRelease(deps: HostDeployDeps, context: BuildContext): Promise<UploadSource | undefined> {
   const { io, clock } = deps;
+  const { plan } = context;
+  if (plan.mode === "box" && (await buildOnBox(deps, context))) return undefined;
+  if (plan.why !== undefined) io.step("warn", "build on box", `not possible: ${plan.why}`);
   const started = clock.now().getTime();
   try {
-    const source = await deps.build(kit);
-    io.step("ok", "built", `${((clock.now().getTime() - started) / 1000).toFixed(1)} s`);
+    const source = await deps.build(context.kit, context.stamp);
+    io.step("ok", "built", `locally · ${seconds(started, clock)}`);
     return source;
   } catch (error) {
     if (!(error instanceof BuildFailed)) throw error;
-    io.step("fail", "built", error.head);
+    io.step("fail", "built", `locally: ${error.head}`);
     for (const line of error.details) io.why(line);
     throw new Reported(error.exitCode);
   }
 }
 
+/** A compile the box killed (out of memory, or stopped from outside) ends in a signal: the exit code is 128 plus its number. */
+const killed = (code: number): boolean => code >= 128;
+
+/** Whether the box built the release; false after a `!` line that says why the build goes on locally. */
+async function buildOnBox(deps: HostDeployDeps, context: BuildContext): Promise<boolean> {
+  const { box, io, clock } = deps;
+  const { input, info, plan, release } = context;
+  if (deps.stage === undefined) throw new HostError("this build cannot be staged for the box");
+  const forced = input.build === "box";
+  const started = clock.now().getTime();
+  const staged = await deps.stage();
+  let result: CompileResult;
+  try {
+    const dir = await box.stage(input.name, release, staged.source);
+    io.detail(`stage     ${dir} (${staged.source.files.join(", ")})`);
+    if (!info.kitCached) io.step("wait", "first build", "downloading the toolchain");
+    result = await box.compile({
+      name: input.name,
+      release,
+      dir,
+      capMiB: plan.capMiB!,
+      assets: staged.source.project?.paths ?? [],
+      stamp: context.stamp,
+    });
+  } finally {
+    await box.cleanBuild(input.name).catch(() => undefined);
+    await staged.dispose().catch(() => undefined);
+  }
+  for (const line of "log" in result ? result.log : []) io.detail(`sproutd   ${line}`);
+  if (result.status === "built") {
+    io.detail(`module    sha256 ${result.sha}`);
+    io.step("ok", "built", `on box · ${seconds(started, clock)}`);
+    return true;
+  }
+  const lines = "log" in result ? result.log.slice(-6) : [];
+  const stop = (head: string, code = 1): never => {
+    io.step("fail", "built", `on box: ${head}`);
+    for (const line of lines) io.why(line);
+    throw new Reported(code);
+  };
+  switch (result.status) {
+    case "busy":
+      return stop("another build has held the box's build lock for 15 minutes");
+    case "no_module":
+      return stop("the compile wrote no module");
+    case "changed":
+      return stop("module.so changed while the release was assembled");
+    case "no_scope":
+      if (forced) return stop("the box cannot start a memory-capped scope (systemd-run --user --scope)");
+      io.step("warn", "build on box", "not possible: no systemd user scope");
+      return false;
+    case "failed":
+      if (!killed(result.code)) return stop(`compile failed (exit ${result.code})`, result.code === 2 ? 2 : 1);
+      if (forced) return stop(`the compile was killed (exit ${result.code}), probably out of memory`);
+      io.step("warn", "build on box", `killed (exit ${result.code}), probably out of memory`);
+      return false;
+    default:
+      return result satisfies never;
+  }
+}
+
 /** What a verdict that kept the version says after the health check: the live release, or that nothing changed. */
-function liveLine(io: HostIo, verdict: Verdict & { kind: "ok" }, release: string): void {
+function liveLine(
+  io: HostIo,
+  verdict: Verdict & { kind: "ok" },
+  serving: { release: string; stamp: DeployStamp | undefined; now: Date },
+): void {
   if (verdict.unchanged) io.step("ok", "unchanged", "same module", { final: true });
-  else io.step("ok", "live", release, { final: true });
+  else io.step("ok", "live", servingText(serving.release, serving.stamp, serving.now), { final: true });
+}
+
+/** The stamp of a release on the box; a release that has none, or that cannot be read, has none. */
+async function stampOf(box: Box, name: string, release: string): Promise<DeployStamp | undefined> {
+  try {
+    return await box.releaseStamp(name, release);
+  } catch {
+    return undefined;
+  }
 }
 
 /** A verdict with no daemon rollback behind it: the version stays linked, and the line says why that is not a rollback. */
 function failingLines(io: HostIo, verdict: Verdict & { kind: "failing" }): void {
   if (verdict.target !== undefined) io.detail(`probe     ${verdict.sent} requests to ${verdict.target}`);
   io.step("fail", "health check", `${verdict.failures}/${verdict.sent} requests failed`);
-  io.step("warn", "no rollback", "no earlier release to go back to", { final: true });
+  io.step("warn", "no rollback", "no earlier release to go back to", {
+    final: true,
+  });
 }
 
 async function finish(input: {
   box: Box;
   io: HostIo;
+  clock: HostClock;
   name: string;
   release: string;
+  stamp: DeployStamp;
   previous: string | undefined;
   row: ReloadRow;
   verdict: Verdict;
   first: boolean;
   state: AppState;
 }): Promise<HostOutcome> {
-  const { box, io, name, release, previous, row, verdict } = input;
+  const { box, io, clock, name, release, previous, row, verdict } = input;
   if (verdict.kind === "bad") {
     failedCheck(io, row, verdict.reason);
+    const was = previous === undefined ? undefined : await stampOf(box, name, previous);
     if (previous !== undefined) {
       await relink(box, name, previous, io);
       await box.removeReleases(name, [release]);
     } else if (input.first) await box.abandon(name);
     const served =
       previous !== undefined
-        ? `serving ${previous}`
+        ? `serving ${servingText(previous, was, clock.now())}`
         : input.first
           ? "app folder removed"
           : "nothing was serving before";
     io.step("undo", "rolled back", served, { final: true });
-    return { status: "rolled_back", release, reason: verdict.reason, exitCode: 1 };
+    return {
+      status: "rolled_back",
+      release,
+      reason: verdict.reason,
+      exitCode: 1,
+    };
   }
   if (verdict.kind === "failing") {
     failingLines(io, verdict);
-    return { status: "failing", release, version: row.version, reason: verdict.reason, exitCode: 1 };
+    return {
+      status: "failing",
+      release,
+      version: row.version,
+      reason: verdict.reason,
+      exitCode: 1,
+    };
   }
   healthCheck(io, verdict);
   const gone = releasesToRemove([...input.state.releases, release], [release, previous]);
   await box.removeReleases(name, gone);
-  liveLine(io, verdict, release);
-  return { status: verdict.unchanged ? "unchanged" : "deployed", release, version: row.version, exitCode: 0 };
+  // The release this run made is deployed now, whatever the build took: its age is counted from its own stamp.
+  liveLine(io, verdict, { release, stamp: input.stamp, now: new Date(input.stamp.at) });
+  return {
+    status: verdict.unchanged ? "unchanged" : "deployed",
+    release,
+    version: row.version,
+    exitCode: 0,
+  };
 }
 
 export type HostRollbackInput = {
@@ -433,19 +666,41 @@ export async function rollbackOnHost(
         await box.reload(input.name);
       }
       failedCheck(io, row, verdict.reason);
-      io.step("undo", "restored", from === undefined ? "nothing was serving before" : `serving ${from}`, {
-        final: true,
-      });
-      return { status: "rolled_back", release: target, reason: verdict.reason, exitCode: 1 };
+      const was = from === undefined ? undefined : await stampOf(box, input.name, from);
+      io.step(
+        "undo",
+        "restored",
+        from === undefined ? "nothing was serving before" : `serving ${servingText(from, was, clock.now())}`,
+        { final: true },
+      );
+      return {
+        status: "rolled_back",
+        release: target,
+        reason: verdict.reason,
+        exitCode: 1,
+      };
     }
     if (verdict.kind === "failing") {
       failingLines(io, verdict);
-      return { status: "failing", release: target, reason: verdict.reason, exitCode: 1 };
+      return {
+        status: "failing",
+        release: target,
+        reason: verdict.reason,
+        exitCode: 1,
+      };
     }
     healthCheck(io, verdict);
     if (verdict.unchanged) io.step("ok", "unchanged", "already live", { final: true });
-    else io.step("ok", "live", target, { final: true });
-    return { status: verdict.unchanged ? "unchanged" : "deployed", release: target, version: row.version, exitCode: 0 };
+    else
+      io.step("ok", "live", servingText(target, await stampOf(box, input.name, target), clock.now()), {
+        final: true,
+      });
+    return {
+      status: verdict.unchanged ? "unchanged" : "deployed",
+      release: target,
+      version: row.version,
+      exitCode: 0,
+    };
   } finally {
     await lock.release();
   }

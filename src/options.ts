@@ -64,6 +64,7 @@ export const COMMAND_OPTIONS = {
       "--prepare-out",
       "--host",
       "--kit",
+      "--build",
       "--probe-path",
     ],
     flag: ["--dry-run", "--no-wait", "--allow-legacy-env", "--force", "--verbose", "-q", "--quiet"],

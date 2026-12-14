@@ -19,7 +19,10 @@ reply() {
 }
 `;
 
-/** Where this box is: system, installed layout (read from the service unit), version, listen address, daemon answers. */
+/**
+ * Where this box is: system, installed layout (read from the service unit), version, listen address, daemon answers. The unit's
+ * last non-empty ExecStart= is the one systemd runs (an empty one resets the earlier lines), so that is the one read.
+ */
 export const PROBE = `
 echo "uname=$(uname -s) $(uname -m)"
 [ "$(uname -s)" = Linux ] || exit 0
@@ -29,7 +32,7 @@ for t in curl flock tar sha256sum; do
 done
 unit=\${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/sproutd.service
 [ -f "$unit" ] || { echo "installed=0"; exit 0; }
-line=$(sed -n 's/^ExecStart=//p' "$unit" | head -n 1)
+line=$(sed -n 's/^ExecStart=//p' "$unit" | grep -v '^$' | tail -n 1)
 set -f; set -- $line; set +f
 bin=$1; shift
 apps=; state=; listen=
@@ -53,7 +56,25 @@ if [ "$share" != "$bin" ]; then
   version=$(cat "$share/current/daemon/VERSION" 2>/dev/null) || version=
   [ -n "$version" ] || version=$(basename "$(readlink -f "$share/current")")
   echo "version=$version"
+  if [ -x "$share/current/bun/bun" ] && [ -f "$share/current/kit/compile" ]; then echo "compiler=1"; else echo "compiler=0"; fi
+  echo "build_root=$share/builds"
 fi
+if command -v systemd-run >/dev/null 2>&1; then echo "systemd_run=1"; else echo "systemd_run=0"; fi
+if ls -d "\${XDG_CACHE_HOME:-$HOME/.cache}"/sproutd/kit-*/zig-* >/dev/null 2>&1; then echo "kit_cache=1"; else echo "kit_cache=0"; fi
+echo "mem_available_kib=$(sed -n 's/^MemAvailable: *\\([0-9]*\\) kB.*/\\1/p' /proc/meminfo 2>/dev/null)"
+uid=$(id -u)
+low=
+walk() {
+  p=$1
+  while [ -n "$p" ] && [ "$p" != /sys/fs ] && [ "$p" != /sys ]; do
+    v=$(cat "$p/memory.max" 2>/dev/null) || v=
+    case $v in ''|max|*[!0-9]*) ;; *) if [ -z "$low" ] || [ "$v" -lt "$low" ]; then low=$v; fi ;; esac
+    p=\${p%/*}
+  done
+}
+walk "/sys/fs/cgroup/user.slice/user-$uid.slice/user@$uid.service"
+walk "/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)"
+echo "mem_max=$low"
 ${API}
 reply GET /status
 echo "status_code=$code"
@@ -173,4 +194,94 @@ rm -f "$d/.owner.tmp" "$d/.current.new" "$d/.deploy.lock"
 rm -rf "$d/releases"
 rmdir "$d" 2>/dev/null || true
 echo abandoned
+`;
+
+/** Unpacks the project tar on stdin into <root>/NAME/TS/NAME, the build folder: outside the apps folder, which the daemon scans, and named after the app because the compile cache keys on that name. */
+export const STAGE_BUILD = `
+set -eu
+umask 077
+rm -rf "$1/$2"
+d=$1/$2/$3/$2
+mkdir -p "$d"
+tar -xf - -C "$d"
+echo "dir=$d"
+`;
+
+/**
+ * Compiles the staged project with sproutd build into releases/TS.tmp and, when that works, copies the assets, checks module.so
+ * again and renames the folder into place. The box-wide flock is an fd the compile inherits; the scope caps the compile's memory.
+ * It prints key=value lines, build= among them, and exits 0 for every answer a compile can give.
+ */
+export const BUILD_ON_BOX = `
+umask 077
+apps=$1; name=$2; ts=$3; src=$4; bin=$5; cap=$6; root=$7; stamp=$8; bun=$9
+shift 9
+r=$apps/$name/releases
+out=$r/$ts.tmp
+log=$root/$name/$ts.log
+mark=$root/$name/$ts.started
+for a in "$@"; do
+  case $a in /*|*..*) echo "bad asset path $a" >&2; exit 64 ;; esac
+done
+mkdir -p "$r" || exit 70
+rm -rf "$r"/*.tmp
+exec 8>>"$root/.build.lock" || exit 70
+flock -w 900 8 || { echo "build=busy"; exit 0; }
+: >"$log"
+XDG_RUNTIME_DIR=/run/user/$(id -u)
+export XDG_RUNTIME_DIR
+systemd-run --user --scope --quiet -p MemoryMax="\${cap}M" sh -c 'echo started >"$1"; exec "$2" build "$3" --out "$4"' sh "$mark" "$bin" "$src" "$out" >>"$log" 2>&1
+code=$?
+tailed() { tail -n 12 "$log" | sed 's/^/log=/'; }
+if [ ! -f "$mark" ]; then
+  rm -rf "$out"
+  echo "build=noscope"
+  tailed
+  exit 0
+fi
+echo "exit=$code"
+if [ "$code" -ne 0 ]; then
+  rm -rf "$out"
+  echo "build=failed"
+  tailed
+  exit 0
+fi
+if [ ! -s "$out/module.so" ] || [ ! -f "$out/build.json" ]; then
+  rm -rf "$out"
+  echo "build=nomodule"
+  tailed
+  exit 0
+fi
+sha=$(sha256sum "$out/module.so" | cut -d' ' -f1)
+for a in "$@"; do
+  mkdir -p "$out/$(dirname "$a")"
+  rm -rf "\${out:?}/$a"
+  cp -R "$src/$a" "$out/$a"
+done
+again=$(sha256sum "$out/module.so" | cut -d' ' -f1)
+if [ "$again" != "$sha" ]; then
+  rm -rf "$out"
+  echo "build=changed"
+  exit 0
+fi
+if [ -n "$stamp" ]; then
+  if [ -x "$bun" ] && "$bun" -e 'const fs=require("fs");const f=process.argv[1];const j=JSON.parse(fs.readFileSync(f,"utf8"));j.deploy=JSON.parse(process.argv[2]);fs.writeFileSync(f+".new",JSON.stringify(j,null,2)+"\\n");fs.renameSync(f+".new",f)' "$out/build.json" "$stamp" 2>>"$log"; then :; else rm -f "$out/build.json.new"; echo "stamp=failed"; fi
+fi
+mv "$out" "$r/$ts"
+echo "sha=$sha"
+echo "build=ok"
+tailed
+`;
+
+/** The build.json of one release, for the stamp it holds (a release without one answers nothing). */
+export const READ_BUILD_JSON = `
+case $3 in *[!0-9TZ.]*) exit 0 ;; esac
+head -c 65536 "$1/$2/releases/$3/build.json" 2>/dev/null
+exit 0
+`;
+
+/** The build folder of one app: the staged project, the log and the marker. Another app's folder stays. */
+export const CLEAN_BUILD = `
+rm -rf "$1/$2"
+echo cleaned
 `;

@@ -71,10 +71,15 @@ describe("build.json", () => {
       vars: { env: ["GREETING", "EMPTY"], baked: { COUNT: 3, FLAGS: { a: true } } },
     });
   });
-  test("only wrangler.json and wrangler.jsonc go into the folder", () => {
+  test("only wrangler.json and wrangler.jsonc go into the folder, and a wrangler.toml only when a kit compiles it", () => {
     expect(checkWranglerFile("wrangler.jsonc", "wrangler")).toBeUndefined();
     expect(checkWranglerFile("wrangler.json", "wrangler")).toBeUndefined();
     expect(checkWranglerFile("wrangler.toml", "wrangler")).toContain("not wrangler.toml");
+    expect(checkWranglerFile("wrangler.toml", "wrangler", true)).toBeUndefined();
+    expect(checkWranglerFile("wrangler.jsonc", "wrangler", true)).toBeUndefined();
+    expect(checkWranglerFile("sproutboat.jsonc", "legacy", true)).toContain(
+      "rename sproutboat.jsonc to wrangler.jsonc",
+    );
     expect(checkWranglerFile("sproutboat.jsonc", "legacy")).toContain("rename sproutboat.jsonc to wrangler.jsonc");
   });
 });

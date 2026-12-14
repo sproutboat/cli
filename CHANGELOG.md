@@ -10,6 +10,17 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+### Changed
+
+- `deploy --host` builds on the box by default. The CLI bundles the handler, sends the project to the box, and `sproutd build` compiles it there with the box's own Bun and kit, under `systemd-run --user --scope -p MemoryMax=<cap>` and a box-wide build lock, into `releases/<time>/`; the switch, reload, health check and rollback are the ones a local build gets. Nothing has to be installed on your machine. It builds locally, with the kit of the box's sproutd version, when the box cannot compile (a serve-only install, under about 1.5 GiB of free memory, no `systemd-run`, an assets-only project) or the compile is killed by a signal (143 or 137), and one `! build on box` line says why. A compile that sproutd refuses (exit 1 or 2) fails with that exit code and no fallback. The build line now says where it ran: `✓ built            on box · 6.8 s` or `✓ built            locally · 7.6 s`.
+
+### Added
+
+- `deploy --host --build box|local` forces where the build runs. `--build box` on a box that cannot compile is an error that says why; `--kit` builds locally and cannot be combined with `--build box`. `rollback --host` only relinks a release that is built already and has no `--build`. Works with sproutd 2026.12.14 as released.
+- `deploy --host` reads a `wrangler.toml` project (sproutd 2026.12.14 or newer on the box; an older one is refused before anything is built). On the box it is staged as the `wrangler.jsonc` the kit writes for it, with `main` on the bundle; a TOML date or time is refused with its key. A build here uploads the `wrangler.jsonc` the kit wrote (the kit always writes that name and removes a `wrangler.json` from its output folder, so a `wrangler.json` project no longer looks for a file the kit does not write). Wrangler's order (`wrangler.json`, `wrangler.jsonc`, `wrangler.toml`) decides which file is used.
+- `deploy --host` records the git commit and the deploy time in the release's `build.json` (a `deploy` key: short and full sha, `dirty` for uncommitted changes in the project folder, and the time; nothing about git outside a repository), and prints them: `✓ copied  <release> · b4c5d6e` (`b4c5d6e-dirty` with changes; `✓ release` for a build on the box), `✓ live  <release> · b4c5d6e · deployed now`, and `↩ rolled back  serving <release> · a1b2c3d · deployed 12 min ago`. `rollback --host` prints the same on `live` and `restored`, read from the release's `build.json` on the box. A release without the key prints only its id. sproutd 2026.12.14 ignores the extra key. `--verbose` adds the full sha.
+- `deploy --host` says what to do when the daemon refuses an app with `assets` because the service runs without `--experimental` (the unit `sproutd service install` writes has none, on either build). docs/deploy-host.md has a "Static assets" section with the systemd drop-in, and its Limits list the untested and unmeasured parts of the build on the box.
+
 ## [0.75.0] - 2026-12-14
 
 Adds `deploy --host` and `rollback --host` for a Linux server that runs sproutd, and moves to `@sproutboat/runtime` 0.52.1 and `@sproutboat/toolchain` 0.32.1. The runtime now delivers queue batches to a Worker whose default export is a class (a `WorkerEntrypoint`) in the embedded transport that sproutd and Sproutboat Cloud use; the toolchain's Porffor stage compiles a little faster. `@sproutboat/dev` is 0.1.2 and only moves its two pins to those versions.
