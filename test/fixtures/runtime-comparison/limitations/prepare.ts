@@ -94,8 +94,9 @@ for (const v of versions) {
   ])
     row.compilerHashes[f] = sha(join(compiler, f));
 }
-cpSync(resolve(here, "../linux/measure.py"), join(out, "measure.py"));
-cpSync(join(here, "run.py"), join(out, "run.py"));
+cpSync(resolve(here, "../linux/measure.ts"), join(out, "measure.ts"));
+const runSource = readFileSync(join(here, "run.ts"), "utf8").replace('"../linux/measure"', '"./measure"');
+writeFileSync(join(out, "run.ts"), runSource);
 cpSync(resolve(here, "../adapters/upstream.mjs"), join(out, "upstream.mjs"));
 writeFileSync(join(out, "cases.json"), JSON.stringify(cases, null, 2));
 writeFileSync(join(out, "manifest.json"), JSON.stringify(manifest, null, 2));

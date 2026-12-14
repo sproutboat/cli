@@ -82,7 +82,7 @@ test/fixtures/runtime-comparison/linux/run-tagged.sh baronunread@othello
 The script builds the current tagged CLI fixture, copies a Linux payload to the
 benchmark host, runs three randomized rounds, retrieves the raw results and
 exports `benchmarks/<tag>/summary.json`, `summary.md` and `results.json.gz`.
-The host must have `python3`, `taskset`, user `systemd-run`, and pinned Node and
+The host must have `bun`, `taskset`, user `systemd-run`, and pinned Node and
 workerd executables at `~/.local/share/sproutboat-bench/tools/{node,workerd}`.
 It records their actual versions, hashes and executable sizes on every run.
 The host must have two available CPUs; the app receives CPU 0 with a one-core
@@ -98,6 +98,6 @@ sampling per candidate, and 500 requests per workload at 50 offered requests/s.
 The summary is a fixed-rate, direct-app result, not a capacity ranking.
 
 
-For the plain pinned Porffor comparison, acquire and verify the pristine archive identified by `src/porffor-toolchain.ts`, extract it without applying Sproutboat patches, and set `PLAIN_PORFFOR_SOURCE` to that directory (with the archive saved as `source.tgz`). Run `bun test/fixtures/runtime-comparison/linux/prepare-porffor.ts`. Transfer the resulting payload plus `linux/measure.py` and `linux/measure-porffor.py` to a private test directory next to the verified `tools` directory. Run `taskset -c 1 python3 measure-porffor.py`. The harness saves compatibility failures and times only independently validated ASCII-order responses. It uses fixed loopback ports 18081/18082, checks they are unused, and stops its processes afterward. Full-fixture and reduced-baseline measurements have different feature coverage; see FINDINGS.md before using any figures.
+For the plain pinned Porffor comparison, acquire and verify the pristine archive identified by `src/porffor-toolchain.ts`, extract it without applying Sproutboat patches, and set `PLAIN_PORFFOR_SOURCE` to that directory (with the archive saved as `source.tgz`). Run `bun test/fixtures/runtime-comparison/linux/prepare-porffor.ts`. Transfer the resulting payload plus `linux/measure.ts` and `linux/measure-porffor.ts` to a private test directory next to the verified `tools` directory. Run `taskset -c 1 bun measure-porffor.ts`. The harness saves compatibility failures and times only independently validated ASCII-order responses. It uses fixed loopback ports 18081/18082, checks they are unused, and stops its processes afterward. Full-fixture and reduced-baseline measurements have different feature coverage; see FINDINGS.md before using any figures.
 
 Host notes: the Node binary needs `libatomic1` (`apt install libatomic1`). The v0.60.0 tagged run (`benchmarks/v0.60.0`) ran on a dedicated, quiet 6-vCPU VM with the CI runner VM shut down; v0.18.0 and earlier ran on a different 2-vCPU host, so compare runtimes within one tag, not across tags, unless both were run on the same host.
