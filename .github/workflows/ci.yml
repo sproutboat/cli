@@ -195,7 +195,13 @@ jobs:
           SMOKE_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
 
   runtime-conformance-kitchen-sink:
-    name: runtime-conformance kitchen-sink
+    # The two kitchen-sink runs are independent (the dev/runtime build and the standalone binary), so they are two matrix jobs.
+    # The aggregator below waits on this job id, whose result is "success" only when both variants succeeded.
+    name: runtime-conformance ${{ matrix.variant }}
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [kitchen-sink, "kitchen-sink:standalone"]
     needs: changes
     if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
@@ -237,8 +243,9 @@ jobs:
             ~/.cache/sproutboat
             !~/.cache/sproutboat/zig-*
             ~/.cache/porffor
-          key: ${{ steps.cache-key.outputs.prefix }}kitchen-sink-${{ hashFiles('bun.lock', 'src/**', 'packages/**', 'examples/**') }}
+          key: ${{ steps.cache-key.outputs.prefix }}${{ matrix.variant == 'kitchen-sink' && 'kitchen-sink' || 'kitchen-sink-standalone' }}-${{ hashFiles('bun.lock', 'src/**', 'packages/**', 'examples/**') }}
           restore-keys: |
+            ${{ steps.cache-key.outputs.prefix }}${{ matrix.variant == 'kitchen-sink' && 'kitchen-sink' || 'kitchen-sink-standalone' }}-
             ${{ steps.cache-key.outputs.prefix }}kitchen-sink-
             ${{ steps.cache-key.outputs.prefix }}
       # Porffor prunes unit dirs unused for a week. A restored dir keeps its
@@ -266,8 +273,7 @@ jobs:
             ln -s "$PWD/.sproutboat-packages/packages/$name" "node_modules/@sproutboat/$name"
             echo "@sproutboat/$name -> $(bun -e "console.log(Bun.resolveSync('@sproutboat/$name', process.cwd()))")"
           done
-      - run: bun run kitchen-sink
-      - run: bun run kitchen-sink:standalone
+      - run: bun run ${{ matrix.variant }}
 
   # A job whose `needs` did not succeed is skipped, and a skipped required check counts as passing. So this job runs even when they failed
   # (`always()`) and checks each result itself: skipped and cancelled count as failed. Docs-only and draft pull requests skip it (and the
