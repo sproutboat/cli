@@ -2,12 +2,9 @@ name: release-platform-packages
 on:
   push:
     tags: ["v*"]
-  # The fallback for a GitHub macOS runner shortage (2026-12-14: both macOS legs of v0.75.0 sat queued with no runner
-  # and were cancelled after 15 min). Run it for an existing tag: the workflow file comes from the default branch, the
-  # code from the tag. With `macos_on_linux` the two darwin packages are cross-built on a Linux runner (`bun build
-  # --compile --target bun-darwin-*`, the same as the darwin-x64 leg already does on arm64). The darwin binaries are
-  # always uploaded as artifacts on a dispatch, so they can be tried on a Mac before anything is published, and
-  # `publish` stays off until then. A version already on npm is skipped, so re-running a whole release is safe.
+  # Run it by hand for an existing tag: the workflow file comes from the default branch, the code from the tag. The
+  # darwin binaries are uploaded as artifacts on a dispatch, so they can be tried on a Mac before anything is published,
+  # and `publish` stays off until then. A version already on npm is skipped, so re-running a whole release is safe.
   workflow_dispatch:
     inputs:
       tag:
@@ -19,10 +16,10 @@ on:
         required: false
         default: false
         type: boolean
-      macos_on_linux:
-        description: "Cross-build the darwin packages on a Linux runner"
+      macos_runner:
+        description: "Build the darwin packages on a macOS runner instead of Linux"
         required: false
-        default: true
+        default: false
         type: boolean
 
 # Publishes the 4 @sproutboat/cli-<os>-<arch> packages on a vX.Y.Z tag whose
@@ -42,14 +39,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Cross-built on the arm64 image, not on macos-13: GitHub's only x64
-          # macOS pool routinely leaves this leg queued for 30+ minutes while
-          # every other leg finishes in about a minute, and it has blocked whole
-          # releases twice. `bun build --compile` targets any bun-<os>-<arch>
-          # from any host, and the vendored Zig archive is per-target already,
-          # so nothing here needs x64 hardware to produce. The trade is that the
-          # binary can't be executed on the runner that built it; the arch check
-          # below stands in for the cold-cache smoke test.
+          # Both darwin packages are cross-built on Linux by default (`bun build --compile --target bun-darwin-*`; the
+          # vendored Zig archive is per-target). GitHub's macOS pools left releases queued for 30+ minutes several
+          # times, and on 2026-12-14 gave neither macOS leg of v0.75.0 a runner at all. The Linux-built binaries were
+          # checked on Apple Silicon that day: arm64 carries a valid ad-hoc signature and runs; x64 runs under
+          # Rosetta with the same signature as the macOS-built 0.74.1. A cross-built binary can't run on the runner
+          # that built it, so the Mach-O architecture check stands in for the cold-cache smoke test.
+          # `macos_runner` on a dispatch puts them back on macos-15.
           - name: macOS x64
             runner: macos-15
             dir: darwin-x64
@@ -67,11 +63,11 @@ jobs:
           - name: Linux arm64
             runner: ubuntu-24.04-arm
             dir: linux-arm64
-    # A darwin leg runs on Linux only when a dispatch asks for it; a tag push always uses the macOS runner.
-    runs-on: ${{ (matrix.darwin && inputs.macos_on_linux) && 'ubuntu-24.04' || matrix.runner }}
+    # A darwin leg runs on Linux unless a dispatch asks for the macOS runner.
+    runs-on: ${{ (matrix.darwin && !inputs.macos_runner) && 'ubuntu-24.04' || matrix.runner }}
     env:
-      # A darwin leg built on Linux cannot run its own binary: it gets the architecture check instead of the smoke test.
-      CROSS: ${{ (matrix.cross || (matrix.darwin && inputs.macos_on_linux)) && '1' || '' }}
+      # A darwin leg built on another host cannot run its own binary: it gets the architecture check instead of the smoke test.
+      CROSS: ${{ (matrix.cross || (matrix.darwin && !inputs.macos_runner)) && '1' || '' }}
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     permissions:
       contents: read
