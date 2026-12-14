@@ -16,7 +16,7 @@ import {
 } from "./host-box";
 import type { HostClock } from "./host-deploy";
 
-export type FakeBuild = "good" | "broken" | "refused" | "assets";
+export type FakeBuild = "good" | "broken" | "refused" | "assets" | "services";
 
 export const GOOD_INFO: BoxInfo = {
   system: "Linux x86_64",
@@ -163,6 +163,14 @@ export class FakeBox implements Box {
         result: "refused",
         reason:
           "/home/user/.local/share/sproutd/apps/app/current/wrangler.jsonc: `assets` is only partly served (sproutd serves the files itself (directory, html_handling, not_found_handling, run_worker_first); _headers, _redirects, .assetsignore and base_path are not applied, and env.ASSETS reads the copy the build baked into the module): start `sproutd serve --experimental` to use it",
+      };
+    if (kind === "services")
+      return {
+        id: "app",
+        version: this.serving && this.version(this.serving),
+        result: "refused",
+        reason:
+          "/home/user/.local/share/sproutd/apps/app/current/wrangler.jsonc: `services` is only partly served (a service binding reaches an app on this daemon only): start `sproutd serve --experimental` to use it",
       };
     if (this.serving === this.current)
       return {

@@ -237,6 +237,17 @@ describe("deploy", () => {
     ]);
   });
 
+  test("the assets hint is for assets: a services refusal for the same flag gets the daemon's words only", async () => {
+    const { deploy, lines } = setup();
+    const first = await deploy();
+    await deploy("services");
+    expect(lines.slice(-3)).toEqual([
+      "✗ reload           the daemon refused the module",
+      expect.stringContaining("`services` is only partly served"),
+      `↩ rolled back      serving ${first.release}`,
+    ]);
+  });
+
   test("a first deploy the daemon refuses leaves no folder behind", async () => {
     const { box, deploy } = setup();
     const outcome = await deploy("refused");

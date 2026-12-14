@@ -1837,8 +1837,8 @@ async function runHost(
           },
         });
         // The kit writes the daemon's copy of the wrangler file as wrangler.jsonc whatever the project's was (a wrangler.toml
-        // becomes its JSON form), and that is the file the release carries.
-        const written = existsSync(resolve(outDir, "wrangler.jsonc")) ? "wrangler.jsonc" : project.configFile;
+        // becomes its JSON form, a wrangler.json is removed from the folder), and that is the file the release carries.
+        const written = "wrangler.jsonc";
         if (!existsSync(resolve(outDir, written))) fail(`the build did not write ${written} into ${outDir}`);
         const built = await readKitBuild(outDir);
         return {

@@ -278,7 +278,8 @@ function failedCheck(io: HostIo, row: ReloadRow, reason: string): void {
   if (row.result === "refused") {
     io.step("fail", "reload", "the daemon refused the module");
     io.why(reason);
-    if (reason.includes("--experimental")) io.why(EXPERIMENTAL_HINT);
+    // The daemon says "start --experimental" for `services` and `analytics_engine_datasets` too; the hint is about assets only.
+    if (reason.includes("--experimental") && reason.includes("`assets`")) io.why(EXPERIMENTAL_HINT);
     return;
   }
   io.step("fail", "health check", shortReason(reason));
