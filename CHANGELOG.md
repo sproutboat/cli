@@ -10,6 +10,10 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+## [0.75.1] - 2026-12-14
+
+Throwaway test of the light-change path, never merged.
+
 ## [0.75.0] - 2026-12-14
 
 Adds `deploy --host` and `rollback --host` for a Linux server that runs sproutd, and moves to `@sproutboat/runtime` 0.52.1 and `@sproutboat/toolchain` 0.32.1. The runtime now delivers queue batches to a Worker whose default export is a class (a `WorkerEntrypoint`) in the embedded transport that sproutd and Sproutboat Cloud use; the toolchain's Porffor stage compiles a little faster. `@sproutboat/dev` is 0.1.2 and only moves its two pins to those versions.
