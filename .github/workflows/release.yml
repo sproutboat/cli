@@ -120,7 +120,7 @@ jobs:
       - run: bun test
 
   # One executable per platform package. Both darwin packages are cross-built on Linux by default (`bun build --compile --target
-  # bun-darwin-*`; the vendored Zig archive is per-target). GitHub's macOS pools left releases queued for 30+ minutes several times, and on
+  # bun-darwin-*`; a package is the compiled binary only, no Zig). GitHub's macOS pools left releases queued for 30+ minutes several times, and on
   # 2026-12-14 gave neither macOS leg of v0.75.0 a runner at all. A cross-built binary can't run on the runner that built it, so
   # `verify-darwin` stands in for the cold-cache smoke test. `macos_runner` on a dispatch puts the darwin legs back on macos-15.
   build:
