@@ -4,9 +4,9 @@
  * it, so `build --target sproutd` needs no sproutd checkout. Contract: architecture-review 146 section 3.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { arch, homedir, platform } from "node:os";
 import { join, resolve } from "node:path";
 import { isBoolean, isString, jsonObject, parseJsonValue } from "./json";
 import type { SproutdBuildInfo } from "./sproutd-layout";
@@ -42,6 +42,8 @@ export type ResolveKitOptions = {
   releaseBase?: string;
   /** One line per step worth showing, such as the download of a version the cache does not hold. */
   log?: (line: string) => void;
+  /** Called once, just before the kit itself is downloaded (a cache hit or a directory never calls it). */
+  onDownload?: () => void;
 };
 
 /** Same base Zig, SQLite and BearSSL use, so one `rm -rf ~/.cache/sproutboat` clears every kit too. */
@@ -52,6 +54,36 @@ export function kitCacheRoot(): string {
 /** The kit's own cache, one per version: the Zig download and the compile units are reused across apps and builds. */
 export function kitCompileCache(version: string): string {
   return resolve(kitCacheRoot(), `compile-${version}`);
+}
+
+/**
+ * Whether the kit will download its Zig (about 455 MB) on this compile, by the kit's own rules (build/deps.ts in sproutd):
+ * not when SPROUTD_ZIG names a Zig, when the compile cache holds an extracted `zig-<host>-<version>` (marked `.complete`)
+ * or its archive in `archives/`, or when the CLI cache (~/.cache/sproutboat) holds a `zig-archive-<version>-<host>` seed.
+ */
+export function needsZigDownload(
+  version: string,
+  env: Record<string, string | undefined> = process.env,
+  home: string = homedir(),
+): boolean {
+  if (env.SPROUTD_ZIG) return false;
+  const host = `${arch() === "arm64" ? "aarch64" : "x86_64"}-${platform() === "darwin" ? "macos" : "linux"}`;
+  const names = (dir: string): string[] => {
+    try {
+      return readdirSync(dir);
+    } catch {
+      return [];
+    }
+  };
+  const cache = kitCompileCache(version);
+  const extracted = names(cache).some(
+    (name) => name.startsWith(`zig-${host}-`) && !name.endsWith(".stage") && existsSync(join(cache, name, ".complete")),
+  );
+  const archived = names(join(cache, "archives")).some((name) => name.startsWith(`zig-${host}-`));
+  const seeded = names(join(home, ".cache/sproutboat")).some(
+    (name) => name.startsWith("zig-archive-") && name.includes(`-${host}.`),
+  );
+  return !(extracted || archived || seeded);
 }
 
 const isDirectory = async (path: string): Promise<boolean> => {
@@ -206,6 +238,7 @@ async function downloadKit(version: string, options: ResolveKitOptions): Promise
   const stage = await mkdtemp(join(root, `.${version}-${randomUUID().slice(0, 8)}-`));
   try {
     const url = `${options.releaseBase ?? KIT_RELEASE_BASE}/v${version}/${kitAssetName(version)}`;
+    options.onDownload?.();
     options.log?.(`downloading ${url}`);
     const bytes = await fetchBytes(url);
     const expected = checksumFrom(new TextDecoder().decode(await fetchBytes(`${url}.sha256`)));

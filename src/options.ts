@@ -55,8 +55,18 @@ export const COMMAND_OPTIONS = {
   },
   toolchain: { flag: ["--json"] },
   deploy: {
-    value: ["--account", "--module", "--sproutd", "--generation", "--secrets-file", "--prepare-out"],
-    flag: ["--dry-run", "--no-wait", "--allow-legacy-env"],
+    value: [
+      "--account",
+      "--module",
+      "--sproutd",
+      "--generation",
+      "--secrets-file",
+      "--prepare-out",
+      "--host",
+      "--kit",
+      "--probe-path",
+    ],
+    flag: ["--dry-run", "--no-wait", "--allow-legacy-env", "--force", "--verbose", "-q", "--quiet"],
   },
   versions: {},
   deployments: {
@@ -66,7 +76,10 @@ export const COMMAND_OPTIONS = {
       tail: { value: ["--account"] },
     },
   },
-  rollback: {},
+  rollback: {
+    value: ["--host", "--to", "--probe-path"],
+    flag: ["--list", "--force", "--no-wait", "--verbose", "-q", "--quiet"],
+  },
   tail: {
     value: [
       "--format",

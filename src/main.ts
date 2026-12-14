@@ -19,6 +19,7 @@ import {
   bunRuntimeVersion,
   kitCompatNotes,
   kitCompileCache,
+  needsZigDownload,
   parseKitRefusals,
   readKitBuild,
   resolveSproutdKit,
@@ -55,6 +56,11 @@ import {
 import { extractGlobalFlags, globalFlags, locateProject, setGlobalFlags } from "./global-flags";
 import { checkOptions, ENDPOINT_COMMANDS } from "./options";
 import { chooseTarget, TargetError, type Target } from "./target";
+import { BuildFailed, HostError, Reported, sshBox } from "./host-box";
+import { assetsPathForHost, hasHostFlag, hostOnlyFlag, parseHostArgs, type HostArgs } from "./host-cli";
+import { deployToHost, listOnHost, rollbackOnHost } from "./host-deploy";
+import { createHostIo, type HostIo } from "./host-output";
+import { openSsh, SshError } from "./host-ssh";
 import {
   ASSETS_ONLY_MAIN,
   assetsOnlySource,
@@ -196,7 +202,7 @@ import {
   type StorageName,
 } from "./storage-cli";
 import { notifyIfOutdated } from "./update-check";
-import { amber, bold, dim, leaf, ok, rose } from "./style";
+import { amber, bold, colorEnabled, dim, leaf, ok, rose } from "./style";
 import { InitError, parseInitArgs, runInit, terminalInitIo } from "./init";
 import { pathToFileURL } from "node:url";
 import { constants as osConstants } from "node:os";
@@ -615,22 +621,26 @@ type SproutdBuild = {
 };
 
 /** The summary both compile paths print: the kit writes the same three files `writeSproutdLayout` does. */
-function printSproutdBuild(built: SproutdBuild, configFile: string, hasAssets: boolean) {
+function printSproutdBuild(
+  built: SproutdBuild,
+  configFile: string,
+  hasAssets: boolean,
+  sink: BuildSink = { log: (line) => console.log(line), runIt: true },
+) {
   const { info } = built;
-  console.log(ok(`built ${info.name} for sproutd`));
-  console.log(dim(`  folder   ${built.dir}: ${built.files.join(", ")}${built.changed ? "" : " (module unchanged)"}`));
-  console.log(dim(`  module   ${(built.moduleBytes / 1024).toFixed(0)} KiB, sha256 ${built.moduleSha.slice(0, 16)}`));
+  const log = sink.log;
+  log(ok(`built ${info.name} for sproutd`));
+  log(dim(`  folder   ${built.dir}: ${built.files.join(", ")}${built.changed ? "" : " (module unchanged)"}`));
+  log(dim(`  module   ${(built.moduleBytes / 1024).toFixed(0)} KiB, sha256 ${built.moduleSha.slice(0, 16)}`));
   if (info.vars.env.length > 0)
-    console.log(
+    log(
       dim(
         `  vars     ${info.vars.env.join(", ")}: read from ${configFile} when sproutd serve starts (change one, no rebuild)`,
       ),
     );
   const baked = Object.keys(info.vars.baked);
   if (baked.length > 0)
-    console.log(
-      dim(`  baked    ${baked.join(", ")}: not strings, so they are compiled in (a new value needs a new build)`),
-    );
+    log(dim(`  baked    ${baked.join(", ")}: not strings, so they are compiled in (a new value needs a new build)`));
   const kinds: Array<[string, string[]]> = [
     ["kv", info.bindings.kv],
     ["d1", info.bindings.d1],
@@ -641,31 +651,48 @@ function printSproutdBuild(built: SproutdBuild, configFile: string, hasAssets: b
   ];
   const bound = kinds.filter(([, names]) => names.length > 0);
   if (bound.length > 0)
-    console.log(
+    log(
       dim(
         `  bindings ${bound.map(([kind, names]) => `${kind}: ${names.join(", ")}`).join(" · ")} (compiled in; adding one needs a new build)`,
       ),
     );
   if (info.bindings.secrets.length > 0)
-    console.log(
-      dim(`  secrets  ${info.bindings.secrets.join(", ")}: put them in .dev.vars or secrets.env beside module.so`),
-    );
+    log(dim(`  secrets  ${info.bindings.secrets.join(", ")}: put them in .dev.vars or secrets.env beside module.so`));
   if (hasAssets)
-    console.log(
+    log(
       amber(
         "! assets: sproutd serve has no edge program to serve static files yet; only what the worker reads through env.ASSETS is in the module",
       ),
     );
+  if (!sink.runIt) return;
   const shown = relative(process.cwd(), built.dir);
-  console.log(dim(`  run it:  sproutd serve ${shown === "" ? "." : shown.startsWith("..") ? built.dir : shown}`));
+  log(dim(`  run it:  sproutd serve ${shown === "" ? "." : shown.startsWith("..") ? built.dir : shown}`));
 }
+
+/** Where `build --target sproutd` sends its report, for a caller that wants it elsewhere (`deploy --host --verbose`) or not at all. */
+type BuildSink = {
+  log(line: string): void;
+  runIt: boolean;
+  /** Called once, before the kit or the Zig it compiles with is downloaded: the caller says so, so a long wait does not look stuck. */
+  downloading?: () => void;
+};
 
 /**
  * `build --target sproutd`: the module compiled with the sproutd compile kit (`--kit <dir | version>`) or, for operators,
  * against a sproutd checkout's generation (`--sproutd --generation`), and the folder `sproutd serve` reads: module.so, the
  * project's wrangler file and build.json (src/sproutd-layout.ts).
  */
-async function buildSproutd(directory: string | undefined, args: string[]) {
+async function buildSproutd(directory: string | undefined, args: string[], sink?: BuildSink) {
+  const out = sink?.log ?? ((line: string) => console.log(line));
+  /** A failure of the compile: printed and exited here, or handed to the caller as a BuildFailed when it prints its own lines. */
+  const stop = (code: 1 | 2, messages: string[], head = messages[0]!, details = messages.slice(1)): never => {
+    if (sink) throw new BuildFailed(head, details, code);
+    if (code === 2) {
+      for (const message of messages) console.error(`${rose("✗")} ${message}`);
+      process.exit(2);
+    }
+    return fail(messages.join("\n"));
+  };
   const value = (name: string) => {
     const at = args.indexOf(name);
     if (at < 0) return undefined;
@@ -700,9 +727,12 @@ async function buildSproutd(directory: string | undefined, args: string[]) {
   let kit: SproutdKit | undefined;
   if (kitSpec !== undefined) {
     try {
-      kit = await resolveSproutdKit(kitSpec, { log: (line) => console.log(dim(`  ${line}`)) });
+      kit = await resolveSproutdKit(kitSpec, {
+        log: (line) => out(dim(`  ${line}`)),
+        onDownload: () => sink?.downloading?.(),
+      });
     } catch (error) {
-      fail(error instanceof Error ? error.message : String(error));
+      stop(1, [error instanceof Error ? error.message : String(error)], "no compile kit");
     }
   }
   // Both compile paths run readProject, so the kit sees the same capability rules (#89) and legacy-env scan as a checkout build.
@@ -713,23 +743,24 @@ async function buildSproutd(directory: string | undefined, args: string[]) {
   const outDir = resolve(value("--out") ?? resolve(project.directory, "dist"));
   let built: SproutdBuild;
   if (kit !== undefined) {
-    console.log(dim(`Compiling ${name} for sproutd with the ${kit.manifest.version} kit (${kit.dir})…`));
+    out(dim(`Compiling ${name} for sproutd with the ${kit.manifest.version} kit (${kit.dir})…`));
     const wrangler = resolve(project.directory, project.configFile);
     // The kit compiles the project itself, so its wrangler file is an input beside the emitted unit (see kitInputDigest).
     const digest = await kitInputDigest(directory, name, kit, wrangler);
     if (digest !== undefined && reusableModule(outDir, digest) !== undefined) {
-      built = await readKitBuild(outDir).catch((error: Error) => fail(error.message));
-      console.log(
+      built = await readKitBuild(outDir).catch((error: Error) => stop(1, [error.message], "no build report"));
+      out(
         dim(
           `  compile  inputs unchanged since the last build: reused module.so from ${built.dir} (delete it to rebuild)`,
         ),
       );
     } else {
-      console.log(
+      out(
         dim(
           "  the first compile downloads about 455 MB of Zig and can take a few minutes; later builds reuse the kit's cache",
         ),
       );
+      if (needsZigDownload(kit.manifest.version)) sink?.downloading?.();
       const started = Date.now();
       const result = runKitCompile(kit, { wrangler, out: outDir });
       const seconds = ((Date.now() - started) / 1000).toFixed(1);
@@ -739,16 +770,25 @@ async function buildSproutd(directory: string | undefined, args: string[]) {
           refusals.length > 0
             ? refusals
             : [{ field: "compile", reason: (result.stderr.trim() || result.stdout.trim()).slice(-2000) || "refused" }];
-        for (const entry of lines) console.error(`${rose("✗")} ${entry.field}: ${entry.reason}`);
-        process.exit(2);
+        stop(
+          2,
+          lines.map((entry) => `${entry.field}: ${entry.reason}`),
+        );
       }
       if (result.code !== 0) {
-        const tail = (result.stderr.trim() || result.stdout.trim()).split("\n").slice(-6).join("\n");
-        fail(`the kit's compile failed (exit ${result.code})${tail === "" ? "" : `:\n${tail}`}`);
+        const tail = (result.stderr.trim() || result.stdout.trim()).split("\n").slice(-6);
+        stop(
+          1,
+          [`the kit's compile failed (exit ${result.code})${tail.join("") === "" ? "" : `:\n${tail.join("\n")}`}`],
+          `compile failed (exit ${result.code})`,
+          tail.join("") === "" ? [] : tail,
+        );
       }
-      for (const note of kitCompatNotes(result.stderr)) console.log(dim(`  ${note}`));
-      console.log(dim(`  compiled in ${seconds} s`));
-      built = await readKitBuild(outDir, result.stdout).catch((error: Error) => fail(error.message));
+      for (const note of kitCompatNotes(result.stderr)) out(dim(`  ${note}`));
+      out(dim(`  compiled in ${seconds} s`));
+      built = await readKitBuild(outDir, result.stdout).catch((error: Error) =>
+        stop(1, [error.message], "no build report"),
+      );
       // Record what the kit reported writing, not a re-read of module.so: another build into the same --out can replace it
       // between the two. An input edited and reverted inside the compile window still matches, and cannot be caught here.
       if (digest !== undefined && (await kitInputDigest(directory, name, kit, wrangler)) === digest)
@@ -798,7 +838,7 @@ async function buildSproutd(directory: string | undefined, args: string[]) {
       await rm(compiled, { force: true });
     }
   }
-  printSproutdBuild(built, project.configFile, project.config.assets !== undefined);
+  printSproutdBuild(built, project.configFile, project.config.assets !== undefined, sink);
 }
 
 const SPROUTD_BUILD_USAGE =
@@ -1073,6 +1113,10 @@ async function whoami(args: string[]) {
 }
 
 async function deploy(args: string[]) {
+  if (hasHostFlag(args)) return hostCommand("deploy", args);
+  const stray = hostOnlyFlag("deploy", args);
+  if (stray !== undefined)
+    usageError(`${stray} belongs to --host, which deploys to your own server`, usageOf("deploy"));
   const flags = takeFlags(args, DEPLOY_FLAGS);
   refuseLegacyEnv(args);
   await refuseWhileLegacyDiffers(args.find((arg) => !arg.startsWith("--")));
@@ -1703,7 +1747,109 @@ async function versions(args: string[]) {
   return fail(cloudNoVersions("versions"));
 }
 
+/** `deploy --host` and `rollback --host`: straight to one server over the user's own ssh (src/host-deploy.ts). */
+async function hostCommand(command: "deploy" | "rollback", args: string[]) {
+  const parsed = parseHostArgs(command, args, globalFlags());
+  if ("error" in parsed) usageError(`${command}: ${parsed.error}`, usageOf(command));
+  const project = await readProjectConfig(parsed.directory);
+  const refusal = checkWranglerFile(project.configFile, project.dialect);
+  if (refusal) fail(refusal);
+  const io = createHostIo(
+    { verbosity: parsed.verbosity, color: colorEnabled },
+    { out: (line) => console.log(line), err: (line) => console.error(line) },
+  );
+  let transport: Awaited<ReturnType<typeof openSsh>> | undefined;
+  try {
+    transport = await openSsh(parsed.host);
+    const box = sshBox(transport);
+    const interrupted = async () => {
+      await transport?.close();
+      console.error(
+        `${rose("✗")} interrupted: a release that was already linked may be live; \`sproutboat rollback --host ${parsed.host}\` goes back`,
+      );
+      process.exit(130);
+    };
+    process.once("SIGINT", interrupted);
+    process.once("SIGTERM", interrupted);
+    const code = await runHost(parsed, project, box, io);
+    if (code !== 0) process.exitCode = code;
+  } catch (error) {
+    if (error instanceof Reported) {
+      process.exitCode = error.exitCode;
+      return;
+    }
+    if (error instanceof HostError || error instanceof SshError) fail(error.message);
+    throw error;
+  } finally {
+    await transport?.close();
+  }
+}
+
+async function runHost(
+  parsed: HostArgs,
+  project: Awaited<ReturnType<typeof readProjectConfig>>,
+  box: ReturnType<typeof sshBox>,
+  hostIo: HostIo,
+) {
+  const name = project.config.name;
+  const base = { host: parsed.host, name, force: parsed.force, probePath: parsed.probePath };
+  const clock = { now: () => new Date(), sleep: (ms: number) => Bun.sleep(ms) };
+  if (parsed.command === "rollback") {
+    if (parsed.list) {
+      await listOnHost({ host: parsed.host, name }, { box, io: hostIo });
+      return 0;
+    }
+    const done = await rollbackOnHost({ ...base, to: parsed.to, wait: !parsed.noWait }, { box, io: hostIo, clock });
+    return done.exitCode;
+  }
+  const assets = assetsPathForHost(project.config.assets?.directory);
+  const outcome = await deployToHost(
+    {
+      ...base,
+      dryRun: parsed.dryRun,
+      wait: !parsed.noWait,
+      kit: parsed.kit,
+      required: project.dialect === "wrangler" ? (project.config.secrets ?? []) : [],
+    },
+    {
+      box,
+      io: hostIo,
+      clock,
+      build: async (kit) => {
+        const outDir = resolve(project.directory, "dist");
+        // The report of `build --target sproutd` is the detail of --verbose; the status line says it was built. No "run it" line: a
+        // deploy is not run by hand.
+        // The kit or its Zig is fetched on a first build, minutes of silence: one status line says so (once), the sizes stay in --verbose.
+        let said = false;
+        await buildSproutd(parsed.directory, ["--kit", kit, "--out", outDir], {
+          log: (line) => hostIo.detail(line),
+          runIt: false,
+          downloading: () => {
+            if (said) return;
+            said = true;
+            hostIo.step("wait", "first build", "downloading the toolchain");
+          },
+        });
+        if (!existsSync(resolve(outDir, project.configFile)))
+          fail(`the build did not write ${project.configFile} into ${outDir}`);
+        const built = await readKitBuild(outDir);
+        return {
+          buildDir: outDir,
+          files: ["module.so", project.configFile, "build.json"],
+          moduleSha: built.moduleSha,
+          project: assets === undefined ? undefined : { dir: project.directory, paths: [assets] },
+        };
+      },
+    },
+  );
+  return outcome.exitCode;
+}
+
 async function rollback(args: string[]) {
+  if (hasHostFlag(args)) return hostCommand("rollback", args);
+  const stray = hostOnlyFlag("rollback", args);
+  if (stray !== undefined)
+    usageError(`${stray} belongs to --host, which rolls back on your own server`, usageOf("rollback"));
   const id = args[0];
   if (!id) usageError("rollback: missing <version-id>", "rollback <version-id> [project-dir]");
   return fail(cloudNoVersions("rollback"));
