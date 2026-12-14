@@ -13,6 +13,7 @@ export type HostArgs = {
   directory?: string;
   force: boolean;
   kit?: string;
+  build?: "box" | "local";
   probePath: string;
   to?: string;
   list: boolean;
@@ -21,9 +22,13 @@ export type HostArgs = {
   verbosity: Verbosity;
 };
 
-export type GlobalsForHost = { apiUrl?: string; profile?: string; env?: string };
+export type GlobalsForHost = {
+  apiUrl?: string;
+  profile?: string;
+  env?: string;
+};
 
-const VALUES = new Set(["--host", "--kit", "--probe-path", "--to", "--account"]);
+const VALUES = new Set(["--host", "--kit", "--build", "--probe-path", "--to", "--account"]);
 /** No short flag for verbose: `-v` is `--version` everywhere, as in npm, bun and wrangler. */
 const OUTPUT_FLAGS = ["--verbose", "-q", "--quiet"];
 const FLAGS = new Set(["--force", "--list", "--no-wait", "--dry-run", ...OUTPUT_FLAGS]);
@@ -46,7 +51,7 @@ export function hasHostFlag(args: readonly string[]): boolean {
 }
 
 const ONLY_WITH_HOST = new Map([
-  ["deploy", ["--kit", "--probe-path", "--force", ...OUTPUT_FLAGS]],
+  ["deploy", ["--kit", "--build", "--probe-path", "--force", ...OUTPUT_FLAGS]],
   ["rollback", ["--to", "--list", "--force", "--probe-path", "--no-wait", ...OUTPUT_FLAGS]],
 ]);
 
@@ -74,12 +79,16 @@ export function parseHostArgs(
       values.set(name, value);
     } else if (FLAGS.has(name)) flags.add(name);
     else if (NOT_WITH_HOST.has(name))
-      return { error: `${name} cannot be used with --host: ${NOT_WITH_HOST.get(name)}` };
+      return {
+        error: `${name} cannot be used with --host: ${NOT_WITH_HOST.get(name)}`,
+      };
     else if (arg.startsWith("-")) return { error: `unknown option ${arg}` };
     else positional.push(arg);
   }
   if (positional.length > 1)
-    return { error: `${command} --host takes one project directory, not ${positional.length} arguments` };
+    return {
+      error: `${command} --host takes one project directory, not ${positional.length} arguments`,
+    };
   const clash = [
     globals.apiUrl !== undefined ? "--api-url" : undefined,
     globals.profile !== undefined ? "--profile" : undefined,
@@ -93,7 +102,9 @@ export function parseHostArgs(
   const loud = flags.has("--verbose");
   const hushed = flags.has("-q") || flags.has("--quiet");
   if (loud && hushed)
-    return { error: "--verbose and -q cannot be used together: one adds detail, the other removes it" };
+    return {
+      error: "--verbose and -q cannot be used together: one adds detail, the other removes it",
+    };
   const host = values.get("--host")!;
   try {
     checkHost(host);
@@ -103,14 +114,24 @@ export function parseHostArgs(
   }
   if (command === "deploy" && (values.has("--to") || flags.has("--list")))
     return { error: "--to and --list belong to rollback" };
-  if (command === "rollback" && (values.has("--kit") || flags.has("--dry-run")))
-    return { error: "--kit and --dry-run belong to deploy" };
+  if (command === "rollback" && (values.has("--kit") || values.has("--build") || flags.has("--dry-run")))
+    return {
+      error: "--kit, --build and --dry-run belong to deploy: a rollback relinks a release that is built already",
+    };
+  const build = values.get("--build");
+  if (build !== undefined && build !== "box" && build !== "local")
+    return { error: `--build takes box or local, not "${build}"` };
+  if (build === "box" && values.has("--kit"))
+    return {
+      error: "--build box compiles with the kit the box has, so it cannot be combined with --kit",
+    };
   return {
     command,
     host,
     directory: positional[0],
     force: flags.has("--force"),
     kit: values.get("--kit"),
+    build,
     probePath: values.get("--probe-path") ?? "/",
     to: values.get("--to"),
     list: flags.has("--list"),

@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync, rmSync } from "node:fs";
 import { isIP } from "node:net";
 import { basename, dirname, relative, resolve } from "node:path";
@@ -58,8 +58,9 @@ import { checkOptions, ENDPOINT_COMMANDS } from "./options";
 import { chooseTarget, TargetError, type Target } from "./target";
 import { BuildFailed, HostError, Reported, sshBox } from "./host-box";
 import { assetsPathForHost, hasHostFlag, hostOnlyFlag, parseHostArgs, type HostArgs } from "./host-cli";
-import { deployToHost, listOnHost, rollbackOnHost } from "./host-deploy";
+import { deployToHost, listOnHost, rollbackOnHost, type StagedProject } from "./host-deploy";
 import { createHostIo, type HostIo } from "./host-output";
+import { BUNDLE_PATH, projectBlocksBoxBuild, withBundledMain } from "./host-stage";
 import { openSsh, SshError } from "./host-ssh";
 import {
   ASSETS_ONLY_MAIN,
@@ -1809,12 +1810,15 @@ async function runHost(
       dryRun: parsed.dryRun,
       wait: !parsed.noWait,
       kit: parsed.kit,
+      build: parsed.build,
+      localOnly: projectBlocksBoxBuild({ assetsOnly: project.config.main === ASSETS_ONLY_MAIN, assets }),
       required: project.dialect === "wrangler" ? (project.config.secrets ?? []) : [],
     },
     {
       box,
       io: hostIo,
       clock,
+      stage: () => stageForBox(parsed.directory, project, assets),
       build: async (kit) => {
         const outDir = resolve(project.directory, "dist");
         // The report of `build --target sproutd` is the detail of --verbose; the status line says it was built. No "run it" line: a
@@ -1843,6 +1847,33 @@ async function runHost(
     },
   );
   return outcome.exitCode;
+}
+
+/** The project as the box compiles it: the bundle (capability rules and legacy-env scan as in a local build) and the wrangler file. */
+async function stageForBox(
+  directory: string | undefined,
+  project: Awaited<ReturnType<typeof readProjectConfig>>,
+  assets: string | undefined,
+): Promise<StagedProject> {
+  const built = await readProject(directory);
+  const root = await mkdtemp(resolve(tmpdir(), "sproutboat-box-"));
+  try {
+    const wrangler = await readFile(resolve(project.directory, project.configFile), "utf8");
+    await mkdir(resolve(root, dirname(BUNDLE_PATH)), { recursive: true });
+    await writeFile(resolve(root, BUNDLE_PATH), built.bundle.code);
+    await writeFile(resolve(root, project.configFile), withBundledMain(wrangler));
+  } catch (error) {
+    await rm(root, { recursive: true, force: true });
+    throw error;
+  }
+  return {
+    source: {
+      buildDir: root,
+      files: [project.configFile, dirname(BUNDLE_PATH)],
+      project: assets === undefined ? undefined : { dir: project.directory, paths: [assets] },
+    },
+    dispose: () => rm(root, { recursive: true, force: true }),
+  };
 }
 
 async function rollback(args: string[]) {

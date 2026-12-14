@@ -7,6 +7,8 @@ import {
   ABANDON,
   APP_STATE,
   APPS,
+  BUILD_ON_BOX,
+  CLEAN_BUILD,
   LOCK,
   PROBE,
   RELEASE_RE,
@@ -14,6 +16,7 @@ import {
   REMOVE_RELEASES,
   REQUEST,
   SET_OWNER,
+  STAGE_BUILD,
   SWITCH,
   UPLOAD,
 } from "./host-scripts";
@@ -51,6 +54,17 @@ export type BoxInfo = {
   reloadOfOne: boolean;
   daemonUp: boolean;
   missingTools: string[];
+  /** The sproutd binary the service runs, and the folder `sproutd build` stages projects in (a sibling of the install). */
+  bin?: string;
+  buildRoot?: string;
+  /** Bun and the compile kit are in the install (a serve-only install, `--no-bun`, has neither). */
+  compiler: boolean;
+  systemdRun: boolean;
+  /** The kit's Zig is in the box's cache: a first build downloads it when it is not. */
+  kitCached: boolean;
+  /** MemAvailable, and the lowest `memory.max` on the user's cgroup path, in MiB. */
+  memAvailableMiB?: number;
+  memLimitMiB?: number;
 };
 
 export type AppState = {
@@ -68,7 +82,12 @@ export type AppState = {
 
 export type ReloadResult = "deployed" | "unchanged" | "refused" | "rolled_back";
 
-export type ReloadRow = { id: string; version?: string; result: ReloadResult; reason?: string };
+export type ReloadRow = {
+  id: string;
+  version?: string;
+  result: ReloadResult;
+  reason?: string;
+};
 
 export type AppRow = {
   id: string;
@@ -80,14 +99,34 @@ export type AppRow = {
   rolledBackReason?: string;
 };
 
-export type UploadSource = {
-  /** The folder `build --target sproutd` wrote. */
+export type TarSource = {
+  /** The folder the files are taken from: what `build --target sproutd` wrote, or the staged project of a build on the box. */
   buildDir: string;
-  /** The files taken from it: module.so, the wrangler file, build.json. */
+  /** The files taken from it: module.so, the wrangler file, build.json (or the wrangler file and dist/ of a staged project). */
   files: string[];
   /** Folders taken from the project, at the same relative path (the assets directory). */
   project?: { dir: string; paths: string[] };
-  moduleSha: string;
+};
+
+export type UploadSource = TarSource & { moduleSha: string };
+
+/** What a compile on the box answered: a release in place, or why there is none. `log` is the tail of sproutd's output. */
+export type CompileResult =
+  | { status: "built"; sha: string; log: string[] }
+  | { status: "busy" }
+  | { status: "no_scope"; log: string[] }
+  | { status: "no_module"; log: string[] }
+  | { status: "changed"; log: string[] }
+  | { status: "failed"; code: number; log: string[] };
+
+export type CompileInput = {
+  name: string;
+  release: string;
+  /** The staged project folder on the box. */
+  dir: string;
+  capMiB: number;
+  /** Folders of the project that go into the release as they are. */
+  assets: string[];
 };
 
 export interface Box {
@@ -96,6 +135,12 @@ export interface Box {
   lock(name: string): Promise<{ release(): Promise<void> }>;
   appState(name: string): Promise<AppState>;
   upload(name: string, release: string, source: UploadSource): Promise<void>;
+  /** Sends the project to the build folder of the box; answers the folder. */
+  stage(name: string, release: string, source: TarSource): Promise<string>;
+  /** `sproutd build` on the box into releases/<release>, under the box-wide build lock and a memory cap. */
+  compile(input: CompileInput): Promise<CompileResult>;
+  /** Removes the build folder of the app. */
+  cleanBuild(name: string): Promise<void>;
   setOwner(name: string, owner: string): Promise<void>;
   /** Points `current` at the release; answers the release it pointed at before, when there was one. */
   switchTo(name: string, release: string): Promise<string | undefined>;
@@ -132,7 +177,16 @@ export function loopbackOf(listen: string | undefined): { host: string; port: nu
   const match = /^(.*):(\d{1,5})$/.exec(listen ?? "");
   if (match === null) return undefined;
   const bound = match[1]!.replace(/^\[|\]$/g, "");
-  return { host: bound === "::1" ? "[::1]" : "127.0.0.1", port: Number(match[2]) };
+  return {
+    host: bound === "::1" ? "[::1]" : "127.0.0.1",
+    port: Number(match[2]),
+  };
+}
+
+/** A size the probe printed, in MiB; undefined when it printed none. `unit` is how many of its units make a MiB. */
+function mebibytes(value: string | undefined, unit: number): number | undefined {
+  const number = Number(value);
+  return value === undefined || value === "" || !Number.isFinite(number) ? undefined : Math.floor(number / unit);
 }
 
 export function parseProbe(text: string): BoxInfo {
@@ -144,11 +198,21 @@ export function parseProbe(text: string): BoxInfo {
     reloadOfOne: false,
     daemonUp: false,
     missingTools: ["curl", "flock", "tar", "sha256sum"].filter((tool) => found.get(`has_${tool}`) === "0"),
+    compiler: false,
+    systemdRun: false,
+    kitCached: false,
   };
   if (!info.installed) return info;
   info.version = found.get("version") || undefined;
   info.apps = found.get("apps") || undefined;
   info.state = found.get("state") || undefined;
+  info.bin = found.get("bin") || undefined;
+  info.buildRoot = found.get("build_root") || undefined;
+  info.compiler = found.get("compiler") === "1";
+  info.systemdRun = found.get("systemd_run") === "1";
+  info.kitCached = found.get("kit_cache") === "1";
+  info.memAvailableMiB = mebibytes(found.get("mem_available_kib"), 1024);
+  info.memLimitMiB = mebibytes(found.get("mem_max"), 1024 * 1024);
   const status = json(found.get("status_body"));
   const object = status === undefined ? undefined : jsonObject(status);
   info.daemonUp = found.get("status_code") === "200" && object !== undefined;
@@ -217,6 +281,31 @@ export function parseApps(text: string): AppRow[] {
   return rows;
 }
 
+export function parseCompile(text: string): CompileResult {
+  const log = text
+    .split("\n")
+    .filter((line) => line.startsWith("log="))
+    .map((line) => line.slice(4));
+  const found = keyValues(text);
+  const code = Number(found.get("exit"));
+  switch (found.get("build")) {
+    case "ok":
+      return { status: "built", sha: found.get("sha") ?? "", log };
+    case "busy":
+      return { status: "busy" };
+    case "noscope":
+      return { status: "no_scope", log };
+    case "nomodule":
+      return { status: "no_module", log };
+    case "changed":
+      return { status: "changed", log };
+    case "failed":
+      return { status: "failed", code: Number.isInteger(code) ? code : 1, log };
+    default:
+      throw new HostError(`the build script on the box answered nothing readable: ${text.trim().slice(-300)}`);
+  }
+}
+
 async function checked(transport: Transport, script: string, args: string[], what: string, options = {}) {
   const run = await transport.run(script, args, options);
   if (run.code !== 0)
@@ -226,7 +315,10 @@ async function checked(transport: Transport, script: string, args: string[], wha
   return run.stdout;
 }
 
-export type TarStream = (source: UploadSource) => { stream: ReadableStream<Uint8Array>; done: () => Promise<void> };
+export type TarStream = (source: TarSource) => {
+  stream: ReadableStream<Uint8Array>;
+  done: () => Promise<void>;
+};
 
 /** A `tar` of the build's files (and the project's assets), streamed from the local `tar` binary. */
 export const localTar: TarStream = (source) => {
@@ -282,6 +374,39 @@ export function sshBox(transport: Transport, tar: TarStream = localTar): Box {
       const run = await transport.run(UPLOAD, [dirs().apps, name, release, source.moduleSha], { stdin: sent.stream });
       await sent.done();
       if (run.code !== 0) throw new HostError(`the upload failed on the box (exit ${run.code}): ${run.stderr.trim()}`);
+    },
+    async stage(name, release, source) {
+      if (info?.buildRoot === undefined) throw new HostError("the box did not say where it builds");
+      const sent = tar(source);
+      const run = await transport.run(STAGE_BUILD, [info.buildRoot, name, release], { stdin: sent.stream });
+      await sent.done();
+      if (run.code !== 0)
+        throw new HostError(`sending the project failed on the box (exit ${run.code}): ${run.stderr.trim()}`);
+      const dir = keyValues(run.stdout).get("dir");
+      if (dir === undefined) throw new HostError("the box did not say where it unpacked the project");
+      return dir;
+    },
+    async compile(input) {
+      if (info?.buildRoot === undefined || info.bin === undefined)
+        throw new HostError("probe the box before building on it");
+      const args = [
+        dirs().apps,
+        input.name,
+        input.release,
+        input.dir,
+        info.bin,
+        String(input.capMiB),
+        info.buildRoot,
+        ...input.assets,
+      ];
+      const run = await transport.run(BUILD_ON_BOX, args);
+      if (run.code !== 0)
+        throw new HostError(`the build script failed on the box (exit ${run.code}): ${run.stderr.trim()}`);
+      return parseCompile(run.stdout);
+    },
+    async cleanBuild(name) {
+      if (info?.buildRoot !== undefined)
+        await checked(transport, CLEAN_BUILD, [info.buildRoot, name], "cleaning the build folder");
     },
     async setOwner(name, owner) {
       await checked(transport, SET_OWNER, [dirs().apps, name, owner], "writing the owner marker");

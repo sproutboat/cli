@@ -71,7 +71,9 @@ describe("the flags of deploy --host and rollback --host", () => {
       profile: "p",
       env: "e",
     });
-    expect(all).toEqual({ error: expect.stringContaining("--api-url, --profile, --account, --env") });
+    expect(all).toEqual({
+      error: expect.stringContaining("--api-url, --profile, --account, --env"),
+    });
   });
 
   test("the Cloud and operator flags are refused with the reason, secrets included", () => {
@@ -88,7 +90,9 @@ describe("the flags of deploy --host and rollback --host", () => {
     expect(parseHostArgs("deploy", ["--host", "-oProxyCommand=x"], none)).toEqual({
       error: expect.stringContaining("not a host"),
     });
-    expect(parseHostArgs("deploy", ["--host"], none)).toEqual({ error: "--host needs a value" });
+    expect(parseHostArgs("deploy", ["--host"], none)).toEqual({
+      error: "--host needs a value",
+    });
     expect(parseHostArgs("deploy", ["--host", "me@box", "a", "b"], none)).toEqual({
       error: expect.stringContaining("one project"),
     });
@@ -98,6 +102,28 @@ describe("the flags of deploy --host and rollback --host", () => {
     expect(parseHostArgs("rollback", ["--host", "me@box", "--kit", "x"], none)).toEqual({
       error: expect.stringContaining("belong to deploy"),
     });
+  });
+
+  test("--build takes box or local, is for deploy, and box does not go with --kit", () => {
+    expect(parseHostArgs("deploy", ["--host", "me@box"], none)).toMatchObject({
+      build: undefined,
+    });
+    expect(parseHostArgs("deploy", ["--host", "me@box", "--build", "box"], none)).toMatchObject({ build: "box" });
+    expect(parseHostArgs("deploy", ["--host", "me@box", "--build=local", "--kit", "2026.12.14"], none)).toMatchObject({
+      build: "local",
+      kit: "2026.12.14",
+    });
+    expect(parseHostArgs("deploy", ["--host", "me@box", "--build", "cloud"], none)).toEqual({
+      error: '--build takes box or local, not "cloud"',
+    });
+    expect(parseHostArgs("deploy", ["--host", "me@box", "--build"], none)).toEqual({ error: "--build needs a value" });
+    expect(parseHostArgs("deploy", ["--host", "me@box", "--build", "box", "--kit", "x"], none)).toEqual({
+      error: expect.stringContaining("cannot be combined with --kit"),
+    });
+    expect(parseHostArgs("rollback", ["--host", "me@box", "--build", "box"], none)).toEqual({
+      error: expect.stringContaining("a rollback relinks a release that is built already"),
+    });
+    expect(hostOnlyFlag("deploy", ["--build", "box"])).toBe("--build");
   });
 
   test("which flags only mean something with --host", () => {
@@ -303,18 +329,27 @@ describe("the commands, as a user runs them", () => {
     writeFileSync(join(kit, "compile"), compile);
     writeFileSync(
       join(kit, "manifest.json"),
-      JSON.stringify({ version: "2026.12.22", abi: "0".repeat(64), runtime: "bun" }),
+      JSON.stringify({
+        version: "2026.12.22",
+        abi: "0".repeat(64),
+        runtime: "bun",
+      }),
     );
     answers([
       { match: "sproutd.service", stdout: PROBE_OUTPUT },
-      { match: 'echo "exists=1"', stdout: "exists=0\nreleases=\nother=0\nsecrets=API_KEY,\n" },
+      {
+        match: 'echo "exists=1"',
+        stdout: "exists=0\nreleases=\nother=0\nsecrets=API_KEY,\n",
+      },
       { match: "flock -n 9", hold: true, stdout: "HELD\n" },
     ]);
     // Piped, as here, the lines are the terminal's, with the same symbols and no escape code, whether or not NO_COLOR is set.
-    const run = await cli(["deploy", "--host", "me@box", "--kit", kit], { NO_COLOR: "" });
+    const run = await cli(["deploy", "--host", "me@box", "--kit", kit], {
+      NO_COLOR: "",
+    });
     expect(run.code).toBe(2);
     expect(run.stdout).toContain("shop → me@box (sproutd 2026.12.13.1)");
-    expect(run.stderr).toContain("✗ built            handler: needs a default export");
+    expect(run.stderr).toContain("✗ built            locally: handler: needs a default export");
     expect(run.stdout + run.stderr).not.toContain("\x1b");
     expect(run.stdout + run.stderr).not.toMatch(/\b(ok|FAIL|undo)\b/);
     // Nothing in the toolchain cache yet: the first build says it is fetching the toolchain, once, as a status line.
@@ -332,7 +367,9 @@ describe("the commands, as a user runs them", () => {
     const warm = await cli(["deploy", "--host", "me@box", "--kit", kit]);
     expect(warm.stdout).not.toContain("first build");
     rmSync(cached, { recursive: true, force: true });
-    const own = await cli(["deploy", "--host", "me@box", "--kit", kit], { SPROUTD_ZIG: "/opt/zig/zig" });
+    const own = await cli(["deploy", "--host", "me@box", "--kit", kit], {
+      SPROUTD_ZIG: "/opt/zig/zig",
+    });
     expect(own.stdout).not.toContain("first build");
     const hushed = await cli(["deploy", "--host", "me@box", "--kit", kit, "-q"]);
     expect(hushed.stdout).not.toContain("first build");

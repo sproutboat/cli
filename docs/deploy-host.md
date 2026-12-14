@@ -1,9 +1,10 @@
 # Deploying to your own server
 
-`sproutboat deploy --host user@box` builds the app on your machine and puts it on
-one Linux server that runs [sproutd](https://github.com/sproutboat/sproutd). It
-uses your own `ssh` (your config, keys and jump hosts), stores nothing, and never
-needs root. `sproutboat rollback --host user@box` goes back to the release before
+`sproutboat deploy --host user@box` builds the app on the server by default and puts it
+live on one Linux server that runs [sproutd](https://github.com/sproutboat/sproutd), like
+Sproutboat Cloud does. It uses your own `ssh` (your config, keys and jump hosts), stores
+nothing, and never needs root. When the server cannot compile, or when you ask for it, the
+build runs on your machine instead (below). `sproutboat rollback --host user@box` goes back to the release before
 the live one.
 
 `--host` exists on `deploy` and `rollback` only. `dev` has no `--host`.
@@ -25,6 +26,12 @@ glibc and systemd, a POSIX login shell, and `curl`, `tar`, `sha256sum` and `floc
 (util-linux), which a stock server has. There is no ARM release yet: an ARM box is
 refused before anything is built or copied.
 
+To build on the box, the install must include the compiler (the default; `--no-bun` makes a
+serve-only install without it), which needs `unzip` on the box when the installer unpacks
+Bun, and the first compile downloads about 455 MB of Zig, so the box needs outbound access
+for that once. It also needs `systemd-run` (any systemd box has it) and, free, about 1.5 GiB
+of memory. A box that lacks any of these builds on your machine instead.
+
 ## Deploy
 
 ```sh
@@ -36,11 +43,19 @@ In this order:
 - It connects once and checks the box: Linux x86-64, the service is installed and
   answers, it can reload one app, and which sproutd version runs.
 - It reads who owns the app (`.owner`) and takes the app's lock.
-- It builds with the sproutd kit of the box's version (`--kit <dir | version>`
-  picks another), the same build as `sproutboat build --target sproutd`.
-- It copies `releases/<time>/` (`module.so`, your wrangler file, `build.json`, and
-  the assets folder) to the app's folder over a tar stream, checks the module's
-  sha256 on the box, and renames the release into place.
+- It decides where to build (below): on the box, or here.
+- On the box: it bundles your handler here, sends the project (the bundle, your wrangler
+  file with `main` pointing at it, and the assets folder) to `<sproutd folder>/builds/<name>/`
+  outside the apps folder, and runs `sproutd build` there with the box's own Bun and kit.
+  The compile runs under `systemd-run --user --scope -p MemoryMax=<cap>` and holds a
+  box-wide build lock, so two apps never compile at once. It writes `releases/<time>.tmp`,
+  and the CLI copies the assets in, checks `module.so`'s sha256 again and renames the
+  folder to `releases/<time>`. The build folder is removed on every way out.
+- Here: it builds with the sproutd kit of the box's version (`--kit <dir | version>`
+  picks another), the same build as `sproutboat build --target sproutd`, copies
+  `releases/<time>/` (`module.so`, your wrangler file, `build.json`, and the assets
+  folder) to the app's folder over a tar stream, checks the module's sha256 on the box,
+  and renames the release into place.
 - It switches the `current` link by rename and asks the daemon to reload that one
   app (`POST /reload/<name>` on the operator API).
 - It waits for the verdict. A new version that passes ends with `✓ live`. One that
@@ -55,26 +70,93 @@ itself, to the app's first route host (or `<name>.localhost`) at `--probe-path`
 app has no earlier version to go back to: if its requests fail, the CLI says so and
 exits 1 but leaves the release linked.
 
+## Where it builds: on the box or here
+
+By default the box compiles. The CLI bundles your handler with the same bundler a local
+build uses (so a dependency that reaches for a Node API fails here, as it does anywhere,
+and the box needs no `node_modules` and no registry), and `sproutd build` on the box
+turns the bundle into `module.so`.
+
+| | On the box (default) | Here |
+|---|---|---|
+| Needs on your machine | `ssh`, `tar`, the CLI | the sproutd kit (about 100 MB) and its Zig (about 455 MB) |
+| Load on the server | one compile, 3 to 13 s, about 1 GiB at its peak, the rest of the box unaffected | none, only the copy |
+| Memory the box needs | about 1.5 GiB free, and a cap for the compile | none |
+| Which kit compiles | the one that installed the box's sproutd | the kit of the box's version, downloaded here |
+
+Measured on a 4 vCPU box with sproutd 2026.12.14: a warm compile of a small app takes 3 s,
+a Hono app with KV 6 to 7 s, a 2.6 MB module 10 to 13 s, and the very first one 53 s
+because it downloads Zig. The memory peak was 0.8 to 1.0 GiB, and a running app's
+latency did not move (p99 0.5 ms before, 7.5 ms at worst during a cold compile). Large
+apps (Effect or Alchemy-sized) may need more than the 1 GiB the cap leaves a small box;
+the cap is the box's free memory minus 512 MiB, between 1 and 3 GiB. On a 1 GB server
+there is no room next to the daemon: it builds here.
+
+### How it chooses
+
+The CLI asks the box, in its one probe, whether it has the compiler (Bun and the kit
+under the sproutd install the service runs), `systemd-run`, and how much memory is free
+(`MemAvailable`, and the lowest `memory.max` on the user's cgroup path). It builds on the
+box when all are there and at least about 1.5 GiB is free. Otherwise it builds here and
+prints one line that says why:
+
+```
+! build on box     not possible: serve-only install
+```
+
+The reasons are `serve-only install`, `no systemd-run on the box`, `1.2 GiB free, needs 1.5 GiB`,
+`install layout not recognised`, `assets-only project` and `assets folder is dist/`. A compile
+that the box killed with a signal (exit 143 or 137, an out-of-memory kill) also goes on
+locally, with `! build on box     killed (exit 143), probably out of memory`.
+
+A compile that sproutd refuses (exit 1 or 2, a binding it has no engine for, a module it
+cannot compile) fails with that exit code and does not fall back: building here would
+only say the same thing a second time.
+
+### Forcing a side
+
+- `--build box` always builds on the box. It fails, and says why, when the box cannot
+  compile (nothing is staged or locked), and it does not fall back when the compile is killed.
+- `--build local` always builds here, with no warning line, on a box that could compile too.
+- `--kit <dir | version>` builds here with that kit, so it cannot be combined with `--build box`.
+
+A rollback does not build, so `rollback --host` has no `--build`: it relinks a release that
+is already on the box.
+
 ## What it prints
 
 One status line per step: a symbol, the step and a value. A deploy that works:
 
 ```
-hello → me@box (sproutd 2026.12.22)
-✓ built            7.6 s
-✓ copied           20261214T104736Z
+hello → me@box (sproutd 2026.12.14)
+✓ built            on box · 6.8 s
+✓ release          20261214T104736Z
 ✓ health check     5/5 requests ok
 ✓ live             20261214T104736Z
 ```
 
+`built` says where the build ran (`on box` or `locally`). `release` is the release the box
+built in place; a local build prints `copied` there instead, because it sends the files.
+
 A deploy that the daemon rolls back:
 
 ```
-hello → me@box (sproutd 2026.12.22)
-✓ built            7.6 s
-✓ copied           20261214T104736Z
+hello → me@box (sproutd 2026.12.14)
+✓ built            on box · 6.8 s
+✓ release          20261214T104736Z
 ✗ health check     3/3 requests failed
 ↩ rolled back      serving 20261214T104720Z
+```
+
+A box that cannot compile, so the build runs here:
+
+```
+hello → me@box (sproutd 2026.12.14)
+! build on box     not possible: serve-only install
+✓ built            locally · 7.6 s
+✓ copied           20261214T104736Z
+✓ health check     5/5 requests ok
+✓ live             20261214T104736Z
 ```
 
 The header names the app, the box and the sproutd version of the box. The marks
@@ -89,6 +171,7 @@ mean:
   requests fail (nothing earlier to go back to, so the release stays linked).
 - `-` the step was skipped (`health check` with `--no-wait`).
 - `…` a wait that would look stuck: `first build`, while the toolchain downloads.
+- `!` also means a build that fell back from the box (`build on box`).
 
 `health check` counts the CLI's own requests (up to 5), and the daemon's judgment
 shows up in the same line: `3/3 requests failed` means the daemon rolled the
@@ -98,9 +181,11 @@ serves the same module.
 Two flags change how much is printed:
 
 - `--verbose` (no short flag) adds the detail: the box and its system, the app and its
-  releases, the build report (the kit path, the folder and files, the module's size
-  and sha256, and the note that the first compile downloads about 455 MB of Zig),
-  the files copied, the probe's address, and what the daemon said in its own words.
+  releases, where the build runs and the memory cap, the build report (on the box: the
+  build folder, the tail of sproutd's output and the module's sha256; here: the kit path,
+  the folder and files, the module's size and sha256, and the note that the first compile
+  downloads about 455 MB of Zig), the files copied, the probe's address, and what the
+  daemon said in its own words.
 - `-q` (`--quiet`) prints only errors and the last line: `✓ live`, or the `✗`
   and `↩` lines when it failed.
 
@@ -108,30 +193,32 @@ Two flags change how much is printed:
 npm, bun and wrangler, so `deploy --host me@box -v` prints the version and deploys nothing.
 
 The first build with a kit version downloads its toolchain (about 455 MB of Zig), which
-takes minutes. Then one more line says so, so the wait does not look stuck:
+takes from seconds to minutes. Then one more line says so, so the wait does not look stuck:
 
 ```
-hello → me@box (sproutd 2026.12.22)
+hello → me@box (sproutd 2026.12.14)
 … first build      downloading the toolchain
-✓ built            104.2 s
+✓ built            on box · 53.4 s
 ```
 
-It prints only when a download happens (the kit itself, or its Zig, is not in the cache
-yet, and `SPROUTD_ZIG` is not set), and `-q` leaves it out. The size and the kit
-path are in `--verbose`.
+On the box it prints when the box's Zig cache (`~/.cache/sproutd`) has no kit yet; here, when
+the kit or its Zig is not in the cache and `SPROUTD_ZIG` is not set. `-q` leaves it out. The
+size and the kit path are in `--verbose`.
 
 The text and the symbols are the same on a terminal and when the output is piped or
 logged. The colour is not: it is on for a terminal only, and `NO_COLOR` turns it off
 there too, so a piped line is the terminal line without escape codes. Failures, warnings and the lines that explain them go to stderr, the rest to stdout.
 The exit codes do not depend on the flags: 0 when the new version serves, 1 when it
-was rolled back or fails, 2 when the build was refused or the command line is wrong.
+was rolled back or fails, 2 when the kit refused the module or the command line is wrong
+(a compile on the box keeps the exit code sproutd gave: 1 or 2).
 
 Other flags:
 
 - `--dry-run` checks the box, the owner and the required secrets, and builds and
   copies nothing.
 - `--force` takes over an app another tool owns (below).
-- `--kit <dir | version>` builds with another kit than the box's version. A kit of
+- `--build box|local` picks where the build runs (above).
+- `--kit <dir | version>` builds here with another kit than the box's version. A kit of
   another sproutd generation makes the daemon refuse the module.
 
 `--host` cannot be combined with `--api-url`, `--profile`, `--account`, `--env`,
@@ -160,6 +247,14 @@ the exit code is 1.
   .owner               which tool manages the app
   .deploy.lock         held with flock for the length of one ssh session
 ```
+
+A build on the box also uses `~/.local/share/sproutd/builds/` (next to the install, outside the
+apps folder, which the daemon scans): `<name>/<time>/<name>/` holds the project while it
+compiles, and `.build.lock` is the box-wide lock. Both are removed or empty when a deploy ends;
+the folder is named after the app because sproutd's compile cache keys on that name, so an
+unchanged project compiles in 0.02 s. A killed ssh session can leave the compile running
+for a moment, still holding the lock, and a leftover `releases/<time>.tmp` that the
+next deploy removes.
 
 The CLI reads these paths from the service unit and the daemon's own status, and
 passes the state directory explicitly, so a bare `sproutd status` on the box

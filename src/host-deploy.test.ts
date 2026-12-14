@@ -40,6 +40,7 @@ function setup(verbosity: Verbosity = "normal") {
     dryRun: false,
     wait: true,
     probePath: "/",
+    build: "local",
     required: [],
   };
   const deploy = async (kind: FakeBuild = "good", overrides: Partial<HostDeployInput> = {}) => {
@@ -61,7 +62,14 @@ function setup(verbosity: Verbosity = "normal") {
   const rollback = async (overrides: { to?: string; force?: boolean } = {}) => {
     await clock.sleep(60_000);
     return rollbackOnHost(
-      { host: input.host, name: input.name, force: false, wait: true, probePath: "/", ...overrides },
+      {
+        host: input.host,
+        name: input.name,
+        force: false,
+        wait: true,
+        probePath: "/",
+        ...overrides,
+      },
       { box, io, clock },
     );
   };
@@ -286,7 +294,10 @@ describe("deploy", () => {
 
   test("--dry-run checks the box and the secrets, builds and copies nothing, and leaves no folder", async () => {
     const { box, deploy, builds, lines } = setup();
-    const outcome = await deploy("good", { dryRun: true, required: ["MISSING"] });
+    const outcome = await deploy("good", {
+      dryRun: true,
+      required: ["MISSING"],
+    });
     expect(outcome.status).toBe("dry_run");
     expect(builds).toEqual([]);
     expect(kinds(box)).not.toContain("upload");
@@ -325,7 +336,11 @@ describe("rollback", () => {
     const first = await deploy();
     await deploy();
     const outcome = await rollback();
-    expect(outcome).toMatchObject({ status: "deployed", exitCode: 0, release: first.release });
+    expect(outcome).toMatchObject({
+      status: "deployed",
+      exitCode: 0,
+      release: first.release,
+    });
     expect(box.current).toBe(first.release);
     expect(lines.slice(-3)).toEqual([
       `✓ relinked         ${first.release}`,
@@ -425,9 +440,15 @@ describe("the small rules", () => {
   });
 
   test("the probe goes to the first route host with its prefix, or to name.localhost", () => {
-    expect(probeTarget(undefined, "shop", "/")).toEqual({ host: "shop.localhost", path: "/" });
+    expect(probeTarget(undefined, "shop", "/")).toEqual({
+      host: "shop.localhost",
+      path: "/",
+    });
     const app = { id: "shop", probation: false, hosts: ["shop.example.com"] };
-    expect(probeTarget(app, "shop", "/health")).toEqual({ host: "shop.example.com", path: "/health" });
+    expect(probeTarget(app, "shop", "/health")).toEqual({
+      host: "shop.example.com",
+      path: "/health",
+    });
     expect(probeTarget({ ...app, hosts: ["example.com/api/"] }, "shop", "/health")).toEqual({
       host: "example.com",
       path: "/api/health",
@@ -457,7 +478,7 @@ describe("what it prints", () => {
     const [live] = out.first!.slice(-1);
     expect(out.first).toEqual([
       "app → me@box (sproutd 2026.12.20)",
-      "✓ built            0.0 s",
+      "✓ built            locally · 0.0 s",
       expect.stringMatching(/^✓ copied {11}\d{8}T\d{6}Z$/),
       "✓ health check     5/5 requests ok",
       live!,
@@ -465,7 +486,7 @@ describe("what it prints", () => {
     expect(live).toMatch(/^✓ live {13}\d{8}T\d{6}Z$/);
     expect(out.rolledBack).toEqual([
       "app → me@box (sproutd 2026.12.20)",
-      "✓ built            0.0 s",
+      "✓ built            locally · 0.0 s",
       expect.stringMatching(/^✓ copied {11}\d{8}T\d{6}Z$/),
       "✗ health check     3/3 requests failed",
       expect.stringMatching(/^↩ rolled back {6}serving \d{8}T\d{6}Z$/),
@@ -536,7 +557,16 @@ describe("what it prints", () => {
     const { box, io, clock, lines } = setup("normal");
     const run = (error: BuildFailed) =>
       deployToHost(
-        { host: "me@box", name: "app", force: false, dryRun: false, wait: true, probePath: "/", required: [] },
+        {
+          host: "me@box",
+          name: "app",
+          force: false,
+          dryRun: false,
+          wait: true,
+          probePath: "/",
+          build: "local",
+          required: [],
+        },
         {
           box,
           io,
@@ -551,7 +581,7 @@ describe("what it prints", () => {
     await expect(failure).rejects.toHaveProperty("exitCode", 2);
     expect(lines).toEqual([
       "app → me@box (sproutd 2026.12.20)",
-      "✗ built            handler: needs a default export",
+      "✗ built            locally: handler: needs a default export",
       "  bindings: no such binding",
     ]);
     expect(box.calls).not.toContain("upload");

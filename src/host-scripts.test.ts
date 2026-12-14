@@ -14,7 +14,19 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseAppState } from "./host-box";
-import { ABANDON, APP_STATE, LOCK, REMOVE_RELEASES, SET_OWNER, SWITCH, UPLOAD } from "./host-scripts";
+import { parseCompile } from "./host-box";
+import {
+  ABANDON,
+  APP_STATE,
+  BUILD_ON_BOX,
+  CLEAN_BUILD,
+  LOCK,
+  REMOVE_RELEASES,
+  SET_OWNER,
+  STAGE_BUILD,
+  SWITCH,
+  UPLOAD,
+} from "./host-scripts";
 
 // These run the real scripts with `sh` against a temp folder. They need what a box has (GNU mv -T, flock, sha256sum).
 const linux = process.platform === "linux";
@@ -199,5 +211,134 @@ describe("the lock", () => {
     a.proc.stdin.end();
     b.proc.stdin.end();
     await Promise.all([a.proc.exited, b.proc.exited]);
+  });
+});
+
+describe("a build on the box", () => {
+  const TS = "20261214T100000Z";
+  let root: string;
+  let bin: string;
+  beforeEach(() => {
+    root = join(apps, "builds");
+    bin = join(apps, "bin");
+    mkdirSync(bin);
+  });
+
+  /** A stand-in for `systemd-run --user --scope -p X`: drops its own options and runs the command, like a scope that started. */
+  const shim = (name: string, body: string) => {
+    writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  };
+  const scope = () =>
+    shim(
+      "systemd-run",
+      'while :; do case $1 in --user|--scope|--quiet) shift ;; -p) shift 2 ;; *) break ;; esac; done\nexec "$@"',
+    );
+  const sproutd = (body: string) => {
+    const path = join(apps, "sproutd");
+    writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    return path;
+  };
+  /** What `sproutd build DIR --out OUT` writes on success: module.so, the wrangler file and build.json, in OUT. */
+  const OK =
+    'out=$4; mkdir -p "$out"; echo module > "$out/module.so"; echo "{}" > "$out/build.json"; echo "sproutd: compiled app in 1 s" >&2';
+
+  const stage = () => {
+    const from = mkdtempSync(join(tmpdir(), "sb-stage-"));
+    mkdirSync(join(from, "dist"));
+    writeFileSync(join(from, "wrangler.jsonc"), "{}");
+    writeFileSync(join(from, "dist", "worker.js"), "export default {}");
+    const tar = Bun.spawnSync(["tar", "-cf", "-", "-C", from, "wrangler.jsonc", "dist"], { stdout: "pipe" });
+    rmSync(from, { recursive: true, force: true });
+    const run = sh(STAGE_BUILD, [root, "app", TS], new Uint8Array(tar.stdout));
+    expect(run.code).toBe(0);
+    return run.stdout.trim().replace("dir=", "");
+  };
+  const build = (dir: string, command: string, ...assets: string[]) => {
+    const run = Bun.spawnSync(
+      ["sh", "-c", BUILD_ON_BOX, "sh", apps, "app", TS, dir, command, "1024", root, ...assets],
+      {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      },
+    );
+    return { code: run.exitCode, stdout: run.stdout.toString(), stderr: run.stderr.toString() };
+  };
+  const releases = () => readdirSync(join(apps, "app", "releases")).sort();
+
+  test_("the project is unpacked into <root>/NAME/TS/NAME, owner-only, and an earlier build of the app is gone", () => {
+    mkdirSync(join(root, "app", "20200101T000000Z"), { recursive: true });
+    const dir = stage();
+    expect(dir).toBe(join(root, "app", TS, "app"));
+    expect(readdirSync(dir).sort()).toEqual(["dist", "wrangler.jsonc"]);
+    expect(readdirSync(join(root, "app"))).toEqual([TS]);
+    expect(lstatSync(dir).mode & 0o077).toBe(0);
+  });
+
+  test_(
+    "a compile that works: the assets are copied in, the folder is renamed into place and the sha256 is printed",
+    () => {
+      scope();
+      const dir = stage();
+      mkdirSync(join(dir, "static", "img"), { recursive: true });
+      writeFileSync(join(dir, "static", "img", "a.txt"), "asset");
+      const run = build(dir, sproutd(OK), "static/img");
+      expect(run.code).toBe(0);
+      expect(parseCompile(run.stdout)).toEqual({
+        status: "built",
+        sha: new Bun.CryptoHasher("sha256").update("module\n").digest("hex"),
+        log: ["sproutd: compiled app in 1 s"],
+      });
+      expect(releases()).toEqual([TS]);
+      expect(readFileSync(join(apps, "app", "releases", TS, "static", "img", "a.txt"), "utf8")).toBe("asset");
+      expect(lstatSync(join(apps, "app", "releases", TS)).mode & 0o077).toBe(0);
+    },
+  );
+
+  test_("a compile that exits 2 or is killed leaves no release and no .tmp, and says which", () => {
+    scope();
+    const dir = stage();
+    const refused = build(dir, sproutd("echo 'refused: kv' >&2; exit 2"));
+    expect(parseCompile(refused.stdout)).toEqual({ status: "failed", code: 2, log: ["refused: kv"] });
+    const killed = build(dir, sproutd("kill -9 $$"));
+    expect(parseCompile(killed.stdout)).toMatchObject({ status: "failed", code: 137 });
+    expect(releases()).toEqual([]);
+  });
+
+  test_("a compile that exits 0 and writes no module is not a release", () => {
+    scope();
+    const run = build(stage(), sproutd("mkdir -p $4"));
+    expect(parseCompile(run.stdout)).toMatchObject({ status: "no_module" });
+    expect(releases()).toEqual([]);
+  });
+
+  test_("a scope that cannot start is told apart from a compile that failed", () => {
+    shim("systemd-run", 'echo "Failed to connect to user scope bus" >&2; exit 1');
+    const run = build(stage(), sproutd(OK));
+    expect(parseCompile(run.stdout)).toEqual({ status: "no_scope", log: ["Failed to connect to user scope bus"] });
+    expect(releases()).toEqual([]);
+  });
+
+  test_("a box-wide build lock that does not free up is busy", () => {
+    scope();
+    shim("flock", "exit 1");
+    expect(parseCompile(build(stage(), sproutd(OK)).stdout)).toEqual({ status: "busy" });
+  });
+
+  test_("an asset path that leaves the project is refused before anything runs", () => {
+    scope();
+    const run = build(stage(), sproutd(OK), "../etc");
+    expect(run.code).toBe(64);
+    expect(run.stdout).toBe("");
+  });
+
+  test_("the leftovers of an earlier killed build are removed, and the clean-up removes the build folder", () => {
+    scope();
+    mkdirSync(join(apps, "app", "releases", "20200101T000000Z.tmp"), { recursive: true });
+    const dir = stage();
+    build(dir, sproutd(OK));
+    expect(releases()).toEqual([TS]);
+    expect(sh(CLEAN_BUILD, [root, "app"]).stdout).toContain("cleaned");
+    expect(existsSync(join(root, "app"))).toBe(false);
   });
 });

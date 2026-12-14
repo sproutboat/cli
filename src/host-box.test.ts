@@ -2,7 +2,16 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HostError, loopbackOf, parseAppState, parseApps, parseProbe, parseReloadRow, sshBox } from "./host-box";
+import {
+  HostError,
+  loopbackOf,
+  parseAppState,
+  parseApps,
+  parseCompile,
+  parseProbe,
+  parseReloadRow,
+  sshBox,
+} from "./host-box";
 import { FAKE_SSH, PROBE_OUTPUT } from "./host-fake";
 import { checkHost, openSsh, remoteCommand, shellQuote, sshFailure, SshError } from "./host-ssh";
 
@@ -18,7 +27,52 @@ describe("what the box says about itself", () => {
       reloadOfOne: true,
       daemonUp: true,
       missingTools: [],
+      bin: "/home/user/.local/share/sproutd/current/daemon/bin/sproutd",
+      buildRoot: "/home/user/.local/share/sproutd/builds",
+      compiler: true,
+      systemdRun: true,
+      kitCached: false,
+      memAvailableMiB: 6925,
+      memLimitMiB: 7423,
     });
+  });
+
+  test("a serve-only install has no compiler; a box with no cgroup limit or no systemd-run says so", () => {
+    const serveOnly = PROBE_OUTPUT.replace("compiler=1", "compiler=0").replace("systemd_run=1", "systemd_run=0");
+    expect(parseProbe(serveOnly)).toMatchObject({
+      compiler: false,
+      systemdRun: false,
+    });
+    expect(parseProbe(PROBE_OUTPUT.replace("mem_max=7783579648", "mem_max=")).memLimitMiB).toBeUndefined();
+    expect(parseProbe(PROBE_OUTPUT.replace("kit_cache=0", "kit_cache=1")).kitCached).toBe(true);
+    expect(parseProbe("uname=Linux x86_64\nhas_curl=1\ninstalled=0\n")).toMatchObject({
+      compiler: false,
+      kitCached: false,
+    });
+  });
+
+  test("the compile's answer: built, each way it ends without a release, and the tail of sproutd's output", () => {
+    expect(parseCompile("exit=0\nsha=abc\nbuild=ok\nlog=sproutd: compiled app in 7 s\nlog=sproutd: app -> /x")).toEqual(
+      {
+        status: "built",
+        sha: "abc",
+        log: ["sproutd: compiled app in 7 s", "sproutd: app -> /x"],
+      },
+    );
+    expect(parseCompile("exit=2\nbuild=failed\nlog=refused: kv")).toEqual({
+      status: "failed",
+      code: 2,
+      log: ["refused: kv"],
+    });
+    expect(parseCompile("build=busy")).toEqual({ status: "busy" });
+    expect(parseCompile("build=noscope\nlog=Failed to connect to bus")).toMatchObject({ status: "no_scope" });
+    expect(parseCompile("exit=0\nbuild=nomodule")).toMatchObject({
+      status: "no_module",
+    });
+    expect(parseCompile("exit=0\nbuild=changed")).toMatchObject({
+      status: "changed",
+    });
+    expect(() => parseCompile("garbage")).toThrow("answered nothing readable");
   });
 
   test("an older daemon has no POST /reload/ID: its answer names the route", () => {
@@ -26,7 +80,10 @@ describe("what the box says about itself", () => {
       /reload_body=.*/,
       'reload_body={"error":"no such route (GET /status, GET /apps, GET /logs/ID, GET /tail/ID, POST /reload)"}',
     );
-    expect(parseProbe(old)).toMatchObject({ daemonUp: true, reloadOfOne: false });
+    expect(parseProbe(old)).toMatchObject({
+      daemonUp: true,
+      reloadOfOne: false,
+    });
   });
 
   test("a daemon that does not answer, a box with no service, an ARM box and missing tools", () => {
@@ -34,9 +91,15 @@ describe("what the box says about itself", () => {
       /status_body=.*/,
       "status_body=",
     );
-    expect(parseProbe(down)).toMatchObject({ daemonUp: false, reloadOfOne: false });
+    expect(parseProbe(down)).toMatchObject({
+      daemonUp: false,
+      reloadOfOne: false,
+    });
     expect(parseProbe("uname=Linux x86_64\nhas_curl=1\ninstalled=0\n")).toMatchObject({ installed: false });
-    expect(parseProbe("uname=Linux aarch64\n")).toMatchObject({ system: "Linux aarch64", installed: false });
+    expect(parseProbe("uname=Linux aarch64\n")).toMatchObject({
+      system: "Linux aarch64",
+      installed: false,
+    });
     expect(parseProbe(PROBE_OUTPUT.replace("has_flock=1", "has_flock=0")).missingTools).toEqual(["flock"]);
   });
 
@@ -46,8 +109,14 @@ describe("what the box says about itself", () => {
   });
 
   test("where a request goes: loopback, whatever the daemon is bound to", () => {
-    expect(loopbackOf("127.0.0.1:8787")).toEqual({ host: "127.0.0.1", port: 8787 });
-    expect(loopbackOf("0.0.0.0:8080")).toEqual({ host: "127.0.0.1", port: 8080 });
+    expect(loopbackOf("127.0.0.1:8787")).toEqual({
+      host: "127.0.0.1",
+      port: 8787,
+    });
+    expect(loopbackOf("0.0.0.0:8080")).toEqual({
+      host: "127.0.0.1",
+      port: 8080,
+    });
     expect(loopbackOf("*:80")).toEqual({ host: "127.0.0.1", port: 80 });
     expect(loopbackOf("[::1]:8787")).toEqual({ host: "[::1]", port: 8787 });
     expect(loopbackOf("nonsense")).toBeUndefined();
@@ -73,7 +142,11 @@ describe("what the box says about itself", () => {
       foreign: true,
       secrets: ["API_KEY", "TOKEN"],
     });
-    expect(parseAppState("exists=0")).toMatchObject({ exists: false, releases: [], secrets: [] });
+    expect(parseAppState("exists=0")).toMatchObject({
+      exists: false,
+      releases: [],
+      secrets: [],
+    });
     expect(parseAppState("exists=1\ncurrent=../../etc\nreleases=../x,20261213T090000Z").current).toBeUndefined();
     expect(parseAppState("exists=1\nreleases=../x,20261213T090000Z").releases).toEqual(["20261213T090000Z"]);
   });
@@ -82,7 +155,12 @@ describe("what the box says about itself", () => {
     const row = parseReloadRow(
       'code=200\nbody={"ok":true,"id":"hello","version":"1a2b3c4d5e6f7a8b","result":"deployed","reason":null}',
     );
-    expect(row).toEqual({ id: "hello", version: "1a2b3c4d5e6f7a8b", result: "deployed", reason: undefined });
+    expect(row).toEqual({
+      id: "hello",
+      version: "1a2b3c4d5e6f7a8b",
+      result: "deployed",
+      reason: undefined,
+    });
     expect(parseReloadRow('code=200\nbody={"id":"h","result":"rolled_back","reason":"3 failures"}')).toMatchObject({
       result: "rolled_back",
       reason: "3 failures",
@@ -106,7 +184,11 @@ describe("what the box says about itself", () => {
       rolledBackVersion: "bbbb",
       rolledBackReason: "boom",
     });
-    expect(rows[1]).toMatchObject({ id: "quiet", rolledBackAt: undefined, rolledBackVersion: undefined });
+    expect(rows[1]).toMatchObject({
+      id: "quiet",
+      rolledBackAt: undefined,
+      rolledBackVersion: undefined,
+    });
     expect(() => parseApps("code=500\nbody=oops")).toThrow("not JSON");
   });
 });
@@ -174,7 +256,11 @@ describe("the transport over the user's ssh", () => {
     const transport = await openSsh("me@box", { ssh: fakeSsh() });
     const run = await transport.run("echo uname -s", ["x y"]);
     await transport.close();
-    expect(run).toEqual({ code: 0, stdout: "uname=Linux x86_64\n", stderr: "" });
+    expect(run).toEqual({
+      code: 0,
+      stdout: "uname=Linux x86_64\n",
+      stderr: "",
+    });
     const [master, command, exit] = logged();
     expect(master!.slice(0, 3)).toEqual(["-M", "-N", "-S"]);
     expect(master).toContain("ControlPersist=120");
@@ -254,17 +340,96 @@ describe("the transport over the user's ssh", () => {
     );
   });
 
-  test("a failed upload says what the box said", async () => {
-    const build = join(dir, "build");
+  test("a build on the box: the project goes up as a tar into the build folder, then one script compiles it", async () => {
+    const stage = join(dir, "stage");
+    mkdirSync(join(stage, "dist"), { recursive: true });
+    writeFileSync(join(stage, "wrangler.jsonc"), "{}");
+    writeFileSync(join(stage, "dist", "worker.js"), "export default {}");
+    const saved = join(dir, "stage.tar");
     answers([
       { match: "sproutd.service", stdout: PROBE_OUTPUT },
-      { match: "tar -xf -", code: 65, stderr: "module.so changed in transit\n" },
+      {
+        match: 'rm -rf "$1/$2"\nd=$1/$2/$3/$2',
+        saveStdin: saved,
+        stdout: "dir=/b/app/ts/app\n",
+      },
+      {
+        match: "systemd-run --user --scope",
+        stdout: "exit=0\nsha=ab\nbuild=ok\nlog=done\n",
+      },
+      { match: "echo cleaned", stdout: "cleaned\n" },
+    ]);
+    const transport = await openSsh("box", { ssh: fakeSsh(), sharing: false });
+    const box = sshBox(transport);
+    await box.probe();
+    const where = await box.stage("app", "20261214T100000Z", {
+      buildDir: stage,
+      files: ["wrangler.jsonc", "dist"],
+    });
+    expect(where).toBe("/b/app/ts/app");
+    const names = Bun.spawnSync(["tar", "-tf", saved]).stdout.toString().split("\n").filter(Boolean);
+    expect(names).toContain("dist/worker.js");
+    const result = await box.compile({
+      name: "app",
+      release: "20261214T100000Z",
+      dir: where,
+      capMiB: 2048,
+      assets: ["public"],
+    });
+    expect(result).toEqual({ status: "built", sha: "ab", log: ["done"] });
+    await box.cleanBuild("app");
+    await transport.close();
+    const compile = logged()
+      .find((line) => line.at(-1)?.includes("--scope"))!
+      .at(-1)!;
+    expect(compile).toContain(
+      `'/home/user/.local/share/sproutd/apps' 'app' '20261214T100000Z' '/b/app/ts/app' '/home/user/.local/share/sproutd/current/daemon/bin/sproutd' '2048' '/home/user/.local/share/sproutd/builds' 'public'`,
+    );
+  });
+
+  test("a build script that fails on the box says what it printed", async () => {
+    answers([
+      { match: "sproutd.service", stdout: PROBE_OUTPUT },
+      {
+        match: "systemd-run --user --scope",
+        code: 70,
+        stderr: "cannot lock\n",
+      },
     ]);
     const transport = await openSsh("box", { ssh: fakeSsh(), sharing: false });
     const box = sshBox(transport);
     await box.probe();
     await expect(
-      box.upload("hello", "20261213T100000Z", { buildDir: build, files: ["module.so"], moduleSha: "00" }),
+      box.compile({
+        name: "app",
+        release: "r",
+        dir: "/d",
+        capMiB: 1024,
+        assets: [],
+      }),
+    ).rejects.toThrow("the build script failed on the box (exit 70): cannot lock");
+    await transport.close();
+  });
+
+  test("a failed upload says what the box said", async () => {
+    const build = join(dir, "build");
+    answers([
+      { match: "sproutd.service", stdout: PROBE_OUTPUT },
+      {
+        match: "tar -xf -",
+        code: 65,
+        stderr: "module.so changed in transit\n",
+      },
+    ]);
+    const transport = await openSsh("box", { ssh: fakeSsh(), sharing: false });
+    const box = sshBox(transport);
+    await box.probe();
+    await expect(
+      box.upload("hello", "20261213T100000Z", {
+        buildDir: build,
+        files: ["module.so"],
+        moduleSha: "00",
+      }),
     ).rejects.toThrow("the upload failed on the box (exit 65): module.so changed in transit");
     await transport.close();
   });
