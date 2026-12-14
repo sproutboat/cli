@@ -1,6 +1,6 @@
-// Release guard: `bun tools/verify-darwin-binary.ts [--integrity=require|report] <arm64|x64> <path>` checks a Linux-built darwin binary: the
-// Mach-O CPU type and a parsing code signature always block; the CodeDirectory page hashes matching the file block unless `report`.
-// Same hash check as `codesign --verify` on an ad-hoc signature (not `rcodesign verify`, which rejects those); no chain or notarization.
+// Release guard: `bun tools/verify-darwin-binary.ts <arm64|x64> <path>` exits 1 unless a Linux-built darwin binary has the right Mach-O CPU
+// type and an intact code signature (parses, every page hash matches the file, ends both __LINKEDIT and the file). It is the hash check
+// of `codesign --verify` on an ad-hoc signature (`rcodesign verify` rejects those); no chain, no notarization.
 import { createHash } from "node:crypto";
 import { open } from "node:fs/promises";
 
@@ -8,6 +8,7 @@ export type Arch = "arm64" | "x64";
 
 const MH_MAGIC_64 = 0xfeedfacf; // little-endian 64-bit Mach-O
 const CPU_TYPE = { arm64: 0x0100000c, x64: 0x01000007 } satisfies Record<Arch, number>;
+const LC_SEGMENT_64 = 0x19;
 const LC_CODE_SIGNATURE = 0x1d;
 const CSMAGIC_EMBEDDED_SIGNATURE = 0xfade0cc0;
 const CSMAGIC_CODEDIRECTORY = 0xfade0c02;
@@ -52,10 +53,18 @@ export async function verifyDarwinBinary(path: string, arch: Arch): Promise<Sign
 
     let dataoff = -1;
     let datasize = 0;
+    let linkedit: { fileoff: number; filesize: number; vmsize: number } | undefined;
     for (let offset = 0, i = 0; i < ncmds; i++) {
       const cmd = loadCommands.readUInt32LE(offset);
       const cmdsize = loadCommands.readUInt32LE(offset + 4);
       if (cmdsize < 8) throw new Error("malformed load command");
+      if (cmd === LC_SEGMENT_64 && loadCommands.toString("latin1", offset + 8, offset + 18) === "__LINKEDIT") {
+        linkedit = {
+          vmsize: Number(loadCommands.readBigUInt64LE(offset + 32)),
+          fileoff: Number(loadCommands.readBigUInt64LE(offset + 40)),
+          filesize: Number(loadCommands.readBigUInt64LE(offset + 48)),
+        };
+      }
       if (cmd === LC_CODE_SIGNATURE) {
         dataoff = loadCommands.readUInt32LE(offset + 8);
         datasize = loadCommands.readUInt32LE(offset + 12);
@@ -129,6 +138,18 @@ export async function verifyDarwinBinary(path: string, arch: Arch): Promise<Sign
     if (codeLimit !== dataoff)
       problems.push(`the signed range ends at ${codeLimit} but the signature starts at ${dataoff}`);
     if (bytesAfterSignature !== 0) problems.push(`${bytesAfterSignature} bytes follow the signature, unsigned`);
+    // dyld and the kernel map __LINKEDIT from the load command: it must end with the signature and fit its virtual size.
+    if (!linkedit) problems.push("there is no __LINKEDIT segment");
+    else {
+      if (linkedit.fileoff + linkedit.filesize !== dataoff + datasize)
+        problems.push(
+          `__LINKEDIT ends at ${linkedit.fileoff + linkedit.filesize} but the signature ends at ${dataoff + datasize}`,
+        );
+      if (linkedit.vmsize < linkedit.filesize)
+        problems.push(
+          `__LINKEDIT has ${linkedit.vmsize} bytes of address space for ${linkedit.filesize} bytes of file`,
+        );
+    }
     return {
       arch,
       fileSize,
@@ -147,11 +168,9 @@ export async function verifyDarwinBinary(path: string, arch: Arch): Promise<Sign
 }
 
 if (import.meta.main) {
-  const args = process.argv.slice(2);
-  const integrity = args.find((a) => a.startsWith("--integrity="))?.slice("--integrity=".length) ?? "require";
-  const [arch, path] = args.filter((a) => !a.startsWith("--"));
-  if ((arch !== "arm64" && arch !== "x64") || !path || (integrity !== "require" && integrity !== "report")) {
-    console.error("usage: bun tools/verify-darwin-binary.ts [--integrity=require|report] <arm64|x64> <path>");
+  const [arch, path, ...extra] = process.argv.slice(2);
+  if ((arch !== "arm64" && arch !== "x64") || !path || extra.length > 0) {
+    console.error("usage: bun tools/verify-darwin-binary.ts <arm64|x64> <path>");
     process.exit(2);
   }
   try {
@@ -159,7 +178,7 @@ if (import.meta.main) {
     console.log(JSON.stringify(report));
     if (report.problems.length > 0) {
       for (const problem of report.problems) console.error(`${path}: ${problem}`);
-      if (integrity === "require") process.exit(1);
+      process.exit(1);
     }
   } catch (error) {
     console.error(`${path}: ${error instanceof Error ? error.message : String(error)}`);

@@ -3,8 +3,9 @@
  * `--all`: cross-compile all four. `--target <os>-<arch>`: exactly one, as CI's darwin-x64 leg does on an arm64 runner,
  * because GitHub's only x64 macOS image routinely sits queued for half an hour.
  */
-import { chmod, copyFile, mkdir, rm } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { signDarwinAdhoc } from "../tools/sign-darwin-adhoc";
 
 type Target = { platform: "darwin" | "linux"; arch: "arm64" | "x64"; bunTarget: string };
 
@@ -53,6 +54,8 @@ async function buildOne(target: Target): Promise<void> {
     { cwd: root, stdout: "inherit", stderr: "inherit" },
   );
   if ((await child.exited) !== 0) throw new Error(`compile failed for ${target.platform}-${target.arch}`);
+  // Bun signs a darwin-arm64 executable ad hoc itself but leaves the stale Developer ID signature on darwin-x64: re-sign that one.
+  if (target.platform === "darwin" && target.arch === "x64") await writeFile(out, signDarwinAdhoc(await readFile(out)));
   await copyFile(resolve(root, "THIRD_PARTY_NOTICES.md"), resolve(packageDir, "THIRD_PARTY_NOTICES.md"));
   await chmod(out, 0o755);
 }
