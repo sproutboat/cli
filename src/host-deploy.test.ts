@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { HostError, type UploadSource } from "./host-box";
+import { BuildFailed, HostError, Reported, type UploadSource } from "./host-box";
 import {
   chooseRollbackTarget,
   compareReleases,
@@ -12,8 +12,9 @@ import {
   releasesToRemove,
   rollbackOnHost,
   type HostDeployInput,
-  type HostIo,
+  type HostOutcome,
 } from "./host-deploy";
+import { createHostIo, type Verbosity } from "./host-output";
 import { FakeBox, fakeClock, GOOD_INFO, type FakeBuild } from "./host-fake";
 
 const SOURCE: UploadSource = {
@@ -22,16 +23,15 @@ const SOURCE: UploadSource = {
   moduleSha: "ab".repeat(32),
 };
 
-function setup() {
+/** The lines a run prints, in order, with the symbols and no colour: what a terminal without NO_COLOR shows, minus the paint. */
+function setup(verbosity: Verbosity = "normal") {
   const box = new FakeBox();
   const clock = fakeClock();
   const lines: string[] = [];
-  const io: HostIo = {
-    info: (line) => lines.push(`info ${line}`),
-    ok: (line) => lines.push(`ok ${line}`),
-    warn: (line) => lines.push(`warn ${line}`),
-    fail: (line) => lines.push(`fail ${line}`),
-  };
+  const io = createHostIo(
+    { verbosity, symbols: true, color: false },
+    { out: (line) => lines.push(line), err: (line) => lines.push(line) },
+  );
   const builds: string[] = [];
   const input: HostDeployInput = {
     host: "me@box",
@@ -160,7 +160,7 @@ describe("deploy", () => {
     ]);
     expect(box.owner).toBe("cli");
     expect(box.current).toBe(outcome.release);
-    expect(lines.at(-1)).toStartWith("ok deployed v-");
+    expect(lines.at(-1)).toBe(`✓ live             ${outcome.release}`);
     expect(box.openLocks).toBe(0);
   });
 
@@ -197,8 +197,8 @@ describe("deploy", () => {
     expect(box.current).toBe(first.release);
     expect(box.serving).toBe(first.release);
     expect(box.releases.has(bad.release!)).toBe(false);
-    expect(lines.at(-1)).toStartWith("fail rolled back: 3 of the first 3 requests failed");
-    expect(lines.at(-1)).toContain(`app serves ${first.release} again`);
+    expect(lines.at(-2)).toBe("✗ health check     3/3 requests failed");
+    expect(lines.at(-1)).toBe(`↩ rolled back      serving ${first.release}`);
     expect(box.openLocks).toBe(0);
   });
 
@@ -208,7 +208,11 @@ describe("deploy", () => {
     const bad = await deploy("refused");
     expect(bad).toMatchObject({ status: "rolled_back", exitCode: 1 });
     expect(box.current).toBe(first.release);
-    expect(lines.at(-1)).toContain("the daemon refused the build: the module did not load: abi_rejected");
+    expect(lines.slice(-3)).toEqual([
+      "✗ reload           the daemon refused the module",
+      "  the module did not load: abi_rejected",
+      `↩ rolled back      serving ${first.release}`,
+    ]);
   });
 
   test("a first deploy the daemon refuses leaves no folder behind", async () => {
@@ -225,7 +229,10 @@ describe("deploy", () => {
     const outcome = await deploy("broken");
     expect(outcome).toMatchObject({ status: "failing", exitCode: 1 });
     expect(box.current).toBe(outcome.release);
-    expect(lines.at(-1)).toContain("no earlier version to go back to");
+    expect(lines.slice(-2)).toEqual([
+      "✗ health check     5/5 requests failed",
+      "! no rollback      no earlier release to go back to",
+    ]);
   });
 
   test("the same module again is unchanged, not an error", async () => {
@@ -283,7 +290,8 @@ describe("deploy", () => {
     expect(outcome.status).toBe("dry_run");
     expect(builds).toEqual([]);
     expect(kinds(box)).not.toContain("upload");
-    expect(lines.some((line) => line.startsWith("warn The following required secrets"))).toBe(true);
+    expect(lines.at(-2)).toBe("! secrets          missing MISSING");
+    expect(lines.at(-1)).toBe("✓ dry run          nothing built or copied");
     expect(box.calls).toContain("abandon");
   });
 
@@ -319,7 +327,11 @@ describe("rollback", () => {
     const outcome = await rollback();
     expect(outcome).toMatchObject({ status: "deployed", exitCode: 0, release: first.release });
     expect(box.current).toBe(first.release);
-    expect(lines.at(-1)).toStartWith(`ok rolled back to ${first.release}`);
+    expect(lines.slice(-3)).toEqual([
+      `✓ relinked         ${first.release}`,
+      "✓ health check     5/5 requests ok",
+      `✓ live             ${first.release}`,
+    ]);
   });
 
   test("--to names the release, and says what the box has when it is not there", async () => {
@@ -364,7 +376,12 @@ describe("rollback", () => {
     expect(outcome).toMatchObject({ status: "rolled_back", exitCode: 1 });
     expect(box.current).toBe(b.release);
     expect(a.release).not.toBe(b.release);
-    expect(lines.at(-1)).toStartWith("fail could not roll back to 20200101T000000Z");
+    expect(lines.slice(-4)).toEqual([
+      "✓ relinked         20200101T000000Z",
+      "✗ reload           the daemon refused the module",
+      "  the module did not load: abi_rejected",
+      `↩ restored         serving ${b.release}`,
+    ]);
   });
 
   test("--list prints the releases, oldest first, the live one marked", async () => {
@@ -373,7 +390,7 @@ describe("rollback", () => {
     const second = await deploy();
     lines.length = 0;
     expect(await listOnHost({ host: "me@box", name: "app" }, { box, io })).toEqual([first.release!, second.release!]);
-    expect(lines).toEqual([`info   ${first.release}`, `info * ${second.release}`]);
+    expect(lines).toEqual([`  ${first.release}`, `* ${second.release}`]);
   });
 });
 
@@ -415,5 +432,154 @@ describe("the small rules", () => {
       host: "example.com",
       path: "/api/health",
     });
+  });
+});
+
+describe("what it prints", () => {
+  /** A deploy, a deploy of a broken build (rolled back), a good one, and a rollback, against the same fake box. */
+  async function transcript(verbosity: Verbosity) {
+    const { deploy, rollback, lines } = setup(verbosity);
+    const marks: Record<string, string[]> = {};
+    const take = async (name: string, run: () => Promise<HostOutcome>) => {
+      lines.length = 0;
+      await run();
+      marks[name] = [...lines];
+    };
+    await take("first", () => deploy());
+    await take("rolledBack", () => deploy("broken"));
+    await take("second", () => deploy());
+    await take("rollback", () => rollback());
+    return marks;
+  }
+
+  test("the default is one status line per step, aligned, and the last line says what is live", async () => {
+    const out = await transcript("normal");
+    const [live] = out.first!.slice(-1);
+    expect(out.first).toEqual([
+      "app → me@box (sproutd 2026.12.20)",
+      "✓ built            0.0 s",
+      expect.stringMatching(/^✓ copied {11}\d{8}T\d{6}Z$/),
+      "✓ health check     5/5 requests ok",
+      live!,
+    ]);
+    expect(live).toMatch(/^✓ live {13}\d{8}T\d{6}Z$/);
+    expect(out.rolledBack).toEqual([
+      "app → me@box (sproutd 2026.12.20)",
+      "✓ built            0.0 s",
+      expect.stringMatching(/^✓ copied {11}\d{8}T\d{6}Z$/),
+      "✗ health check     3/3 requests failed",
+      expect.stringMatching(/^↩ rolled back {6}serving \d{8}T\d{6}Z$/),
+    ]);
+    expect(out.rollback).toEqual([
+      "app → me@box (sproutd 2026.12.20)",
+      expect.stringMatching(/^✓ relinked {9}\d{8}T\d{6}Z$/),
+      "✓ health check     5/5 requests ok",
+      expect.stringMatching(/^✓ live {13}\d{8}T\d{6}Z$/),
+    ]);
+  });
+
+  test("no line of the default has a sentence, a semicolon or the daemon's own wording", async () => {
+    const out = await transcript("normal");
+    for (const line of Object.values(out).flat()) {
+      expect(line).not.toContain(";");
+      expect(line).not.toContain("after the deploy");
+      expect(line).not.toContain("run it");
+      expect(line).not.toMatch(/\. /);
+    }
+  });
+
+  test("-v adds the box, the app, the copy and the probe, with the daemon's reason and the right plural", async () => {
+    const out = await transcript("verbose");
+    expect(out.first).toContain("box       me@box: sproutd 2026.12.20, Linux x86_64");
+    expect(out.first).toContain("app       app (new)");
+    expect(out.first).toContainEqual(
+      expect.stringMatching(/^copy {6}releases\/\d{8}T\d{6}Z \(module.so, wrangler.jsonc, build.json\)$/),
+    );
+    expect(out.first).toContain("probe     5 requests to app.localhost/");
+    expect(out.rolledBack).toContainEqual(expect.stringMatching(/^app {7}app \(1 release, serving /));
+    expect(out.rolledBack).toContain("daemon    3 of the first 3 requests failed, 0 s after the deploy");
+    expect(out.second).toContainEqual(expect.stringMatching(/^app {7}app \(1 release, serving /));
+    expect(out.rollback).toContainEqual(expect.stringMatching(/^from {6}\d{8}T\d{6}Z$/));
+    for (const line of Object.values(out).flat()) expect(line).not.toContain("1 releases");
+  });
+
+  test("-v keeps every status line the default has", async () => {
+    const quiet = await transcript("normal");
+    const loud = await transcript("verbose");
+    for (const name of Object.keys(quiet))
+      for (const line of quiet[name]!.filter((l) => /^[✓✗↩!-] /.test(l))) expect(loud[name]).toContain(line);
+  });
+
+  test("-q prints the errors and the last line only", async () => {
+    const out = await transcript("quiet");
+    expect(out.first).toEqual([expect.stringMatching(/^✓ live {13}\d{8}T\d{6}Z$/)]);
+    expect(out.rolledBack).toEqual([
+      "✗ health check     3/3 requests failed",
+      expect.stringMatching(/^↩ rolled back {6}serving \d{8}T\d{6}Z$/),
+    ]);
+    expect(out.rollback).toEqual([expect.stringMatching(/^✓ live {13}\d{8}T\d{6}Z$/)]);
+  });
+
+  test("-q keeps the why line of a refusal", async () => {
+    const { deploy, lines } = setup("quiet");
+    await deploy();
+    lines.length = 0;
+    await deploy("refused");
+    expect(lines).toEqual([
+      "✗ reload           the daemon refused the module",
+      "  the module did not load: abi_rejected",
+      expect.stringMatching(/^↩ rolled back {6}serving /),
+    ]);
+  });
+
+  test("a failed build is a ✗ line and the lines that say why, with the exit code the build had", async () => {
+    const { box, io, clock, lines } = setup("normal");
+    const run = (error: BuildFailed) =>
+      deployToHost(
+        { host: "me@box", name: "app", force: false, dryRun: false, wait: true, probePath: "/", required: [] },
+        {
+          box,
+          io,
+          clock,
+          build: async () => {
+            throw error;
+          },
+        },
+      );
+    const failure = run(new BuildFailed("handler: needs a default export", ["bindings: no such binding"], 2));
+    await expect(failure).rejects.toBeInstanceOf(Reported);
+    await expect(failure).rejects.toHaveProperty("exitCode", 2);
+    expect(lines).toEqual([
+      "app → me@box (sproutd 2026.12.20)",
+      "✗ built            handler: needs a default export",
+      "  bindings: no such binding",
+    ]);
+    expect(box.calls).not.toContain("upload");
+    expect(box.openLocks).toBe(0);
+  });
+
+  test("--no-wait says the health check was skipped", async () => {
+    const { deploy, lines } = setup();
+    await deploy("good", { wait: false });
+    expect(lines.slice(-2)).toEqual(["- health check     skipped", expect.stringMatching(/^✓ live {13}/)]);
+  });
+
+  test("taking over an app is a warning line and the deploy goes on", async () => {
+    const { box, deploy, lines } = setup();
+    box.exists = true;
+    box.owner = "alchemy:shop/prod/api";
+    await deploy("good", { force: true });
+    expect(lines).toContain("! takeover         from alchemy:shop/prod/api");
+  });
+
+  test("a run with one failed probe out of five keeps the version and warns", async () => {
+    const { box, deploy, lines } = setup();
+    await deploy();
+    const original = box.request.bind(box);
+    let n = 0;
+    box.request = async (host, path) => ((n += 1) === 2 ? 500 : original(host, path));
+    await deploy();
+    expect(lines).toContain("! health check     1/5 requests failed");
+    expect(lines.at(-1)).toStartWith("✓ live");
   });
 });

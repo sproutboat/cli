@@ -155,7 +155,10 @@ export class FakeBox implements Box {
     if (failed && this.probation && this.failuresSeen >= 3 && this.requestsSeen <= 5) {
       const bad = this.serving!;
       const earlier = [...this.releases.keys()].sort().filter((id) => id < bad && this.releases.get(id) !== "broken");
-      this.rolledBack = { version: this.version(bad), reason: "3 of the first 3 requests failed" };
+      this.rolledBack = {
+        version: this.version(bad),
+        reason: "3 of the first 3 requests failed, 0 s after the deploy",
+      };
       this.serving = earlier.at(-1);
       this.probation = false;
     }

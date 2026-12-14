@@ -66,7 +66,7 @@ export const COMMAND_OPTIONS = {
       "--kit",
       "--probe-path",
     ],
-    flag: ["--dry-run", "--no-wait", "--allow-legacy-env", "--force"],
+    flag: ["--dry-run", "--no-wait", "--allow-legacy-env", "--force", "-v", "--verbose", "-q", "--quiet"],
   },
   versions: {},
   deployments: {
@@ -76,7 +76,10 @@ export const COMMAND_OPTIONS = {
       tail: { value: ["--account"] },
     },
   },
-  rollback: { value: ["--host", "--to", "--probe-path"], flag: ["--list", "--force", "--no-wait"] },
+  rollback: {
+    value: ["--host", "--to", "--probe-path"],
+    flag: ["--list", "--force", "--no-wait", "-v", "--verbose", "-q", "--quiet"],
+  },
   tail: {
     value: [
       "--format",

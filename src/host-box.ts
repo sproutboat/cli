@@ -21,6 +21,24 @@ import type { Transport } from "./host-ssh";
 
 export class HostError extends Error {}
 
+/** The build failed: the short reason that goes on the `✗ built` line, the lines that explain it, and the exit code (2 when the kit refused the module). */
+export class BuildFailed extends Error {
+  constructor(
+    readonly head: string,
+    readonly details: readonly string[] = [],
+    readonly exitCode = 1,
+  ) {
+    super(head);
+  }
+}
+
+/** A failure that was already printed as status lines: the caller only exits with this code. */
+export class Reported extends Error {
+  constructor(readonly exitCode = 1) {
+    super("reported");
+  }
+}
+
 export type BoxInfo = {
   system: string;
   installed: boolean;

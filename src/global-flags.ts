@@ -1,7 +1,7 @@
 /**
  * Flags every command accepts, parsed in one place and removed from argv before a command sees it, with Wrangler's semantics
- * (-c/--config, --cwd, -e/--env, --env-file, --profile, --api-url, -v). A repeated single-value flag takes its last value.
- * Everything after a bare `--` is left alone, and `-h/--help` stays in the arguments: the command decides what to print.
+ * (-c/--config, --cwd, -e/--env, --env-file, --profile, --api-url, -v). A repeated single-value flag takes its last value;
+ * after a bare `--` nothing is read; `-h/--help` stays for the command; `-v` is `--verbose` on `deploy --host` and `rollback --host`.
  */
 import { dirname, join, resolve } from "node:path";
 import { findProjectFile, LEGACY_FILE } from "./project-config";
@@ -33,8 +33,29 @@ const VALUE_FLAGS: readonly Spec[] = [
 /** Per-command flags whose value is free text: it must never be read as a global flag (`--value -e`). */
 const FREE_TEXT_FLAGS = new Set(["--value", "--token", "--search", "--outcome", "--name", "--command"]);
 
+/** The command word of an argument list: the first argument that is neither a flag nor the value of a global flag. */
+function commandOf(argv: readonly string[]): string | undefined {
+  for (let at = 0; at < argv.length; at += 1) {
+    const arg = argv[at]!;
+    if (arg === "--") return undefined;
+    if (!arg.startsWith("-")) return arg;
+    if (!arg.includes("=") && VALUE_FLAGS.some((spec) => spec.names.includes(arg))) at += 1;
+  }
+  return undefined;
+}
+
+/** `deploy --host` and `rollback --host` take `-v` as `--verbose`. */
+function verboseV(argv: readonly string[]): boolean {
+  const command = commandOf(argv);
+  return (
+    (command === "deploy" || command === "rollback") &&
+    argv.some((arg) => arg === "--host" || arg.startsWith("--host="))
+  );
+}
+
 export function extractGlobalFlags(argv: readonly string[]): GlobalParse {
   const flags: GlobalFlags = { envFiles: [], version: false };
+  const dashV = verboseV(argv) ? undefined : "-v";
   const rest: string[] = [];
   for (let at = 0; at < argv.length; at += 1) {
     const arg = argv[at];
@@ -47,7 +68,7 @@ export function extractGlobalFlags(argv: readonly string[]): GlobalParse {
       if (at + 1 < argv.length) rest.push(argv[(at += 1)]);
       continue;
     }
-    if (arg === "-v" || arg === "--version") {
+    if (arg === dashV || arg === "--version") {
       flags.version = true;
       continue;
     }

@@ -3,7 +3,9 @@
  * box. Everything that can refuse does so before a byte is copied; everything after the switch can be undone by relinking.
  */
 import {
+  BuildFailed,
   HostError,
+  Reported,
   type AppRow,
   type AppState,
   type Box,
@@ -11,6 +13,7 @@ import {
   type ReloadRow,
   type UploadSource,
 } from "./host-box";
+import { count, shortReason, type HostIo } from "./host-output";
 
 export const KEEP_RELEASES = 5;
 export const WATCH_MS = 15_000;
@@ -18,13 +21,6 @@ const SETTLE_MS = 2_000;
 const PROBES = 5;
 export const INSTALL_LINE = "curl -fsSL https://sproutboat.com/sproutd/install.sh | sh\n  sproutd service install";
 export const OWNER = "cli";
-
-export type HostIo = {
-  info(line: string): void;
-  ok(line: string): void;
-  warn(line: string): void;
-  fail(line: string): void;
-};
 
 export type HostClock = { now(): Date; sleep(ms: number): Promise<void> };
 
@@ -132,9 +128,12 @@ export function chooseRollbackTarget(releases: readonly string[], current: strin
 export const missingSecrets = (required: readonly string[], present: readonly string[]): string[] =>
   required.filter((name) => !present.includes(name));
 
+/** `sent` and `failures` are the CLI's own probe requests; `target` is where they went. */
+type Probes = { sent: number; failures: number; target?: string };
+
 type Verdict =
-  | { kind: "ok"; unchanged: boolean; warning?: string; failing?: false }
-  | { kind: "failing"; reason: string }
+  | ({ kind: "ok"; unchanged: boolean; skipped?: boolean } & Partial<Probes>)
+  | ({ kind: "failing"; reason: string } & Probes)
   | { kind: "bad"; reason: string };
 
 export type WatchInput = { name: string; probePath: string; wait: boolean; windowMs: number };
@@ -161,7 +160,7 @@ const rolledBack = (app: AppRow | undefined, version: string | undefined): strin
 export async function judge(box: Box, clock: HostClock, row: ReloadRow, input: WatchInput): Promise<Verdict> {
   if (row.result === "unchanged") return { kind: "ok", unchanged: true };
   if (row.result !== "deployed") return { kind: "bad", reason: row.reason ?? row.result };
-  if (!input.wait) return { kind: "ok", unchanged: false };
+  if (!input.wait) return { kind: "ok", unchanged: false, skipped: true };
   const started = clock.now().getTime();
   const find = async () => (await box.apps()).find((app) => app.id === input.name);
   let app = await find();
@@ -184,13 +183,35 @@ export async function judge(box: Box, clock: HostClock, row: ReloadRow, input: W
     else await clock.sleep(500);
     app = await find();
   }
+  const probes = { sent, failures, target: `${target.host}${target.path}` };
   if (failures * 2 > sent)
     return {
       kind: "failing",
-      reason: `${failures} of ${sent} requests to ${target.host}${target.path} failed, and the daemon had no earlier version to go back to`,
+      reason: `${failures} of ${sent} requests to ${probes.target} failed, and the daemon had no earlier version to go back to`,
+      ...probes,
     };
-  if (failures > 0) return { kind: "ok", unchanged: false, warning: `${failures} of ${sent} probe requests failed` };
-  return { kind: "ok", unchanged: false };
+  return { kind: "ok", unchanged: false, ...probes };
+}
+
+/** The health check line of a verdict that kept the new version: how many of the CLI's own requests went through. */
+function healthCheck(io: HostIo, verdict: Verdict & { kind: "ok" }): void {
+  if (verdict.skipped) return io.step("skip", "health check", "skipped");
+  if (verdict.sent === undefined || verdict.failures === undefined) return;
+  const bad = verdict.failures;
+  if (verdict.target !== undefined) io.detail(`probe     ${verdict.sent} requests to ${verdict.target}`);
+  if (bad > 0) io.step("warn", "health check", `${bad}/${verdict.sent} requests failed`);
+  else io.step("ok", "health check", `${verdict.sent}/${verdict.sent} requests ok`);
+}
+
+/** The ✗ line of a verdict the daemon or the probes refused, with what the daemon said when `-v` is on. */
+function failedCheck(io: HostIo, row: ReloadRow, reason: string): void {
+  if (row.result === "refused") {
+    io.step("fail", "reload", "the daemon refused the module");
+    io.why(reason);
+    return;
+  }
+  io.step("fail", "health check", shortReason(reason));
+  if (shortReason(reason) !== reason) io.detail(`daemon    ${reason}`);
 }
 
 export type HostDeployInput = {
@@ -217,10 +238,10 @@ async function relink(box: Box, name: string, back: string | undefined, io: Host
   if (back === undefined) return;
   await box.switchTo(name, back);
   const row = await box.reload(name);
-  if (row.result !== "unchanged" && row.result !== "deployed")
-    io.warn(
-      `current points at ${back} again, but the daemon answered "${row.result}"${row.reason ? `: ${row.reason}` : ""}`,
-    );
+  if (row.result !== "unchanged" && row.result !== "deployed") {
+    io.step("warn", "relinked", `current is ${back} again, but the daemon answered "${row.result}"`);
+    if (row.reason) io.why(row.reason);
+  }
 }
 
 /** Deploys to the box: checks first, then build, copy, switch, reload, watch; undone by relinking when the verdict is bad. */
@@ -229,7 +250,8 @@ export async function deployToHost(input: HostDeployInput, deps: HostDeployDeps)
   checkAppName(input.name);
   const info = await box.probe();
   refuseBox(info, input.host, input.kit === undefined);
-  io.info(`box       ${input.host}: sproutd ${info.version ?? "(version unknown)"}, ${info.system}`);
+  io.head(input.name, input.host, info.version);
+  io.detail(`box       ${input.host}: sproutd ${info.version ?? "(version unknown)"}, ${info.system}`);
   // Read first, so an app of another tool is refused before the lock puts a file in its folder; read again under the lock.
   ownerCheck(await box.appState(input.name), input);
   const lock = await box.lock(input.name);
@@ -241,28 +263,30 @@ export async function deployToHost(input: HostDeployInput, deps: HostDeployDeps)
       throw new HostError(`${info.apps}/${input.name}/current is a directory; it has to be a link to a release`);
     const owner = ownerCheck(state, input);
     if (owner === "write" && state.exists && state.owner !== undefined)
-      io.warn(`taking over ${input.name} from ${state.owner}`);
+      io.step("warn", "takeover", `from ${state.owner}`);
     const missing = missingSecrets(input.required, state.secrets);
     const secretsFile = `${info.apps}/${input.name}/secrets.env`;
     if (missing.length > 0) {
       const message = `The following required secrets have not been set: ${missing.join(", ")}. Put NAME=value lines in ${secretsFile} on the box (mode 0600)`;
       if (!input.dryRun) throw new HostError(message);
-      io.warn(message);
+      io.step("warn", "secrets", `missing ${missing.join(", ")}`);
+      io.detail(message);
     }
-    io.info(
-      `app       ${input.name}${empty ? " (new)" : ` (${state.releases.length} releases, serving ${state.current ?? "none"})`}`,
+    io.detail(
+      `app       ${input.name}${empty ? " (new)" : ` (${count(state.releases.length, "release")}, serving ${state.current ?? "none"})`}`,
     );
     if (input.dryRun) {
-      io.ok(`dry run: ${input.host} can take ${input.name}; nothing was built or copied`);
+      io.step("ok", "dry run", "nothing built or copied", { final: true });
       return { status: "dry_run", exitCode: 0 };
     }
     const kit = input.kit ?? info.version!;
-    const source = await deps.build(kit);
+    const source = await buildStep(deps, kit);
     const release = releaseId(clock.now(), state.releases);
-    io.info(
+    io.detail(
       `copy      releases/${release} (${source.files.join(", ")}${source.project ? `, ${source.project.paths.join(", ")}` : ""})`,
     );
     await box.upload(input.name, release, source);
+    io.step("ok", "copied", release);
     empty = false;
     if (owner === "write") await box.setOwner(input.name, OWNER);
     const previous = (await box.switchTo(input.name, release)) ?? state.current;
@@ -289,6 +313,35 @@ export async function deployToHost(input: HostDeployInput, deps: HostDeployDeps)
   }
 }
 
+/** The build, timed. A failed one prints its `✗ built` line and the lines that explain it, and ends the run with its exit code. */
+async function buildStep(deps: HostDeployDeps, kit: string): Promise<UploadSource> {
+  const { io, clock } = deps;
+  const started = clock.now().getTime();
+  try {
+    const source = await deps.build(kit);
+    io.step("ok", "built", `${((clock.now().getTime() - started) / 1000).toFixed(1)} s`);
+    return source;
+  } catch (error) {
+    if (!(error instanceof BuildFailed)) throw error;
+    io.step("fail", "built", error.head);
+    for (const line of error.details) io.why(line);
+    throw new Reported(error.exitCode);
+  }
+}
+
+/** What a verdict that kept the version says after the health check: the live release, or that nothing changed. */
+function liveLine(io: HostIo, verdict: Verdict & { kind: "ok" }, release: string): void {
+  if (verdict.unchanged) io.step("ok", "unchanged", "same module", { final: true });
+  else io.step("ok", "live", release, { final: true });
+}
+
+/** A verdict with no daemon rollback behind it: the version stays linked, and the line says why that is not a rollback. */
+function failingLines(io: HostIo, verdict: Verdict & { kind: "failing" }): void {
+  if (verdict.target !== undefined) io.detail(`probe     ${verdict.sent} requests to ${verdict.target}`);
+  io.step("fail", "health check", `${verdict.failures}/${verdict.sent} requests failed`);
+  io.step("warn", "no rollback", "no earlier release to go back to", { final: true });
+}
+
 async function finish(input: {
   box: Box;
   io: HostIo;
@@ -302,24 +355,28 @@ async function finish(input: {
 }): Promise<HostOutcome> {
   const { box, io, name, release, previous, row, verdict } = input;
   if (verdict.kind === "bad") {
-    const refused = row.result === "refused";
+    failedCheck(io, row, verdict.reason);
     if (previous !== undefined) {
       await relink(box, name, previous, io);
       await box.removeReleases(name, [release]);
     } else if (input.first) await box.abandon(name);
-    const served = previous === undefined ? "" : `; ${name} serves ${previous} again`;
-    io.fail(`rolled back: ${refused ? "the daemon refused the build: " : ""}${verdict.reason}${served}`);
+    const served =
+      previous !== undefined
+        ? `serving ${previous}`
+        : input.first
+          ? "app folder removed"
+          : "nothing was serving before";
+    io.step("undo", "rolled back", served, { final: true });
     return { status: "rolled_back", release, reason: verdict.reason, exitCode: 1 };
   }
   if (verdict.kind === "failing") {
-    io.fail(`deployed ${row.version ?? release}, but ${verdict.reason}`);
+    failingLines(io, verdict);
     return { status: "failing", release, version: row.version, reason: verdict.reason, exitCode: 1 };
   }
-  if (verdict.warning) io.warn(verdict.warning);
+  healthCheck(io, verdict);
   const gone = releasesToRemove([...input.state.releases, release], [release, previous]);
   await box.removeReleases(name, gone);
-  if (verdict.unchanged) io.ok(`unchanged: ${row.version ?? "the module"} already serves ${name}`);
-  else io.ok(`deployed ${row.version ?? release} (release ${release})`);
+  liveLine(io, verdict, release);
   return { status: verdict.unchanged ? "unchanged" : "deployed", release, version: row.version, exitCode: 0 };
 }
 
@@ -351,8 +408,11 @@ export async function rollbackOnHost(
     ownerCheck(state, input);
     const target = chooseRollbackTarget(state.releases, state.current, input.to);
     const from = state.current;
-    io.info(`rollback  ${input.name}: ${from ?? "(none)"} -> ${target}`);
+    io.head(input.name, input.host, info.version);
+    io.detail(`box       ${input.host}: sproutd ${info.version ?? "(version unknown)"}, ${info.system}`);
+    io.detail(`from      ${from ?? "none"}`);
     await box.switchTo(input.name, target);
+    io.step("ok", "relinked", target);
     let row: ReloadRow;
     let verdict: Verdict;
     try {
@@ -372,21 +432,19 @@ export async function rollbackOnHost(
         await box.switchTo(input.name, from);
         await box.reload(input.name);
       }
-      io.fail(
-        `could not roll back to ${target}: ${verdict.reason}${from === undefined ? "" : `; ${input.name} serves ${from} again`}`,
-      );
+      failedCheck(io, row, verdict.reason);
+      io.step("undo", "restored", from === undefined ? "nothing was serving before" : `serving ${from}`, {
+        final: true,
+      });
       return { status: "rolled_back", release: target, reason: verdict.reason, exitCode: 1 };
     }
     if (verdict.kind === "failing") {
-      io.fail(`rolled back to ${target}, but ${verdict.reason}`);
+      failingLines(io, verdict);
       return { status: "failing", release: target, reason: verdict.reason, exitCode: 1 };
     }
-    if (verdict.warning) io.warn(verdict.warning);
-    io.ok(
-      verdict.unchanged
-        ? `${target} already serves ${input.name}`
-        : `rolled back to ${target} (version ${row.version ?? "?"})`,
-    );
+    healthCheck(io, verdict);
+    if (verdict.unchanged) io.step("ok", "unchanged", "already live", { final: true });
+    else io.step("ok", "live", target, { final: true });
     return { status: verdict.unchanged ? "unchanged" : "deployed", release: target, version: row.version, exitCode: 0 };
   } finally {
     await lock.release();
@@ -403,6 +461,6 @@ export async function listOnHost(
   const state = await deps.box.appState(checkAppName(input.name));
   if (!state.exists) throw new HostError(`${input.name} is not on ${input.host}`);
   const sorted = [...state.releases].sort(compareReleases);
-  for (const id of sorted) deps.io.info(`${id === state.current ? "*" : " "} ${id}`);
+  for (const id of sorted) deps.io.list(`${id === state.current ? "*" : " "} ${id}`);
   return sorted;
 }

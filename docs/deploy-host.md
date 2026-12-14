@@ -43,9 +43,9 @@ In this order:
   sha256 on the box, and renames the release into place.
 - It switches the `current` link by rename and asks the daemon to reload that one
   app (`POST /reload/<name>` on the operator API).
-- It waits for the verdict and prints `deployed <version>`, or
-  `rolled back: <reason>` and exits 1 with `current` linked to the release that
-  serves again.
+- It waits for the verdict. A new version that passes ends with `✓ live`. One that
+  fails prints `✗ health check` and `↩ rolled back`, and exits 1 with `current`
+  linked to the release that serves again.
 - It keeps the last 5 releases.
 
 The daemon judges a new version by its first requests and rolls it back by itself
@@ -54,6 +54,64 @@ itself, to the app's first route host (or `<name>.localhost`) at `--probe-path`
 (default `/`). `--no-wait` skips the requests and the wait. The first deploy of an
 app has no earlier version to go back to: if its requests fail, the CLI says so and
 exits 1 but leaves the release linked.
+
+## What it prints
+
+One status line per step: a symbol, the step and a value. A deploy that works:
+
+```
+hello → me@box (sproutd 2026.12.22)
+✓ built            7.6 s
+✓ copied           20261214T104736Z
+✓ health check     5/5 requests ok
+✓ live             20261214T104736Z
+```
+
+A deploy that the daemon rolls back:
+
+```
+hello → me@box (sproutd 2026.12.22)
+✓ built            7.6 s
+✓ copied           20261214T104736Z
+✗ health check     3/3 requests failed
+↩ rolled back      serving 20261214T104720Z
+```
+
+The header names the app, the box and the sproutd version of the box. The marks
+mean:
+
+- `✓` the step went through.
+- `✗` the step failed. The lines after it, indented, say why.
+- `↩` the step was taken back: `rolled back` after a deploy, `restored` after a
+  rollback that failed.
+- `!` something to look at that did not stop the run, such as `takeover`, a
+  missing secret under `--dry-run`, or `no rollback` on a first deploy whose
+  requests fail (nothing earlier to go back to, so the release stays linked).
+- `-` the step was skipped (`health check` with `--no-wait`).
+
+`health check` counts the CLI's own requests (up to 5), and the daemon's judgment
+shows up in the same line: `3/3 requests failed` means the daemon rolled the
+version back after 3 failures. `unchanged` replaces `live` when the box already
+serves the same module.
+
+Two flags change how much is printed:
+
+- `-v` (`--verbose`) adds the detail: the box and its system, the app and its
+  releases, the build report (the kit path, the folder and files, the module's size
+  and sha256, and the note that the first compile downloads about 455 MB of Zig),
+  the files copied, the probe's address, and what the daemon said in its own words.
+- `-q` (`--quiet`) prints only errors and the last line: `✓ live`, or the `✗`
+  and `↩` lines when it failed.
+
+`-v` and `-q` cannot be combined. On `deploy` and `rollback` with `--host`, `-v` means
+`--verbose`; everywhere else it still means `--version`.
+
+On a terminal the marks are the symbols above, coloured unless `NO_COLOR` is set.
+When the output is piped or logged, the marks become words in the same column
+(`ok`, `FAIL`, `undo`, `warn`, `skip`) and the arrow in the header is `->`.
+Failures, warnings and the lines that explain them go to stderr, the rest to stdout.
+The exit codes do not depend on the flags: 0 when the new version serves, 1 when it
+was rolled back or fails, 2 when the build was refused or the command line is wrong.
 
 Other flags:
 
@@ -74,8 +132,10 @@ sproutboat rollback --host me@box --to 20261213T104500Z
 sproutboat rollback --host me@box --list       # releases, oldest first, the live one marked
 ```
 
-It relinks `current`, reloads and reports the same verdict. If the daemon rejects
-that release, `current` goes back to the one that served and the exit code is 1.
+It relinks `current`, reloads and prints the same lines as a deploy (`✓ relinked`,
+`✓ health check`, `✓ live`), with `-v` and `-q` working the same. If the daemon
+rejects that release, `current` goes back to the one that served (`↩ restored`) and
+the exit code is 1.
 
 ## What is on the box
 

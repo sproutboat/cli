@@ -55,6 +55,19 @@ test("-v and --version are found anywhere, and -h is left for the command", () =
   expect(parse("deploy", "--help").rest).toEqual(["deploy", "--help"]);
 });
 
+test("-v is --verbose on deploy --host and rollback --host, and the version everywhere else", () => {
+  for (const command of ["deploy", "rollback"]) {
+    const parsed = parse(command, "--host", "me@box", "-v");
+    expect(parsed.flags.version).toBe(false);
+    expect(parsed.rest).toEqual([command, "--host", "me@box", "-v"]);
+    expect(parse(command, "--host=me@box", "-v").flags.version).toBe(false);
+    expect(parse("-c", "wrangler.jsonc", command, "--host", "me@box", "-v").flags.version).toBe(false);
+    expect(parse(command, "-v").flags.version).toBe(true);
+  }
+  expect(parse("dev", "--host", "x", "-v").flags.version).toBe(true);
+  expect(parse("deploy", "--host", "me@box", "--version").flags.version).toBe(true);
+});
+
 test("everything after -- is left alone", () => {
   const { flags, rest } = parse("kv", "key", "put", "k", "--", "-e", "--profile", "-v");
   expect(rest).toEqual(["kv", "key", "put", "k", "--", "-e", "--profile", "-v"]);

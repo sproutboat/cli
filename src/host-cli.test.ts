@@ -22,6 +22,23 @@ describe("the flags of deploy --host and rollback --host", () => {
       list: false,
       noWait: true,
       dryRun: false,
+      verbosity: "normal",
+    });
+  });
+
+  test("-v and -q: more detail, less output, never both", () => {
+    const deploy = (...flags: string[]) => parseHostArgs("deploy", ["--host", "me@box", ...flags], none);
+    expect(deploy()).toMatchObject({ verbosity: "normal" });
+    expect(deploy("-v")).toMatchObject({ verbosity: "verbose" });
+    expect(deploy("--verbose")).toMatchObject({ verbosity: "verbose" });
+    expect(deploy("-q")).toMatchObject({ verbosity: "quiet" });
+    expect(deploy("--quiet")).toMatchObject({ verbosity: "quiet" });
+    expect(parseHostArgs("rollback", ["--host", "me@box", "-q"], none)).toMatchObject({ verbosity: "quiet" });
+    expect(parseHostArgs("deploy", ["--host", "me@box", "-v", "-q"], none)).toEqual({
+      error: expect.stringContaining("-v and -q cannot be used together"),
+    });
+    expect(parseHostArgs("deploy", ["--host", "me@box", "--quiet", "--verbose"], none)).toEqual({
+      error: expect.stringContaining("cannot be used together"),
     });
   });
 
@@ -90,6 +107,8 @@ describe("the flags of deploy --host and rollback --host", () => {
     expect(hostOnlyFlag("deploy", ["--kit", "x"])).toBe("--kit");
     expect(hostOnlyFlag("deploy", ["--dry-run"])).toBeUndefined();
     expect(hostOnlyFlag("rollback", ["--list"])).toBe("--list");
+    expect(hostOnlyFlag("deploy", ["-q"])).toBe("-q");
+    expect(hostOnlyFlag("rollback", ["--verbose"])).toBe("--verbose");
   });
 
   test("assets must sit inside the project, since the release carries them at the same path", () => {
@@ -181,12 +200,35 @@ describe("the commands, as a user runs them", () => {
       ["deploy", "--force"],
       ["rollback", "--list"],
       ["rollback", "--to", "x"],
+      ["deploy", "-q"],
+      ["deploy", "--verbose"],
+      ["rollback", "--quiet"],
     ]) {
       const run = await cli(args);
       expect(run.code).toBe(2);
       expect(run.stderr).toContain("belongs to --host");
     }
   });
+
+  test("-v and -q together are a usage error before any ssh; -v is verbose here, not the version", async () => {
+    answers([]);
+    const both = await cli(["deploy", "--host", "me@box", "-v", "-q"]);
+    expect(both.code).toBe(2);
+    expect(both.stderr).toContain("-v and -q cannot be used together");
+    expect(sshCalls()).toEqual([]);
+    const version = await cli(["deploy", "-v"]);
+    expect(version.code).toBe(0);
+    expect(version.stdout).toMatch(/^sproutboat \d/);
+    const verbose = await cli(["rollback", "--host", "me@box", "-v", "-q"]);
+    expect(verbose.stdout).not.toMatch(/^sproutboat \d/);
+  });
+
+  test("-q still prints a refusal: the error is never quiet", async () => {
+    answers([{ match: "sproutd.service", stdout: "uname=Linux aarch64\n" }]);
+    const run = await cli(["deploy", "--host", "me@box", "-q"]);
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain("sproutd has no ARM release yet (me@box is Linux aarch64)");
+  }, 30_000);
 
   test("an ARM box is refused before anything is built, locked or copied", async () => {
     answers([{ match: "sproutd.service", stdout: "uname=Linux aarch64\n" }]);
@@ -230,6 +272,31 @@ describe("the commands, as a user runs them", () => {
     expect(run.stderr).toContain(
       "curl -fsSL https://sproutboat.com/sproutd/install.sh | sh\n  sproutd service install",
     );
+  }, 30_000);
+
+  test("a build the kit refuses is a ✗ built line and the reason, with the kit's exit code, and nothing is copied", async () => {
+    const kit = join(root, "refusing-kit");
+    mkdirSync(kit, { recursive: true });
+    const compile = `console.error(JSON.stringify({ field: "handler", reason: "needs a default export" })); process.exit(2);\n`;
+    writeFileSync(join(kit, "compile"), compile);
+    writeFileSync(
+      join(kit, "manifest.json"),
+      JSON.stringify({ version: "2026.12.22", abi: "0".repeat(64), runtime: "bun" }),
+    );
+    answers([
+      { match: "sproutd.service", stdout: PROBE_OUTPUT },
+      { match: 'echo "exists=1"', stdout: "exists=0\nreleases=\nother=0\nsecrets=API_KEY,\n" },
+      { match: "flock -n 9", hold: true, stdout: "HELD\n" },
+    ]);
+    const run = await cli(["deploy", "--host", "me@box", "--kit", kit]);
+    expect(run.code).toBe(2);
+    expect(run.stdout).toContain("shop -> me@box (sproutd 2026.12.13.1)");
+    expect(run.stderr).toContain("FAIL built            handler: needs a default export");
+    expect(run.stdout).not.toContain("Compiling");
+    expect(sshCalls().join("\n")).not.toContain("tar -xf");
+    const loud = await cli(["deploy", "--host", "me@box", "--kit", kit, "-v"]);
+    expect(loud.code).toBe(2);
+    expect(loud.stdout).toContain("Compiling shop for sproutd");
   }, 30_000);
 
   test("rollback --host on an app another tool owns changes nothing", async () => {

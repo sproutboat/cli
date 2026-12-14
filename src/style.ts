@@ -1,9 +1,14 @@
 /** Green/leaf terminal styling. Every helper is a no-op when stdout is not a TTY or NO_COLOR is set, so piped output stays plain. */
-const enabled = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
-const paint =
+export const colorEnabled = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
+
+/** A paint function per colour code, on or off: the helpers below use the process's setting, a renderer under test its own. */
+export const painter =
+  (on: boolean) =>
   (code: string) =>
   (text: string): string =>
-    enabled ? `\x1b[${code}m${text}\x1b[0m` : text;
+    on ? `\x1b[${code}m${text}\x1b[0m` : text;
+
+const paint = painter(colorEnabled);
 
 export const leaf = paint("32");
 export const sprout = paint("92");

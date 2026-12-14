@@ -4,6 +4,7 @@
  * `dev --host` means a host to forward requests to).
  */
 import { HostError } from "./host-box";
+import type { Verbosity } from "./host-output";
 import { checkHost, SshError } from "./host-ssh";
 
 export type HostArgs = {
@@ -17,12 +18,14 @@ export type HostArgs = {
   list: boolean;
   noWait: boolean;
   dryRun: boolean;
+  verbosity: Verbosity;
 };
 
 export type GlobalsForHost = { apiUrl?: string; profile?: string; env?: string };
 
 const VALUES = new Set(["--host", "--kit", "--probe-path", "--to", "--account"]);
-const FLAGS = new Set(["--force", "--list", "--no-wait", "--dry-run"]);
+const OUTPUT_FLAGS = ["-v", "--verbose", "-q", "--quiet"];
+const FLAGS = new Set(["--force", "--list", "--no-wait", "--dry-run", ...OUTPUT_FLAGS]);
 
 /** Flags `deploy` has for the Cloud or for operators, and what to say when one is given with --host. */
 const NOT_WITH_HOST = new Map([
@@ -42,8 +45,8 @@ export function hasHostFlag(args: readonly string[]): boolean {
 }
 
 const ONLY_WITH_HOST = new Map([
-  ["deploy", ["--kit", "--probe-path", "--force"]],
-  ["rollback", ["--to", "--list", "--force", "--probe-path", "--no-wait"]],
+  ["deploy", ["--kit", "--probe-path", "--force", ...OUTPUT_FLAGS]],
+  ["rollback", ["--to", "--list", "--force", "--probe-path", "--no-wait", ...OUTPUT_FLAGS]],
 ]);
 
 /** Flags that mean nothing without --host: said instead of being ignored. */
@@ -86,6 +89,9 @@ export function parseHostArgs(
     return {
       error: `--host deploys straight to your own server, so it cannot be combined with ${clash.join(", ")}: a control plane, a profile, a team or an environment has no meaning there`,
     };
+  const loud = flags.has("-v") || flags.has("--verbose");
+  const hushed = flags.has("-q") || flags.has("--quiet");
+  if (loud && hushed) return { error: "-v and -q cannot be used together: one adds detail, the other removes it" };
   const host = values.get("--host")!;
   try {
     checkHost(host);
@@ -108,6 +114,7 @@ export function parseHostArgs(
     list: flags.has("--list"),
     noWait: flags.has("--no-wait"),
     dryRun: flags.has("--dry-run"),
+    verbosity: loud ? "verbose" : hushed ? "quiet" : "normal",
   };
 }
 

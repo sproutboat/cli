@@ -90,3 +90,27 @@ apology; don't repeat it.
 When reducing a compiler bug, delete the binary before every compile and bind
 port 0 for a free port. A stale binary answering for a failed build, or a port
 collision with a leftover server, has produced false conclusions here twice.
+
+## Command output: status lines, `-v`, `-q`
+
+A command that does several steps prints one status line per step, like cargo or
+Kamal. `deploy --host` and `rollback --host` are the first to do it; the other
+commands follow as separate changes, one at a time.
+
+- **Default: status lines.** Each line is a symbol, the step, and a value, with
+  the step padded to one column: `✓ built            7.6 s`. No sentences, no
+  semicolons, no explanations. A failure is a `✗` line, then the one indented line
+  that says why. `↩` marks a step taken back, `!` a warning, `-` a skipped step.
+- **`-v` / `--verbose` brings back the detail**: the long report, paths, hashes and
+  notes the default leaves out. Every line of the default still prints.
+- **`-q` / `--quiet` prints errors and the final line only**, so a script sees the
+  failure and, on success, the one line that says what is live.
+- **Explanations live in `--help` and in the docs**, never in the default output.
+- **Symbols on a terminal, plain words when piped** (`ok`, `FAIL`, `undo`, `warn`,
+  `skip`). Colour follows `src/style.ts`: a TTY and no `NO_COLOR`. Failures and
+  warnings go to stderr, the rest to stdout.
+- **Exit codes never depend on `-v` or `-q`.**
+- **Build the lines in one place** (`src/host-output.ts` is the model): formatting is
+  a pure function of the step and the style, so a test asserts the exact lines for
+  the default, `-v` and `-q` without a terminal. `-v` on `deploy --host` and
+  `rollback --host` is `--verbose`; everywhere else `-v` is still `--version`.
