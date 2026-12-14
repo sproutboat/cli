@@ -51,8 +51,8 @@ const built = await buildStandalone({
 const buildMs = performance.now() - started;
 cpSync(join(here, "fixtures"), join(out, "fixtures"), { recursive: true });
 cpSync(join(here, "adapters"), join(out, "adapters"), { recursive: true });
-cpSync(join(import.meta.dir, "measure.py"), join(out, "measure.py"));
-cpSync(join(import.meta.dir, "report.py"), join(out, "report.py"));
+cpSync(join(import.meta.dir, "measure.ts"), join(out, "measure.ts"));
+cpSync(join(import.meta.dir, "report.ts"), join(out, "report.ts"));
 writeFileSync(join(out, "corpus.json"), JSON.stringify(corpus));
 const worker = await bundleHandler(join(here, "adapters/workerd.js"), here);
 writeFileSync(join(out, "worker.js"), worker.code);
@@ -77,8 +77,8 @@ for (const file of [
   "adapters/node.mjs",
   "adapters/workerd.js",
   "adapters/sproutboat.js",
-  "linux/measure.py",
-  "linux/report.py",
+  "linux/measure.ts",
+  "linux/report.ts",
 ])
   sourceHashes[file] = createHash("sha256")
     .update(readFileSync(join(here, file)))

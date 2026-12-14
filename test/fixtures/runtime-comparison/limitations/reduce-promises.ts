@@ -48,8 +48,9 @@ for (const v of previous.versions) {
     console.log(name, code);
   }
 }
-for (const f of ["measure.py", "upstream.mjs"]) cpSync(join(parent, f), join(out, f));
-cpSync(join(import.meta.dir, "run.py"), join(out, "run.py"));
+for (const f of ["measure.ts", "upstream.mjs"]) cpSync(join(parent, f), join(out, f));
+const runSource = readFileSync(join(import.meta.dir, "run.ts"), "utf8").replace('"../linux/measure"', '"./measure"');
+writeFileSync(join(out, "run.ts"), runSource);
 writeFileSync(
   join(out, "cases.json"),
   JSON.stringify(cases.filter((c) => ["async-return-inner", "async-await-inner"].includes(c.name))),

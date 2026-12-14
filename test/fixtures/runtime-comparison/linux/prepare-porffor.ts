@@ -20,7 +20,7 @@ writeFileSync(shim, text.replace(anchor, '  }).listen("127.0.0.1", port, [&liste
 cpSync(join(here, "fixtures"), join(out, "fixtures"), { recursive: true });
 cpSync(join(here, "adapters"), join(out, "adapters"), { recursive: true });
 writeFileSync(join(out, "corpus.json"), JSON.stringify(corpus));
-for (const file of ["measure.py", "measure-porffor.py"]) cpSync(join(import.meta.dir, file), join(out, file));
+for (const file of ["measure.ts", "measure-porffor.ts"]) cpSync(join(import.meta.dir, file), join(out, file));
 const zig = await ensureZig();
 await ensureUWebSockets();
 const manifest: any = {
@@ -78,7 +78,7 @@ for (const variant of ["full", "subset"]) {
   console.log(variant, code);
 }
 manifest.fixtureHashes = Object.fromEntries(
-  ["fixtures/app.js", "corpus.json", "measure.py", "measure-porffor.py"].map((f) => [f, sha(join(out, f))]),
+  ["fixtures/app.js", "corpus.json", "measure.ts", "measure-porffor.ts"].map((f) => [f, sha(join(out, f))]),
 );
 manifest.compilerHashes = Object.fromEntries(
   ["compiler/uwebsockets.js", "compiler/render.js", "runtime/fetch-globals.js", "compiler/builtins_precompiled.js"].map(
