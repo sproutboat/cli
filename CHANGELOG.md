@@ -10,6 +10,10 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+## [0.75.0] - 2026-12-14
+
+Adds `deploy --host` and `rollback --host` for a Linux server that runs sproutd, and moves to `@sproutboat/runtime` 0.52.1 and `@sproutboat/toolchain` 0.32.1. The runtime now delivers queue batches to a Worker whose default export is a class (a `WorkerEntrypoint`) in the embedded transport that sproutd and Sproutboat Cloud use; the toolchain's Porffor stage compiles a little faster. `@sproutboat/dev` is 0.1.2 and only moves its two pins to those versions.
+
 ### Added
 
 - `deploy --host user@box` and `rollback --host user@box`: deploy to one Linux server that runs sproutd (set up with `sproutd service install`) over your own ssh, with no root and nothing stored. It checks the box first (ARM is refused with "sproutd has no ARM release yet" before anything is built or copied), builds with the kit of the box's sproutd version, copies `releases/<time>/`, switches `current` by rename, reloads that one app and waits for the verdict. It prints one status line per step (`✓ built`, `✓ copied`, `✓ health check`, `✓ live`, or `✗ health check` and `↩ rolled back`); `--verbose` (no short flag; `-v` stays the version) adds the detail and the build report, `-q` keeps the errors and the last line. Piped output has the same text and symbols as a terminal, without colour (`NO_COLOR` turns the colour off on a terminal too). A first build that has to download the toolchain prints `… first build      downloading the toolchain` (not with `-q`). Each app records its owner (`cli` or `alchemy:...`) and the CLI only touches its own unless `--force`; a per-app lock held by the ssh session stops two deploys at once; the last 5 releases are kept. `--host` is on `deploy` and `rollback` only, and does not combine with `--api-url`, `--profile`, `--account` or `--env`. Secrets are never copied (docs/deploy-host.md).
@@ -2180,7 +2184,8 @@ its own package.
 - Renamed the package to `sproutboat` (was `@sproutboat/cli`); dropped the
   `sprout` bin alias in favour of a user-defined shell alias.
 
-[Unreleased]: https://github.com/sproutboat/cli/compare/v0.74.1...HEAD
+[Unreleased]: https://github.com/sproutboat/cli/compare/v0.75.0...HEAD
+[0.75.0]: https://github.com/sproutboat/cli/compare/v0.74.1...v0.75.0
 [0.74.1]: https://github.com/sproutboat/cli/compare/v0.74.0...v0.74.1
 [0.74.0]: https://github.com/sproutboat/cli/compare/v0.73.0...v0.74.0
 [0.73.0]: https://github.com/sproutboat/cli/compare/v0.72.0...v0.73.0
