@@ -38,7 +38,7 @@ const ownTests =
 
 export const CHECKS = {
   hello: async (base, ok, { text }) => {
-    ok("greets the world", (await text(base + "/")) === "Hello, world!\n");
+    ok("greets the world", (await text(base + "/")) === "Hello, red-proof!\n");
     ok("reads the query string", (await text(base + "/?name=sprout")) === "Hello, sprout!\n");
   },
 
