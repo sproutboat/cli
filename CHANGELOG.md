@@ -10,6 +10,10 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+## [0.76.0] - 2026-12-14
+
+`deploy --host` builds on the box by default: the CLI bundles the handler and the box compiles it with its own sproutd kit, falling back to a local build when the box cannot compile. The status lines name the commit a release was built from and, on live and rollback, how long ago it was deployed. `deploy --host` also reads `wrangler.toml`.
+
 ### Changed
 
 - `deploy --host` builds on the box by default. The CLI bundles the handler, sends the project to the box, and `sproutd build` compiles it there with the box's own Bun and kit, under `systemd-run --user --scope -p MemoryMax=<cap>` and a box-wide build lock, into `releases/<time>/`; the switch, reload, health check and rollback are the ones a local build gets. Nothing has to be installed on your machine. It builds locally, with the kit of the box's sproutd version, when the box cannot compile (a serve-only install, under about 1.5 GiB of free memory, no `systemd-run`, an assets-only project) or the compile is killed by a signal (143 or 137), and one `! build on box` line says why. A compile that sproutd refuses (exit 1 or 2) fails with that exit code and no fallback. The build line now says where it ran: `✓ built            on box · 6.8 s` or `✓ built            locally · 7.6 s`.
@@ -2195,7 +2199,8 @@ its own package.
 - Renamed the package to `sproutboat` (was `@sproutboat/cli`); dropped the
   `sprout` bin alias in favour of a user-defined shell alias.
 
-[Unreleased]: https://github.com/sproutboat/cli/compare/v0.75.0...HEAD
+[Unreleased]: https://github.com/sproutboat/cli/compare/v0.76.0...HEAD
+[0.76.0]: https://github.com/sproutboat/cli/compare/v0.75.0...v0.76.0
 [0.75.0]: https://github.com/sproutboat/cli/compare/v0.74.1...v0.75.0
 [0.74.1]: https://github.com/sproutboat/cli/compare/v0.74.0...v0.74.1
 [0.74.0]: https://github.com/sproutboat/cli/compare/v0.73.0...v0.74.0
