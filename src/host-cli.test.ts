@@ -322,6 +322,22 @@ describe("the commands, as a user runs them", () => {
     );
   }, 30_000);
 
+  test("--build reaches the command (a box that is not set up still says how to set it up)", async () => {
+    answers([
+      {
+        match: "sproutd.service",
+        stdout: "uname=Linux x86_64\nhas_curl=1\nhas_flock=1\nhas_tar=1\nhas_sha256sum=1\ninstalled=0\n",
+      },
+    ]);
+    for (const mode of ["local", "box"]) {
+      const run = await cli(["deploy", "--host", "me@box", "--build", mode]);
+      expect(run.code).toBe(1);
+      expect(run.stderr).toContain("sproutd service install");
+    }
+    const rollback = await cli(["rollback", "--host", "me@box", "--build", "box"]);
+    expect(rollback.code).toBe(2);
+  }, 30_000);
+
   test("a build the kit refuses is a ✗ built line and the reason, with the kit's exit code, and nothing is copied", async () => {
     const kit = join(root, "refusing-kit");
     mkdirSync(kit, { recursive: true });

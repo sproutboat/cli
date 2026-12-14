@@ -79,7 +79,7 @@ turns the bundle into `module.so`.
 
 | | On the box (default) | Here |
 |---|---|---|
-| Needs on your machine | `ssh`, `tar`, the CLI | the sproutd kit (about 100 MB) and its Zig (about 455 MB) |
+| Needs on your machine | `ssh`, `tar`, the CLI | the sproutd kit and its Zig (about 455 MB) |
 | Load on the server | one compile, 3 to 13 s, about 1 GiB at its peak, the rest of the box unaffected | none, only the copy |
 | Memory the box needs | about 1.5 GiB free, and a cap for the compile | none |
 | Which kit compiles | the one that installed the box's sproutd | the kit of the box's version, downloaded here |
