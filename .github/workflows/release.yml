@@ -2,28 +2,262 @@ name: release
 on:
   push:
     tags: ["v*"]
+  # Run it by hand for an existing tag. The workflow file comes from the ref the run is started on, the code from the tag, and the release
+  # helpers (tools/) from the workflow's own commit, so an older tag can be released or checked with today's workflow. With `publish` off
+  # (the default) every job runs except the npm publish and the GitHub release: a dry run.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (vX.Y.Z)"
+        required: true
+        type: string
+      publish:
+        description: "Publish to npm and create the GitHub release (leave off for a dry run)"
+        required: false
+        default: false
+        type: boolean
+      macos_runner:
+        description: "Build the darwin packages on a macOS runner instead of Linux"
+        required: false
+        default: false
+        type: boolean
 
-# Publishes the `sproutboat` package (and its `@sproutboat/dev` workspace package, when that version is new) to npm on a
-# `vX.Y.Z` tag whose number matches package.json.
+# One workflow for a release. Pushing the vX.Y.Z tag of the "release: vX.Y.Z" merge commit runs it end to end, in this order:
 #
-# Auth is npm Trusted Publishing (OIDC) — no token secret. One-time setup on
-# npmjs.com: the `sproutboat` package -> Settings -> Trusted Publisher ->
-# GitHub Actions, with owner `sproutboat`, repo `cli`, workflow
-# `release.yml`. Provenance is generated automatically; the repo must stay public.
+#   plan -> check + build x4 -> verify-darwin -> publish-platform x4 + publish-dev -> wait-npm -> publish-cli -> wait-cli
+#        -> github-release -> smoke
+#
+# `sproutboat` names the four @sproutboat/cli-<os>-<arch> packages as exact optional dependencies, so it is published only after npm serves
+# them (npm takes 6 to 20 minutes to show a version it accepted), and the GitHub release and the `npx` smoke test come last. Every publish
+# skips a version that is already on npm, so running the workflow again after a failure only does what is left.
+#
+# It is one file, not a reusable workflow, because npm Trusted Publishing matches the file name of the workflow that starts the run: a
+# called workflow is checked under its caller's name. Auth is Trusted Publishing (OIDC), no token secret, and provenance is attached. One-time
+# setup on npmjs.com, for each of `sproutboat`, `@sproutboat/dev` and the four `@sproutboat/cli-<os>-<arch>` packages: Settings ->
+# Trusted Publisher -> GitHub Actions, owner `sproutboat`, repo `cli`, workflow `release.yml`. The repo must stay public.
+#
+# Jobs that publish or release gate the call itself on `needs.plan.outputs.publish`, not the job, so a dry run still goes through them.
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
 jobs:
-  publish:
-    runs-on: ubuntu-latest
+  # The release is internally consistent before anything is built: the tag, every package version, the pins and the CHANGELOG section.
+  plan:
     if: github.repository == 'sproutboat/cli'
-    permissions:
-      contents: read
-      id-token: write   # OIDC token for Trusted Publishing + provenance
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      dev_version: ${{ steps.plan.outputs.dev_version }}
+      publish: ${{ steps.plan.outputs.publish }}
     steps:
       - uses: actions/checkout@v7
-      - name: tag matches package.json version
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: versions, pins and notes
+        id: plan
+        shell: bash
+        env:
+          PUBLISH: ${{ (github.event_name == 'push' || inputs.publish) && 'true' || 'false' }}
         run: |
-          tag="${GITHUB_REF_NAME#v}"
-          pkg="$(node -p "require('./package.json').version")"
-          test "$tag" = "$pkg" || { echo "tag $tag != package.json $pkg"; exit 1; }
+          # shellcheck disable=SC2016
+          node -e '
+            const fs = require("fs");
+            const read = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
+            const version = process.env.RELEASE_TAG.replace(/^v/, "");
+            const root = read("package.json");
+            const fail = (m) => { console.error(m); process.exit(1); };
+            if (root.version !== version) fail(`tag ${version} != package.json ${root.version}`);
+            for (const dir of ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"]) {
+              const pkg = read(`platform-packages/${dir}/package.json`);
+              if (pkg.version !== version) fail(`tag ${version} != platform-packages/${dir} ${pkg.version}`);
+              if (root.optionalDependencies[pkg.name] !== version) fail(`package.json pins ${pkg.name} to ${root.optionalDependencies[pkg.name]}, not ${version}`);
+            }
+            const dev = read("packages/dev/package.json");
+            if (root.dependencies["@sproutboat/dev"] !== dev.version) fail(`package.json pins @sproutboat/dev to ${root.dependencies["@sproutboat/dev"]}, packages/dev is ${dev.version}`);
+            const lines = fs.readFileSync("CHANGELOG.md", "utf8").split("\n");
+            const start = lines.findIndex((l) => l.startsWith(`## [${version}]`));
+            if (start < 0) fail(`CHANGELOG.md has no "## [${version}]" section`);
+            let end = lines.findIndex((l, i) => i > start && /^## \[/.test(l));
+            if (end < 0) end = lines.length;
+            // Drop the link-reference lines at the end of the file ("[0.75.0]: https://...") if they fall inside.
+            const body = lines.slice(start + 1, end).filter((l) => !/^\[[^\]]+\]: https?:\/\//.test(l)).join("\n").trim();
+            if (!body) fail(`the CHANGELOG section for ${version} is empty`);
+            const footer = "Install: `npm i -g sproutboat`. Server setup and deploy: [docs/deploy-host.md](https://github.com/sproutboat/cli/blob/main/docs/deploy-host.md).\n\n`SHA256SUMS` lists the SHA-256 of each platform executable (`<os>-<arch>/bin/sproutboat`, as in the `@sproutboat/cli-<os>-<arch>` package).";
+            fs.writeFileSync("release-notes.md", `${body}\n\n${footer}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\ndev_version=${dev.version}\npublish=${process.env.PUBLISH}\n`);
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+          retention-days: 14
+
+  # The checks `npm publish` used to run through the root package's prepublishOnly. The publish steps run with --ignore-scripts.
+  check:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test
+
+  # One executable per platform package. Both darwin packages are cross-built on Linux by default (`bun build --compile --target
+  # bun-darwin-*`; a package is the compiled binary only, no Zig). GitHub's macOS pools left releases queued for 30+ minutes several times, and on
+  # 2026-12-14 gave neither macOS leg of v0.75.0 a runner at all. A cross-built binary can't run on the runner that built it, so
+  # `verify-darwin` stands in for the cold-cache smoke test. `macos_runner` on a dispatch puts the darwin legs back on macos-15.
+  build:
+    needs: plan
+    name: build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS x64
+            runner: macos-15
+            dir: darwin-x64
+            darwin: true
+            cross: true
+          - name: macOS arm64
+            runner: macos-15
+            dir: darwin-arm64
+            darwin: true
+          - name: Linux x64
+            runner: ubuntu-24.04
+            dir: linux-x64
+          - name: Linux arm64
+            runner: ubuntu-24.04-arm
+            dir: linux-arm64
+    # A darwin leg runs on Linux unless a dispatch asks for the macOS runner.
+    runs-on: ${{ (matrix.darwin && !inputs.macos_runner) && 'ubuntu-24.04' || matrix.runner }}
+    timeout-minutes: 45
+    env:
+      # A darwin leg built on another host cannot run its own binary: it is checked by verify-darwin instead of smoke-tested here.
+      CROSS: ${{ (matrix.cross || (matrix.darwin && !inputs.macos_runner)) && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - run: bun scripts/build-cli.ts --target ${{ matrix.dir }}
+      - name: Exercise the packaged executable with a cold host cache
+        if: env.CROSS != '1'
+        shell: bash
+        run: |
+          cli="platform-packages/${{ matrix.dir }}/bin/sproutboat"
+          test -x "$cli"
+          "$cli" --version
+          HOME="$RUNNER_TEMP/sproutboat-home" \
+          SPROUTBOAT_TOOLCHAIN_CACHE="$RUNNER_TEMP/sproutboat-toolchain" \
+          "$cli" build --target host examples/hello
+          sprout="$(find examples/hello/.sproutboat/dist -type f -name sprout -print -quit)"
+          test -x "$sprout"
+          PORT=8791 "$sprout" >"$RUNNER_TEMP/sprout.log" 2>&1 &
+          sprout_pid=$!
+          trap 'kill "$sprout_pid" 2>/dev/null || true' EXIT
+          for _ in {1..20}; do
+            if curl --fail --silent http://127.0.0.1:8791/ >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/sprout.log"
+          exit 1
+      # The package as npm will get it: publish-platform downloads this directory and publishes it unchanged.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.dir }}
+          path: platform-packages/${{ matrix.dir }}
+          retention-days: 14
+          if-no-files-found: error
+
+  # Blocks every publish. Each darwin package: the Mach-O architecture is the one in the package name and the embedded code signature
+  # parses (tools/verify-darwin-binary.ts). arm64 must also be intact: its ad-hoc signature has to match the file byte for byte, or an
+  # Apple Silicon Mac kills the binary at launch. x64 is only reported on that point: Bun leaves its own Developer ID signature on a
+  # darwin-x64 build and does not refresh it, so the signature never matches the file (it did not in 0.74.1 either) and an Intel Mac
+  # or Rosetta runs the binary regardless. Making the x64 signature valid is a separate decision (re-sign ad hoc), not part of this
+  # check. SHA256SUMS goes to the GitHub release.
+  verify-darwin:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tooling
+          sparse-checkout: tools
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cli-*
+          path: artifacts
+      - name: Mach-O architecture and code signature
+        shell: bash
+        run: |
+          set -o pipefail
+          bun .release-tooling/tools/verify-darwin-binary.ts --integrity=require arm64 artifacts/cli-darwin-arm64/bin/sproutboat
+          bun .release-tooling/tools/verify-darwin-binary.ts --integrity=report x64 artifacts/cli-darwin-x64/bin/sproutboat 2>x64.err | tee x64.json
+          if [ -s x64.err ]; then
+            while IFS= read -r line; do echo "::warning title=darwin-x64 signature::$line"; done <x64.err
+          fi
+      - name: SHA256SUMS
+        shell: bash
+        run: |
+          : > SHA256SUMS
+          for dir in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
+            test -s "artifacts/cli-$dir/bin/sproutboat"
+            echo "$(sha256sum "artifacts/cli-$dir/bin/sproutboat" | cut -d ' ' -f 1)  $dir/bin/sproutboat" >> SHA256SUMS
+          done
+          cat SHA256SUMS
+          { echo '### SHA256SUMS'; echo '```'; cat SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-checksums
+          path: SHA256SUMS
+          retention-days: 14
+
+  publish-platform:
+    needs: [plan, check, build, verify-darwin]
+    name: publish (${{ matrix.dir }})
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [darwin-arm64, darwin-x64, linux-arm64, linux-x64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # OIDC token for Trusted Publishing + provenance
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tooling
+          sparse-checkout: tools
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.5
@@ -31,62 +265,206 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      - run: npm install -g npm@latest   # Trusted Publishing needs npm >= 11.5.1
-      - run: bun install --frozen-lockfile
-      - run: bun run typecheck
-      - run: bun test
-      # @sproutboat/dev first: sproutboat depends on its exact version. A version already on npm is skipped only when the files
-      # npm would publish are the files it already holds; a changed engine without a version bump fails here, because the CLI
-      # would bundle the new code while library users kept the old. Needs a Trusted Publisher for @sproutboat/dev (owner
-      # sproutboat, repo cli, workflow release.yml).
-      - name: publish @sproutboat/dev
-        working-directory: packages/dev
-        run: |
-          version="$(node -p "require('./package.json').version")"
-          if npm view "@sproutboat/dev@$version" version >/dev/null 2>&1; then
-            echo "@sproutboat/dev@$version is already on npm: checking it is the same code"
-            bun ../../tools/check-published-package.ts .
-          else
-            npm publish
-          fi
-      - run: npm publish
-
-  # The GitHub release, after npm has the package: its notes are this version's CHANGELOG section, plus the install line,
-  # and it is marked Latest. Until 0.75.0 these were made by hand and 0.75.0 was missed for a while, so the workflow
-  # makes it. Running it again for a tag that already has a release updates that release instead of failing.
-  github-release:
-    needs: publish
-    runs-on: ubuntu-latest
-    if: github.repository == 'sproutboat/cli'
-    permissions:
-      contents: write # create or edit the release
-    steps:
-      - uses: actions/checkout@v7
-      - name: notes from the CHANGELOG section
-        shell: bash
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          node -e '
-            const fs = require("fs");
-            const v = process.argv[1];
-            const lines = fs.readFileSync("CHANGELOG.md", "utf8").split("\n");
-            const start = lines.findIndex((l) => l.startsWith(`## [${v}]`));
-            if (start < 0) { console.error(`CHANGELOG.md has no "## [${v}]" section`); process.exit(1); }
-            let end = lines.findIndex((l, i) => i > start && /^## \[/.test(l));
-            if (end < 0) end = lines.length;
-            // Drop the link-reference lines at the end of the file ("[0.75.0]: https://...") if they fall inside.
-            const body = lines.slice(start + 1, end).filter((l) => !/^\[[^\]]+\]: https?:\/\//.test(l)).join("\n").trim();
-            const footer = "Install: `npm i -g sproutboat`. Server setup and deploy: [docs/deploy-host.md](https://github.com/sproutboat/cli/blob/main/docs/deploy-host.md).";
-            fs.writeFileSync("release-notes.md", `${body}\n\n${footer}\n`);
-          ' "$version"
-          test -s release-notes.md
-      - name: create or update the release, marked Latest
+      - run: npm install -g npm@latest # Trusted Publishing needs npm >= 11.5.1
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli-${{ matrix.dir }}
+          path: platform-packages/${{ matrix.dir }}
+      - name: the executable is executable (artifacts do not keep the mode)
+        run: chmod 755 platform-packages/${{ matrix.dir }}/bin/sproutboat
+      - name: publish (a dry run lists the package and stops)
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ needs.plan.outputs.publish != 'true' && 'true' || '' }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release edit "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file release-notes.md --latest
+          bun .release-tooling/tools/npm-publish-once.ts ${DRY_RUN:+--dry-run} platform-packages/${{ matrix.dir }} \
+            || { echo "::error::If npm answered 404 or an OIDC error, the package's Trusted Publisher must name the workflow release.yml (npmjs.com -> package -> Settings)."; exit 1; }
+
+  publish-dev:
+    needs: [plan, check]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tooling
+          sparse-checkout: tools
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm install -g npm@latest
+      # A version already on npm is skipped only when the files npm would publish are the files it already holds; a changed engine without
+      # a version bump fails here, because the CLI would bundle the new code while library users kept the old.
+      - name: publish @sproutboat/dev
+        shell: bash
+        env:
+          DRY_RUN: ${{ needs.plan.outputs.publish != 'true' && 'true' || '' }}
+        run: bun .release-tooling/tools/npm-publish-once.ts ${DRY_RUN:+--dry-run} --check-same packages/dev
+
+  # `sproutboat` installs only when npm serves the platform packages and @sproutboat/dev it pins.
+  wait-npm:
+    needs: [plan, publish-platform, publish-dev]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: tools
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: npm serves the platform packages and @sproutboat/dev
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          DEV_VERSION: ${{ needs.plan.outputs.dev_version }}
+          # A dry run looks once and reports: a version that was never published would be waited for until the timeout.
+          ONCE: ${{ needs.plan.outputs.publish != 'true' && 'true' || '' }}
+        run: |
+          bun tools/wait-for-npm.ts ${ONCE:+--once} --timeout-minutes 45 \
+            "@sproutboat/cli-darwin-arm64@$VERSION" "@sproutboat/cli-darwin-x64@$VERSION" \
+            "@sproutboat/cli-linux-arm64@$VERSION" "@sproutboat/cli-linux-x64@$VERSION" \
+            "@sproutboat/dev@$DEV_VERSION"
+
+  publish-cli:
+    needs: [plan, wait-npm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tooling
+          sparse-checkout: tools
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm install -g npm@latest
+      - name: publish sproutboat
+        shell: bash
+        env:
+          DRY_RUN: ${{ needs.plan.outputs.publish != 'true' && 'true' || '' }}
+        run: bun .release-tooling/tools/npm-publish-once.ts ${DRY_RUN:+--dry-run} .
+
+  wait-cli:
+    needs: [plan, publish-cli]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: tools
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: npm serves sproutboat
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          ONCE: ${{ needs.plan.outputs.publish != 'true' && 'true' || '' }}
+        run: bun tools/wait-for-npm.ts ${ONCE:+--once} --timeout-minutes 45 "sproutboat@$VERSION"
+
+  # The GitHub release, after npm has the package: its notes are this version's CHANGELOG section (made by `plan`), plus the install line,
+  # and it is marked Latest, with SHA256SUMS attached. Running it again for a tag that already has a release updates that release instead of
+  # failing. A dry run prints the notes and the checksums and touches nothing.
+  github-release:
+    needs: [plan, wait-cli, verify-darwin]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # create or edit the release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-checksums
+      - name: notes and checksums
+        run: |
+          test -s release-notes.md
+          test -s SHA256SUMS
+          cat release-notes.md
+      - name: create or update the release, marked Latest
+        if: needs.plan.outputs.publish == 'true'
+        shell: bash
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" --title "$RELEASE_TAG" --notes-file release-notes.md --latest
           else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file release-notes.md --latest
+            gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --notes-file release-notes.md --latest
           fi
+          gh release upload "$RELEASE_TAG" SHA256SUMS --clobber
+
+  # What a user types, against what npm serves now: `npx` fetches `sproutboat` and the platform package for this runner, and the
+  # executable prints the version. npm's CDN can lag a minute behind its registry, so it tries a few times.
+  smoke:
+    needs: [plan, github-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: npx sproutboat --version
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          PUBLISH: ${{ needs.plan.outputs.publish }}
+        run: |
+          if [ "$PUBLISH" != "true" ] && ! npm view "sproutboat@$VERSION" version >/dev/null 2>&1; then
+            echo "dry run, and sproutboat@$VERSION is not on npm: nothing to run"
+            exit 0
+          fi
+          cd "$RUNNER_TEMP"
+          for attempt in 1 2 3 4 5 6; do
+            out="$(npx --yes "sproutboat@$VERSION" --version 2>&1)" && [ "$out" = "sproutboat $VERSION" ] && { echo "$out"; exit 0; }
+            echo "attempt $attempt: $out"
+            sleep 60
+          done
+          echo "::error::npx sproutboat@$VERSION --version did not print 'sproutboat $VERSION'"
+          exit 1
+
+  # Optional, and never blocks anything: runs the Linux-built darwin-arm64 executable on a real Mac. GitHub's macOS pools sometimes give a
+  # job no runner for hours, and a queued job keeps the whole run open, so it only runs when the repository variable
+  # RELEASE_MACOS_SMOKE is set to `true`.
+  macos-smoke:
+    needs: [plan, verify-darwin]
+    if: vars.RELEASE_MACOS_SMOKE == 'true'
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli-darwin-arm64
+          path: cli
+      - run: |
+          chmod 755 cli/bin/sproutboat
+          cli/bin/sproutboat --version

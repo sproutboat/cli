@@ -53,7 +53,20 @@ milliseconds with `SB_HARNESS_REQUEST_TIMEOUT_MS` (default 30000),
 
 ## Releasing
 
-A release is a "release: vX.Y.Z" PR (the version in `package.json`, `packages/dev` when it changed, the four `platform-packages/*/package.json`, `bun.lock`, `SURFACE.md`, and the CHANGELOG `[Unreleased]` section turned into `## [X.Y.Z] - YYYY-MM-DD`), then the `vX.Y.Z` tag on its merge commit. The tag runs two workflows: `release-platform-packages.yml` publishes the four `@sproutboat/cli-<os>-<arch>` packages (all built on Linux), and `release.yml` publishes `@sproutboat/dev` when its version is new, then `sproutboat`, then creates the GitHub release from that CHANGELOG section, marked Latest. `sproutboat` names the platform packages as exact optional dependencies, so it must reach npm after them: when a platform leg fails, cancel or re-run `release.yml` only once all four are on npm.
+A release is a "release: vX.Y.Z" PR (the version in `package.json`, `packages/dev` when it changed, the four `platform-packages/*/package.json`, `bun.lock`, `SURFACE.md`, and the CHANGELOG `[Unreleased]` section turned into `## [X.Y.Z] - YYYY-MM-DD`), then the `vX.Y.Z` tag on its merge commit. **Pushing the tag is the last manual step**: `release.yml` does the rest, in order, and nobody touches it:
+
+- `plan` checks the tag, every package version, the optional-dependency pins and the CHANGELOG section; `check` runs typecheck and tests; `build` makes the four platform executables (all on Linux; the two darwin ones are cross-built).
+- `verify-darwin` blocks the release unless each darwin executable has the right Mach-O architecture and a parsing code signature, and the arm64 signature matches the file (`tools/verify-darwin-binary.ts`). It writes `SHA256SUMS`.
+- `publish-platform` publishes the four `@sproutboat/cli-<os>-<arch>` packages and `publish-dev` publishes `@sproutboat/dev` when its version is new. `wait-npm` then polls the registry until it serves every one of them (npm takes 6 to 20 minutes), because `sproutboat` pins them exactly.
+- `publish-cli` publishes `sproutboat`, `wait-cli` waits for it, `github-release` creates the release from the CHANGELOG section, marked Latest, with `SHA256SUMS` attached, and `smoke` runs `npx sproutboat@X.Y.Z --version`.
+
+Every publish skips a version that is already on npm, so after a failure (a leg, a timeout in a wait job) **re-run the failed jobs, or the whole run**; never cancel it and publish by hand. Run `bun tools/check-published-package.ts packages/dev` before tagging when `packages/dev` changed.
+
+To try the whole flow without publishing, start `release.yml` by hand (Actions -> release -> Run workflow, or `gh workflow run release.yml --ref <branch> -f tag=vX.Y.Z`): `publish` is off by default, and then every job runs except the npm publish, the GitHub release and the wait for versions that were never published. The code comes from the tag and the helpers in `tools/` from the commit the workflow runs on. `macos_runner` builds the darwin packages on `macos-15` instead. A repository variable `RELEASE_MACOS_SMOKE=true` adds a non-blocking `--version` run of the darwin-arm64 executable on a real Mac (a queued macOS job holds the run open, so it is off by default).
+
+**Trusted Publishing is bound to the file name `release.yml`**: each of `sproutboat`, `@sproutboat/dev` and the four `@sproutboat/cli-<os>-<arch>` packages needs, on npmjs.com (package -> Settings -> Trusted Publisher), owner `sproutboat`, repo `cli`, workflow `release.yml`. The four platform packages used to name `release-platform-packages.yml`, which no longer exists. A publish that answers 404 or an OIDC error means one of them still names the old file.
+
+Known gap: Bun leaves its own Developer ID signature on a darwin-x64 build and the signature does not match the file (`verify-darwin` reports it as a warning). It was already so in 0.74.1 and the binary runs under Rosetta; making it valid (re-signing ad hoc) is not done yet.
 
 ## Testing unreleased `@sproutboat` packages
 
