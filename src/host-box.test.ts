@@ -375,6 +375,7 @@ describe("the transport over the user's ssh", () => {
       dir: where,
       capMiB: 2048,
       assets: ["public"],
+      stamp: { at: "2026-12-14T10:00:00.000Z", commit: "b4c5d6e", sha: "b4c5d6e".padEnd(40, "0"), dirty: false },
     });
     expect(result).toEqual({ status: "built", sha: "ab", log: ["done"] });
     await box.cleanBuild("app");
@@ -383,7 +384,7 @@ describe("the transport over the user's ssh", () => {
       .find((line) => line.at(-1)?.includes("--scope"))!
       .at(-1)!;
     expect(compile).toContain(
-      `'/home/user/.local/share/sproutd/apps' 'app' '20261214T100000Z' '/b/app/ts/app' '/home/user/.local/share/sproutd/current/daemon/bin/sproutd' '2048' '/home/user/.local/share/sproutd/builds' 'public'`,
+      `'/home/user/.local/share/sproutd/apps' 'app' '20261214T100000Z' '/b/app/ts/app' '/home/user/.local/share/sproutd/current/daemon/bin/sproutd' '2048' '/home/user/.local/share/sproutd/builds' '{"at":"2026-12-14T10:00:00.000Z","commit":"b4c5d6e","sha":"b4c5d6e000000000000000000000000000000000","dirty":false}' '/home/user/.local/share/sproutd/current/bun/bun' 'public'`,
     );
   });
 

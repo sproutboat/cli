@@ -60,6 +60,7 @@ import { BuildFailed, HostError, Reported, sshBox } from "./host-box";
 import { assetsPathForHost, hasHostFlag, hostOnlyFlag, parseHostArgs, type HostArgs } from "./host-cli";
 import { deployToHost, listOnHost, rollbackOnHost, type StagedProject } from "./host-deploy";
 import { createHostIo, type HostIo } from "./host-output";
+import { gitInfo, withStamp } from "./host-stamp";
 import { BUNDLE_PATH, projectBlocksBoxBuild, stagedWrangler, type StagedWrangler } from "./host-stage";
 import { openSsh, SshError } from "./host-ssh";
 import {
@@ -1813,6 +1814,7 @@ async function runHost(
       kit: parsed.kit,
       build: parsed.build,
       toml: project.configFile.endsWith(".toml"),
+      git: await gitInfo(project.directory),
       localOnly: projectBlocksBoxBuild({ assetsOnly: project.config.main === ASSETS_ONLY_MAIN, assets }),
       required: project.dialect === "wrangler" ? (project.config.secrets ?? []) : [],
     },
@@ -1821,7 +1823,7 @@ async function runHost(
       io: hostIo,
       clock,
       stage: () => stageForBox(parsed.directory, project, assets),
-      build: async (kit) => {
+      build: async (kit, stamp) => {
         const outDir = resolve(project.directory, "dist");
         // The report of `build --target sproutd` is the detail of --verbose; the status line says it was built. No "run it" line: a
         // deploy is not run by hand.
@@ -1841,10 +1843,14 @@ async function runHost(
         const written = "wrangler.jsonc";
         if (!existsSync(resolve(outDir, written))) fail(`the build did not write ${written} into ${outDir}`);
         const built = await readKitBuild(outDir);
+        // The release's build.json says which commit it was and when it was deployed; sproutd reads the keys it knows and ignores this one.
+        const buildJson = resolve(outDir, "build.json");
+        await writeFile(buildJson, withStamp(await readFile(buildJson, "utf8"), stamp));
         return {
           buildDir: outDir,
           files: ["module.so", written, "build.json"],
           moduleSha: built.moduleSha,
+          stamp,
           project: assets === undefined ? undefined : { dir: project.directory, paths: [assets] },
         };
       },

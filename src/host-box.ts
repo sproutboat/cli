@@ -11,6 +11,7 @@ import {
   CLEAN_BUILD,
   LOCK,
   PROBE,
+  READ_BUILD_JSON,
   RELEASE_RE,
   RELOAD,
   REMOVE_RELEASES,
@@ -20,6 +21,7 @@ import {
   SWITCH,
   UPLOAD,
 } from "./host-scripts";
+import { readStamp, type DeployStamp } from "./host-stamp";
 import type { Transport } from "./host-ssh";
 
 export class HostError extends Error {}
@@ -108,7 +110,11 @@ export type TarSource = {
   project?: { dir: string; paths: string[] };
 };
 
-export type UploadSource = TarSource & { moduleSha: string };
+export type UploadSource = TarSource & {
+  moduleSha: string;
+  /** The stamp the build.json of these files carries (a build here writes it before the copy). */
+  stamp?: DeployStamp;
+};
 
 /** What a compile on the box answered: a release in place, or why there is none. `log` is the tail of sproutd's output. */
 export type CompileResult =
@@ -127,6 +133,8 @@ export type CompileInput = {
   capMiB: number;
   /** Folders of the project that go into the release as they are. */
   assets: string[];
+  /** Goes into the release's build.json, under `deploy`, after the build. */
+  stamp?: DeployStamp;
 };
 
 export interface Box {
@@ -141,6 +149,8 @@ export interface Box {
   compile(input: CompileInput): Promise<CompileResult>;
   /** Removes the build folder of the app. */
   cleanBuild(name: string): Promise<void>;
+  /** The commit and time a release was deployed with (its build.json); undefined for a release that has none. */
+  releaseStamp(name: string, release: string): Promise<DeployStamp | undefined>;
   setOwner(name: string, owner: string): Promise<void>;
   /** Points `current` at the release; answers the release it pointed at before, when there was one. */
   switchTo(name: string, release: string): Promise<string | undefined>;
@@ -397,6 +407,8 @@ export function sshBox(transport: Transport, tar: TarStream = localTar): Box {
         info.bin,
         String(input.capMiB),
         info.buildRoot,
+        input.stamp === undefined ? "" : JSON.stringify(input.stamp),
+        info.bin.replace(/\/daemon\/bin\/sproutd$/, "/bun/bun"),
         ...input.assets,
       ];
       const run = await transport.run(BUILD_ON_BOX, args);
@@ -407,6 +419,10 @@ export function sshBox(transport: Transport, tar: TarStream = localTar): Box {
     async cleanBuild(name) {
       if (info?.buildRoot !== undefined)
         await checked(transport, CLEAN_BUILD, [info.buildRoot, name], "cleaning the build folder");
+    },
+    async releaseStamp(name, release) {
+      const run = await transport.run(READ_BUILD_JSON, [dirs().apps, name, release]);
+      return run.code === 0 ? readStamp(run.stdout) : undefined;
     },
     async setOwner(name, owner) {
       await checked(transport, SET_OWNER, [dirs().apps, name, owner], "writing the owner marker");

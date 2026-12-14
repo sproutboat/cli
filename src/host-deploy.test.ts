@@ -168,7 +168,7 @@ describe("deploy", () => {
     ]);
     expect(box.owner).toBe("cli");
     expect(box.current).toBe(outcome.release);
-    expect(lines.at(-1)).toBe(`✓ live             ${outcome.release}`);
+    expect(lines.at(-1)).toBe(`✓ live             ${outcome.release} · deployed now`);
     expect(box.openLocks).toBe(0);
   });
 
@@ -508,7 +508,7 @@ describe("what it prints", () => {
       "✓ health check     5/5 requests ok",
       live!,
     ]);
-    expect(live).toMatch(/^✓ live {13}\d{8}T\d{6}Z$/);
+    expect(live).toMatch(/^✓ live {13}\d{8}T\d{6}Z · deployed now$/);
     expect(out.rolledBack).toEqual([
       "app → me@box (sproutd 2026.12.20)",
       "✓ built            locally · 0.0 s",
@@ -558,7 +558,7 @@ describe("what it prints", () => {
 
   test("-q prints the errors and the last line only", async () => {
     const out = await transcript("quiet");
-    expect(out.first).toEqual([expect.stringMatching(/^✓ live {13}\d{8}T\d{6}Z$/)]);
+    expect(out.first).toEqual([expect.stringMatching(/^✓ live {13}\d{8}T\d{6}Z · deployed now$/)]);
     expect(out.rolledBack).toEqual([
       "✗ health check     3/3 requests failed",
       expect.stringMatching(/^↩ rolled back {6}serving \d{8}T\d{6}Z$/),

@@ -276,7 +276,7 @@ describe("a deploy that builds on the box", () => {
       "✓ built            on box · 0.0 s",
       `✓ release          ${outcome.release}`,
       "✓ health check     5/5 requests ok",
-      `✓ live             ${outcome.release}`,
+      `✓ live             ${outcome.release} · deployed now`,
     ]);
     expect(box.openLocks).toBe(0);
   });
@@ -294,7 +294,7 @@ describe("a deploy that builds on the box", () => {
   test("-q prints the last line only; --verbose adds the stage, the sproutd log and the module's sha256", async () => {
     const quiet = setup({ verbosity: "quiet" });
     const done = await quiet.deploy();
-    expect(quiet.lines).toEqual([`✓ live             ${done.release}`]);
+    expect(quiet.lines).toEqual([`✓ live             ${done.release} · deployed now`]);
     const loud = setup({ verbosity: "verbose" });
     loud.box.nextCompile = {
       status: "built",
@@ -379,7 +379,7 @@ describe("a deploy that falls back to a local build", () => {
       "✓ built            locally · 0.0 s",
       expect.stringMatching(/^✓ copied {11}\d{8}T\d{6}Z$/),
       "✓ health check     5/5 requests ok",
-      `✓ live             ${outcome.release}`,
+      `✓ live             ${outcome.release} · deployed now`,
     ]);
     expect(events).toEqual(["build 2026.12.20"]);
     expect(box.calls).not.toContain("stage");
@@ -426,7 +426,7 @@ describe("a deploy that falls back to a local build", () => {
       info: { compiler: false },
     });
     const outcome = await deploy();
-    expect(lines).toEqual([`✓ live             ${outcome.release}`]);
+    expect(lines).toEqual([`✓ live             ${outcome.release} · deployed now`]);
   });
 
   test("a failed local build after the fallback keeps its exit code and does not touch the box's current", async () => {

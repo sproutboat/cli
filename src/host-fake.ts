@@ -15,6 +15,7 @@ import {
   type UploadSource,
 } from "./host-box";
 import type { HostClock } from "./host-deploy";
+import type { DeployStamp } from "./host-stamp";
 
 export type FakeBuild = "good" | "broken" | "refused" | "assets" | "services";
 
@@ -46,6 +47,8 @@ export class FakeBox implements Box {
   currentIsDirectory = false;
   secrets: string[] = [];
   releases = new Map<string, FakeBuild>();
+  /** The `deploy` stamp in each release's build.json: what a build put there, or what a test planted. */
+  stamps = new Map<string, DeployStamp>();
   current: string | undefined;
   /** What the next upload will hold, set by the test (the build step). */
   nextBuild: FakeBuild = "good";
@@ -107,6 +110,7 @@ export class FakeBox implements Box {
     this.note("upload");
     this.uploads.push(source);
     this.releases.set(release, this.nextBuild);
+    if (source.stamp !== undefined) this.stamps.set(release, source.stamp);
   }
 
   async stage(_name: string, _release: string, source: TarSource) {
@@ -123,8 +127,16 @@ export class FakeBox implements Box {
       sha: "cd".repeat(32),
       log: [],
     };
-    if (answer.status === "built") this.releases.set(input.release, this.nextBuild);
+    if (answer.status === "built") {
+      this.releases.set(input.release, this.nextBuild);
+      if (input.stamp !== undefined) this.stamps.set(input.release, input.stamp);
+    }
     return answer;
+  }
+
+  async releaseStamp(_name: string, release: string) {
+    this.note("releaseStamp");
+    return this.stamps.get(release);
   }
 
   async cleanBuild() {

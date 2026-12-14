@@ -22,6 +22,7 @@ import {
   BUILD_ON_BOX,
   CLEAN_BUILD,
   LOCK,
+  READ_BUILD_JSON,
   REMOVE_RELEASES,
   SET_OWNER,
   STAGE_BUILD,
@@ -293,9 +294,11 @@ describe("a build on the box", () => {
     expect(run.code).toBe(0);
     return run.stdout.trim().replace("dir=", "");
   };
-  const build = (dir: string, command: string, ...assets: string[]) => {
+  const build = (dir: string, command: string, ...assets: string[]) => buildWith(dir, command, "", assets);
+  /** The stamp is JSON that goes under `deploy` in the release's build.json; the box's bun does it (here, this bun). */
+  const buildWith = (dir: string, command: string, stamp: string, assets: string[], bun = process.execPath) => {
     const run = Bun.spawnSync(
-      ["sh", "-c", BUILD_ON_BOX, "sh", apps, "app", TS, dir, command, "1024", root, ...assets],
+      ["sh", "-c", BUILD_ON_BOX, "sh", apps, "app", TS, dir, command, "1024", root, stamp, bun, ...assets],
       {
         stdout: "pipe",
         stderr: "pipe",
@@ -334,6 +337,49 @@ describe("a build on the box", () => {
       expect(lstatSync(join(apps, "app", "releases", TS)).mode & 0o077).toBe(0);
     },
   );
+
+  test_(
+    "the stamp goes into build.json under deploy, the keys sproutd wrote stay, and the module is the one that was built",
+    () => {
+      scope();
+      const stamp = JSON.stringify({
+        at: "2026-12-14T12:48:00.000Z",
+        commit: "b4c5d6e",
+        sha: "b4c5d6e".padEnd(40, "0"),
+        dirty: true,
+      });
+      const okWithKeys =
+        'out=$4; mkdir -p "$out"; echo module > "$out/module.so"; echo \'{"schema":1,"name":"app","vars":{"env":[],"baked":{}}}\' > "$out/build.json"';
+      const run = buildWith(stage(), sproutd(okWithKeys), stamp, []);
+      expect(parseCompile(run.stdout)).toMatchObject({ status: "built" });
+      expect(run.stdout).not.toContain("stamp=failed");
+      const written = JSON.parse(readFileSync(join(apps, "app", "releases", TS, "build.json"), "utf8"));
+      expect(written).toEqual({
+        schema: 1,
+        name: "app",
+        vars: { env: [], baked: {} },
+        deploy: JSON.parse(stamp),
+      });
+      expect(readdirSync(join(apps, "app", "releases", TS)).sort()).toEqual(["build.json", "module.so"]);
+    },
+  );
+
+  test_("a box that cannot stamp (no bun) still has the release, and says so", () => {
+    scope();
+    const run = buildWith(stage(), sproutd(OK), '{"at":"2026-12-14T12:48:00.000Z"}', [], "/nonexistent/bun");
+    expect(run.stdout).toContain("stamp=failed");
+    expect(parseCompile(run.stdout)).toMatchObject({ status: "built" });
+    expect(releases()).toEqual([TS]);
+    expect(readFileSync(join(apps, "app", "releases", TS, "build.json"), "utf8")).toBe("{}\n");
+  });
+
+  test_("reading a release's build.json answers its text, and nothing for a release without one or a bad name", () => {
+    scope();
+    buildWith(stage(), sproutd(OK), '{"at":"2026-12-14T12:48:00.000Z"}', []);
+    expect(sh(READ_BUILD_JSON, [apps, "app", TS]).stdout).toContain("deploy");
+    expect(sh(READ_BUILD_JSON, [apps, "app", "20200101T000000Z"]).stdout).toBe("");
+    expect(sh(READ_BUILD_JSON, [apps, "app", "../x"]).stdout).toBe("");
+  });
 
   test_("a compile that exits 2 or is killed leaves no release and no .tmp, and says which", () => {
     scope();

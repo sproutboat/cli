@@ -214,8 +214,8 @@ echo "dir=$d"
  */
 export const BUILD_ON_BOX = `
 umask 077
-apps=$1; name=$2; ts=$3; src=$4; bin=$5; cap=$6; root=$7
-shift 7
+apps=$1; name=$2; ts=$3; src=$4; bin=$5; cap=$6; root=$7; stamp=$8; bun=$9
+shift 9
 r=$apps/$name/releases
 out=$r/$ts.tmp
 log=$root/$name/$ts.log
@@ -264,10 +264,20 @@ if [ "$again" != "$sha" ]; then
   echo "build=changed"
   exit 0
 fi
+if [ -n "$stamp" ]; then
+  if [ -x "$bun" ] && "$bun" -e 'const fs=require("fs");const f=process.argv[1];const j=JSON.parse(fs.readFileSync(f,"utf8"));j.deploy=JSON.parse(process.argv[2]);fs.writeFileSync(f+".new",JSON.stringify(j,null,2)+"\\n");fs.renameSync(f+".new",f)' "$out/build.json" "$stamp" 2>>"$log"; then :; else rm -f "$out/build.json.new"; echo "stamp=failed"; fi
+fi
 mv "$out" "$r/$ts"
 echo "sha=$sha"
 echo "build=ok"
 tailed
+`;
+
+/** The build.json of one release, for the stamp it holds (a release without one answers nothing). */
+export const READ_BUILD_JSON = `
+case $3 in *[!0-9TZ.]*) exit 0 ;; esac
+head -c 65536 "$1/$2/releases/$3/build.json" 2>/dev/null
+exit 0
 `;
 
 /** The build folder of one app: the staged project, the log and the marker. Another app's folder stays. */

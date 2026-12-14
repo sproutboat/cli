@@ -16,6 +16,7 @@ import {
   type UploadSource,
 } from "./host-box";
 import { count, shortReason, type HostIo } from "./host-output";
+import { makeStamp, servingText, withCommit, type DeployStamp, type GitInfo } from "./host-stamp";
 import { tomlBlocker } from "./host-stage";
 
 export const KEEP_RELEASES = 5;
@@ -301,6 +302,8 @@ export type HostDeployInput = {
   localOnly?: string;
   /** The project's config is a wrangler.toml: the kit that compiles it has to be one that reads it. */
   toml?: boolean;
+  /** The commit the project is at, recorded in the release; unset when it is not a git repository. */
+  git?: GitInfo;
   required: readonly string[];
 };
 
@@ -311,8 +314,8 @@ export type HostDeployDeps = {
   box: Box;
   io: HostIo;
   clock: HostClock;
-  /** Compiles the project with the kit (a version or a directory) and says what to copy. */
-  build(kit: string): Promise<UploadSource>;
+  /** Compiles the project with the kit (a version or a directory), puts the stamp into its build.json and says what to copy. */
+  build(kit: string, stamp: DeployStamp): Promise<UploadSource>;
   /** Bundles the project and writes what the box compiles: needed when the build can run on the box. */
   stage?(): Promise<StagedProject>;
 };
@@ -375,11 +378,14 @@ export async function deployToHost(input: HostDeployInput, deps: HostDeployDeps)
       return { status: "dry_run", exitCode: 0 };
     }
     const release = releaseId(clock.now(), state.releases);
+    const stamp = makeStamp(input.git, clock.now());
+    if (stamp.sha !== undefined) io.detail(`commit    ${stamp.sha}${stamp.dirty ? " (with uncommitted changes)" : ""}`);
     const source = await buildRelease(deps, {
       input,
       info,
       plan,
       release,
+      stamp,
       kit: input.kit ?? info.version!,
     });
     if (source !== undefined) {
@@ -387,8 +393,8 @@ export async function deployToHost(input: HostDeployInput, deps: HostDeployDeps)
         `copy      releases/${release} (${source.files.join(", ")}${source.project ? `, ${source.project.paths.join(", ")}` : ""})`,
       );
       await box.upload(input.name, release, source);
-      io.step("ok", "copied", release);
-    } else io.step("ok", "release", release);
+      io.step("ok", "copied", withCommit(release, stamp));
+    } else io.step("ok", "release", withCommit(release, stamp));
     empty = false;
     if (owner === "write") await box.setOwner(input.name, OWNER);
     const previous = (await box.switchTo(input.name, release)) ?? state.current;
@@ -411,8 +417,10 @@ export async function deployToHost(input: HostDeployInput, deps: HostDeployDeps)
     return await finish({
       box,
       io,
+      clock,
       name: input.name,
       release,
+      stamp,
       previous,
       row,
       verdict,
@@ -432,6 +440,7 @@ type BuildContext = {
   info: BoxInfo;
   plan: BuildPlan;
   release: string;
+  stamp: DeployStamp;
   kit: string;
 };
 
@@ -446,7 +455,7 @@ async function buildRelease(deps: HostDeployDeps, context: BuildContext): Promis
   if (plan.why !== undefined) io.step("warn", "build on box", `not possible: ${plan.why}`);
   const started = clock.now().getTime();
   try {
-    const source = await deps.build(context.kit);
+    const source = await deps.build(context.kit, context.stamp);
     io.step("ok", "built", `locally · ${seconds(started, clock)}`);
     return source;
   } catch (error) {
@@ -479,6 +488,7 @@ async function buildOnBox(deps: HostDeployDeps, context: BuildContext): Promise<
       dir,
       capMiB: plan.capMiB!,
       assets: staged.source.project?.paths ?? [],
+      stamp: context.stamp,
     });
   } finally {
     await box.cleanBuild(input.name).catch(() => undefined);
@@ -518,9 +528,22 @@ async function buildOnBox(deps: HostDeployDeps, context: BuildContext): Promise<
 }
 
 /** What a verdict that kept the version says after the health check: the live release, or that nothing changed. */
-function liveLine(io: HostIo, verdict: Verdict & { kind: "ok" }, release: string): void {
+function liveLine(
+  io: HostIo,
+  verdict: Verdict & { kind: "ok" },
+  serving: { release: string; stamp: DeployStamp | undefined; now: Date },
+): void {
   if (verdict.unchanged) io.step("ok", "unchanged", "same module", { final: true });
-  else io.step("ok", "live", release, { final: true });
+  else io.step("ok", "live", servingText(serving.release, serving.stamp, serving.now), { final: true });
+}
+
+/** The stamp of a release on the box; a release that has none, or that cannot be read, has none. */
+async function stampOf(box: Box, name: string, release: string): Promise<DeployStamp | undefined> {
+  try {
+    return await box.releaseStamp(name, release);
+  } catch {
+    return undefined;
+  }
 }
 
 /** A verdict with no daemon rollback behind it: the version stays linked, and the line says why that is not a rollback. */
@@ -535,24 +558,27 @@ function failingLines(io: HostIo, verdict: Verdict & { kind: "failing" }): void 
 async function finish(input: {
   box: Box;
   io: HostIo;
+  clock: HostClock;
   name: string;
   release: string;
+  stamp: DeployStamp;
   previous: string | undefined;
   row: ReloadRow;
   verdict: Verdict;
   first: boolean;
   state: AppState;
 }): Promise<HostOutcome> {
-  const { box, io, name, release, previous, row, verdict } = input;
+  const { box, io, clock, name, release, previous, row, verdict } = input;
   if (verdict.kind === "bad") {
     failedCheck(io, row, verdict.reason);
+    const was = previous === undefined ? undefined : await stampOf(box, name, previous);
     if (previous !== undefined) {
       await relink(box, name, previous, io);
       await box.removeReleases(name, [release]);
     } else if (input.first) await box.abandon(name);
     const served =
       previous !== undefined
-        ? `serving ${previous}`
+        ? `serving ${servingText(previous, was, clock.now())}`
         : input.first
           ? "app folder removed"
           : "nothing was serving before";
@@ -577,7 +603,7 @@ async function finish(input: {
   healthCheck(io, verdict);
   const gone = releasesToRemove([...input.state.releases, release], [release, previous]);
   await box.removeReleases(name, gone);
-  liveLine(io, verdict, release);
+  liveLine(io, verdict, { release, stamp: input.stamp, now: clock.now() });
   return {
     status: verdict.unchanged ? "unchanged" : "deployed",
     release,
@@ -639,9 +665,13 @@ export async function rollbackOnHost(
         await box.reload(input.name);
       }
       failedCheck(io, row, verdict.reason);
-      io.step("undo", "restored", from === undefined ? "nothing was serving before" : `serving ${from}`, {
-        final: true,
-      });
+      const was = from === undefined ? undefined : await stampOf(box, input.name, from);
+      io.step(
+        "undo",
+        "restored",
+        from === undefined ? "nothing was serving before" : `serving ${servingText(from, was, clock.now())}`,
+        { final: true },
+      );
       return {
         status: "rolled_back",
         release: target,
@@ -660,7 +690,10 @@ export async function rollbackOnHost(
     }
     healthCheck(io, verdict);
     if (verdict.unchanged) io.step("ok", "unchanged", "already live", { final: true });
-    else io.step("ok", "live", target, { final: true });
+    else
+      io.step("ok", "live", servingText(target, await stampOf(box, input.name, target), clock.now()), {
+        final: true,
+      });
     return {
       status: verdict.unchanged ? "unchanged" : "deployed",
       release: target,
