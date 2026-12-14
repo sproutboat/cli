@@ -3,7 +3,7 @@ on:
   push:
     tags: ["v*"]
   # Run it by hand for an existing tag. The workflow file comes from the ref the run is started on, the code from the tag, and the release
-  # helpers (tools/) from the workflow's own commit, so an older tag can be released or checked with today's workflow. With `publish` off
+  # helpers (tools/) from the workflow's own commit. A tag older than the darwin-x64 re-sign (before 0.77) fails verify-darwin: its build has no signer. With `publish` off
   # (the default) every job runs except the npm publish and the GitHub release: a dry run.
   workflow_dispatch:
     inputs:
