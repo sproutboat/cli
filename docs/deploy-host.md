@@ -70,6 +70,65 @@ itself, to the app's first route host (or `<name>.localhost`) at `--probe-path`
 app has no earlier version to go back to: if its requests fail, the CLI says so and
 exits 1 but leaves the release linked.
 
+## The wrangler file
+
+`deploy --host` reads the project's `wrangler.json`, `wrangler.jsonc` or `wrangler.toml`, the first
+of them in that order, as Wrangler does. A `wrangler.toml` needs sproutd 2026.12.14 or newer on the
+box (its kit is what reads the file); an older box is refused before anything is built or copied.
+
+- On the box: a `wrangler.json` or `wrangler.jsonc` goes there as it is, with `main` pointing at the
+  bundle and the comments kept. A `wrangler.toml` goes as the `wrangler.jsonc` the kit would write for
+  it: the same tables as JSON, `main` on the bundle. A TOML date or time (an unquoted
+  `compatibility_date = 2026-11-22`) cannot become JSON without changing its meaning, so it is refused
+  with its key: put it in quotes.
+- Here: the kit writes `wrangler.jsonc` whatever the project's file was, and that is the file the
+  release carries.
+- Either way the release folder holds `wrangler.jsonc`, and the daemon reads that and `module.so`.
+  A string `vars` value is read from it when the daemon starts the app, not compiled in.
+
+## Static assets
+
+An app with `assets` in its wrangler file deploys the same way from either build. The folder must sit
+inside the project (the release carries it at the same relative path), sproutd serves its files before
+the Worker runs, and `env.ASSETS` reads a copy that the build bakes into the module, so a change to a
+file in the folder is a new module and a new release. A rollback brings the old files back with the old
+module. An assets-only project and an assets folder inside `dist/` are built here (see below).
+
+sproutd serves `assets` only when the service runs with `--experimental`, which also lets in the
+`services` and `analytics_engine_datasets` fields that it serves in part. The unit that
+`sproutd service install` writes has no such flag and the command has no option for one, so on a box
+set up as above the daemon refuses an app with `assets` when the deploy reloads it, whichever side
+built it:
+
+```
+assets-box → me@box (sproutd 2026.12.14)
+✓ built            on box · 3.4 s
+✓ release          20261214T164136Z
+✗ reload           the daemon refused the module
+  .../assets-box/current/wrangler.jsonc: `assets` is only partly served (...): start `sproutd serve --experimental` to use it
+  the service on this box runs without --experimental, so it serves no app with `assets`: ...
+↩ rolled back      app folder removed
+```
+
+The previous release (or, for a first deploy, no folder at all) is what is left, and the exit code is 1.
+The CLI never edits the service. To allow assets, the operator on the box adds the flag with a systemd
+drop-in, which copies the unit's own `ExecStart` line and appends the flag:
+
+```sh
+mkdir -p ~/.config/systemd/user/sproutd.service.d
+{ echo '[Service]'; echo 'ExecStart='; echo "$(systemctl --user cat sproutd | grep -m1 '^ExecStart=') --experimental"; } \
+  > ~/.config/systemd/user/sproutd.service.d/experimental.conf
+systemctl --user daemon-reload
+systemctl --user restart sproutd
+```
+
+- The restart is a restart of every app on the box, like upgrading sproutd, not a swap.
+- `sproutd service install` leaves the drop-in alone, and an upgrade keeps it, because `ExecStart`
+  goes through `current`. The drop-in holds a copy of the line, though: after `sproutd service install
+  --listen ...` with another address, change the drop-in too.
+- `_headers`, `_redirects`, `.assetsignore` and `base_path` are not applied by sproutd.
+- To go back to a stock service, delete the drop-in file and restart.
+
 ## Where it builds: on the box or here
 
 By default the box compiles. The CLI bundles your handler with the same bundler a local
@@ -324,6 +383,26 @@ probe uses.
   and no HTTP request is dropped.
 - Upgrading sproutd itself (running the installer again) is a restart, not a swap.
 - The release assets folder must sit inside the project: it is copied at the same
-  relative path.
+  relative path. On a stock service an app with assets is refused (see "Static assets").
+- Building on the box, in detail:
+  - Wasm, text and data imports were not tried on the box. The bundle is made here and
+    compiled there, so a bundle that sproutd refuses fails the deploy with the compile's
+    exit code, and it does not fall back to a build here.
+  - An ssh connection that drops during a compile is not retried. The compile may finish
+    and hold the box's build lock for a moment, and the `releases/<time>.tmp` it leaves is
+    removed by the next deploy. Run the deploy again. This was not tried live.
+  - A very large app (Effect or Alchemy sized) may need 2.5 GiB or more for its compile,
+    and the cap is at most 3 GiB. This is not measured. A box with 1 GB of memory builds
+    here.
+  - The probe cannot see a memory limit set on `app.slice`, where the compile runs (it
+    reads the user's service cgroup and the ones above it). On such a box the compile is
+    killed, and the deploy goes on with a build here (`killed (exit 143), probably out of
+    memory`), or fails under `--build box`.
+  - `sproutd build` prints no digest of the module it wrote. The CLI checks `module.so`
+    before and after it copies the assets in, and before the rename, and `--verbose` prints
+    the hash, but there is no comparison against a digest made at build time (a build here
+    has one).
+  - A release built on the box carries the wrangler file the kit wrote, with `main` on the
+    bundle. The daemon reads `module.so` and the vars, not `main`.
 - On Windows, OpenSSH has no connection sharing: each step opens its own
   connection, and the CLI works the same.
