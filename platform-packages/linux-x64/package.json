@@ -9,7 +9,6 @@
   },
   "files": [
     "bin/sproutboat",
-    "bin/zig.tar.xz",
     "THIRD_PARTY_NOTICES.md"
   ],
   "os": [

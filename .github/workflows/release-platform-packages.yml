@@ -39,8 +39,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Both darwin packages are cross-built on Linux by default (`bun build --compile --target bun-darwin-*`; the
-          # vendored Zig archive is per-target). GitHub's macOS pools left releases queued for 30+ minutes several
+          # Both darwin packages are cross-built on Linux by default (`bun build --compile --target bun-darwin-*`; a package is
+          # the compiled binary only, no Zig). GitHub's macOS pools left releases queued for 30+ minutes several
           # times, and on 2026-12-14 gave neither macOS leg of v0.75.0 a runner at all. The Linux-built binaries were
           # checked on Apple Silicon that day: arm64 carries a valid ad-hoc signature and runs; x64 runs under
           # Rosetta with the same signature as the macOS-built 0.74.1. A cross-built binary can't run on the runner

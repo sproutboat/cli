@@ -4,7 +4,14 @@ import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { ensureZig, inspectToolchain, resolveHostCompiler, ZIG_VERSION, ZigToolchainError } from "./toolchain";
+import {
+  ensureZig,
+  ensureZigArchive,
+  inspectToolchain,
+  resolveHostCompiler,
+  ZIG_VERSION,
+  ZigToolchainError,
+} from "./toolchain";
 
 const temporary: string[] = [];
 afterEach(async () => {
@@ -86,7 +93,7 @@ test("resolveHostCompiler prefers CC/AR overrides and never touches Zig for them
   }
 });
 
-test("a corrupt Zig cache is replaced from the verified archive", async () => {
+test("a corrupt unpacked Zig is replaced from the cached archive with no new download", async () => {
   const { archive, sha256 } = await fixture();
   const cacheRoot = await mkdtemp(join(tmpdir(), "sb-zig-corrupt-"));
   temporary.push(cacheRoot);
@@ -105,7 +112,7 @@ test("a corrupt Zig cache is replaced from the verified archive", async () => {
   const bin = await ensureZig(options);
   await writeFile(bin, "corrupt");
   await ensureZig(options);
-  expect(requests).toBe(2);
+  expect(requests).toBe(1);
   expect(await readFile(bin, "utf8")).toContain("fixture zig");
 });
 
@@ -197,7 +204,7 @@ test("an unusable pinned Zig is classified before it can publish a cache", async
   expect(error).toBeInstanceOf(ZigToolchainError);
   if (!(error instanceof ZigToolchainError)) throw error;
   expect(error.kind).toBe("compiler");
-  expect((await readdir(cacheRoot)).some((name) => name.startsWith("zig-"))).toBe(false);
+  expect((await readdir(cacheRoot)).some((name) => name.startsWith(`zig-${ZIG_VERSION}-`))).toBe(false);
 });
 
 test("managed Zig validation exercises the C cross-compiler Sproutboat uses", async () => {
@@ -258,4 +265,151 @@ test("toolchain doctor inspection is non-mutating and identifies every managed c
   expect(report.sqlite.path).toContain("sqlite-");
   expect(report.bearssl.path).toContain("bearssl-");
   expect(report.prerequisites.tar).not.toBeUndefined();
+});
+
+const archiveName = `zig-archive-${ZIG_VERSION}-x86_64-linux.tar.xz`;
+
+test("the first build downloads Zig once, announces it once, and keeps the archive in the shared cache", async () => {
+  const { archive, sha256 } = await fixture();
+  const cacheRoot = await mkdtemp(join(tmpdir(), "sb-zig-first-"));
+  temporary.push(cacheRoot);
+  const server = Bun.serve({ port: 0, fetch: () => new Response(Bun.file(archive)) });
+  try {
+    let announced = 0;
+    const bin = await ensureZig({
+      cacheRoot,
+      platform: "x86_64-linux",
+      url: `http://127.0.0.1:${server.port}/zig.tar.xz`,
+      expectedSha256: sha256,
+      validate: false,
+      onDownload: () => {
+        announced += 1;
+      },
+    });
+    expect(await readFile(bin, "utf8")).toContain("fixture zig");
+    expect(announced).toBe(1);
+    expect(existsSync(join(cacheRoot, archiveName))).toBe(true);
+  } finally {
+    await server.stop(true);
+  }
+});
+
+test("a cached Zig downloads nothing and says nothing", async () => {
+  const { archive, sha256 } = await fixture();
+  const cacheRoot = await mkdtemp(join(tmpdir(), "sb-zig-cached-"));
+  temporary.push(cacheRoot);
+  const base = { cacheRoot, platform: "x86_64-linux" as const, expectedSha256: sha256, validate: false };
+  await ensureZig({ ...base, url: "fixture", fetcher: async () => new Response(Bun.file(archive)) });
+  let fetched = 0;
+  let announced = 0;
+  const offline = {
+    ...base,
+    onDownload: () => {
+      announced += 1;
+    },
+    fetcher: async () => {
+      fetched += 1;
+      throw new Error("offline");
+    },
+  };
+  await ensureZig(offline);
+  await rm(join(cacheRoot, `zig-${ZIG_VERSION}-x86_64-linux`), { recursive: true, force: true });
+  await ensureZig(offline);
+  expect(fetched).toBe(0);
+  expect(announced).toBe(0);
+});
+
+test("a download that does not match the pinned SHA-256 is refused and cached nowhere", async () => {
+  const { archive } = await fixture();
+  const cacheRoot = await mkdtemp(join(tmpdir(), "sb-zig-refused-"));
+  temporary.push(cacheRoot);
+  const error = await ensureZigArchive("x86_64-linux", {
+    cacheRoot,
+    url: "fixture",
+    expectedSha256: "0".repeat(64),
+    fetcher: async () => new Response(Bun.file(archive)),
+    onDownload: () => {},
+  }).catch((cause: unknown) => cause);
+  if (!(error instanceof ZigToolchainError)) throw error;
+  expect(error.kind).toBe("integrity");
+  expect(error.message).toContain("sha256 mismatch, refused and not cached");
+  expect(await readdir(cacheRoot)).toEqual([]);
+});
+
+test("a cached archive that no longer matches is not trusted", async () => {
+  const { archive, sha256 } = await fixture();
+  const cacheRoot = await mkdtemp(join(tmpdir(), "sb-zig-tampered-"));
+  temporary.push(cacheRoot);
+  await writeFile(join(cacheRoot, archiveName), "not the archive");
+  let fetched = 0;
+  const path = await ensureZigArchive("x86_64-linux", {
+    cacheRoot,
+    url: "fixture",
+    expectedSha256: sha256,
+    fetcher: async () => {
+      fetched += 1;
+      return new Response(Bun.file(archive));
+    },
+    onDownload: () => {},
+  });
+  expect(fetched).toBe(1);
+  expect(path).toBe(join(cacheRoot, archiveName));
+  expect(await Bun.file(path).arrayBuffer()).toEqual(await Bun.file(archive).arrayBuffer());
+});
+
+test("offline, the error says what to do and caches nothing", async () => {
+  const cacheRoot = await mkdtemp(join(tmpdir(), "sb-zig-offline-"));
+  temporary.push(cacheRoot);
+  const error = await ensureZig({
+    cacheRoot,
+    platform: "x86_64-linux",
+    url: "http://127.0.0.1:1/zig.tar.xz",
+    timeoutMs: 2_000,
+    onDownload: () => {},
+  }).catch((cause: unknown) => cause);
+  if (!(error instanceof ZigToolchainError)) throw error;
+  expect(error.kind).toBe("download");
+  expect(error.message).toContain("could not download pinned Zig");
+  expect(error.message).toContain("Retry with a network connection");
+  expect(error.message).toContain(join(cacheRoot, archiveName));
+  expect(error.message).toContain("SPROUTBOAT_ZIG_URL");
+  expect(error.message).toContain("SPROUTBOAT_ZIG to a Zig");
+  expect(await readdir(cacheRoot)).toEqual([]);
+});
+
+test("an archive the sproutd kit already downloaded is reused, not fetched again", async () => {
+  const { archive, sha256 } = await fixture();
+  const cacheRoot = await mkdtemp(join(tmpdir(), "sb-zig-kit-"));
+  temporary.push(cacheRoot);
+  const kitArchives = join(cacheRoot, "sproutd-kit", "compile-2026.12.14", "archives");
+  await mkdir(kitArchives, { recursive: true });
+  await Bun.write(join(kitArchives, `zig-x86_64-linux-${ZIG_VERSION}.tar.xz`), Bun.file(archive));
+  let fetched = 0;
+  const bin = await ensureZig({
+    cacheRoot,
+    platform: "x86_64-linux",
+    expectedSha256: sha256,
+    validate: false,
+    onDownload: () => {
+      fetched += 1;
+    },
+  });
+  expect(await readFile(bin, "utf8")).toContain("fixture zig");
+  expect(fetched).toBe(0);
+  expect(existsSync(join(cacheRoot, archiveName))).toBe(true);
+});
+
+test("SPROUTBOAT_ZIG_URL accepts a file:// URL for an offline machine", async () => {
+  const { archive, sha256 } = await fixture();
+  const cacheRoot = await mkdtemp(join(tmpdir(), "sb-zig-file-"));
+  temporary.push(cacheRoot);
+  const saved = process.env.SPROUTBOAT_ZIG_URL;
+  process.env.SPROUTBOAT_ZIG_URL = `file://${archive}`;
+  try {
+    const path = await ensureZigArchive("x86_64-linux", { cacheRoot, expectedSha256: sha256, onDownload: () => {} });
+    expect(existsSync(path)).toBe(true);
+  } finally {
+    if (saved === undefined) delete process.env.SPROUTBOAT_ZIG_URL;
+    else process.env.SPROUTBOAT_ZIG_URL = saved;
+  }
 });

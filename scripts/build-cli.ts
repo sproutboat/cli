@@ -5,15 +5,14 @@
  */
 import { chmod, copyFile, mkdir, rm } from "node:fs/promises";
 import { resolve } from "node:path";
-import { ensureZigArchive, type ZigPlatform } from "../src/toolchain";
 
-type Target = { platform: "darwin" | "linux"; arch: "arm64" | "x64"; bunTarget: string; zigPlatform: ZigPlatform };
+type Target = { platform: "darwin" | "linux"; arch: "arm64" | "x64"; bunTarget: string };
 
 const TARGETS: Target[] = [
-  { platform: "darwin", arch: "arm64", bunTarget: "bun-darwin-arm64", zigPlatform: "aarch64-macos" },
-  { platform: "darwin", arch: "x64", bunTarget: "bun-darwin-x64", zigPlatform: "x86_64-macos" },
-  { platform: "linux", arch: "arm64", bunTarget: "bun-linux-arm64", zigPlatform: "aarch64-linux" },
-  { platform: "linux", arch: "x64", bunTarget: "bun-linux-x64", zigPlatform: "x86_64-linux" },
+  { platform: "darwin", arch: "arm64", bunTarget: "bun-darwin-arm64" },
+  { platform: "darwin", arch: "x64", bunTarget: "bun-darwin-x64" },
+  { platform: "linux", arch: "arm64", bunTarget: "bun-linux-arm64" },
+  { platform: "linux", arch: "x64", bunTarget: "bun-linux-x64" },
 ];
 
 function hostTarget(): Target {
@@ -32,6 +31,7 @@ async function buildOne(target: Target): Promise<void> {
   const out = resolve(packageDir, "bin", "sproutboat");
   await mkdir(resolve(out, ".."), { recursive: true });
   await rm(resolve(packageDir, "bin", "esbuild"), { force: true });
+  await rm(resolve(packageDir, "bin", "zig.tar.xz"), { force: true });
   // SAFETY: package.json is this release's manifest and npm requires its version.
   const version = ((await Bun.file(resolve(root, "package.json")).json()) as { version: string }).version;
   // SAFETY: every checked-in platform package manifest owns a required string version.
@@ -53,10 +53,6 @@ async function buildOne(target: Target): Promise<void> {
     { cwd: root, stdout: "inherit", stderr: "inherit" },
   );
   if ((await child.exited) !== 0) throw new Error(`compile failed for ${target.platform}-${target.arch}`);
-  // The compressed archive (~50 MB), not the ~400 MB extracted install: Zig's lib/ carries libc sources for every target,
-  // which only matters once, on extract. `ensureZig` (src/toolchain.ts) looks for this file next to the executable before
-  // the network, as with the vendored uWebSockets archive.
-  await copyFile(await ensureZigArchive(target.zigPlatform), resolve(packageDir, "bin", "zig.tar.xz"));
   await copyFile(resolve(root, "THIRD_PARTY_NOTICES.md"), resolve(packageDir, "THIRD_PARTY_NOTICES.md"));
   await chmod(out, 0o755);
 }

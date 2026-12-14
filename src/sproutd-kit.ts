@@ -56,6 +56,26 @@ export function kitCompileCache(version: string): string {
   return resolve(kitCacheRoot(), `compile-${version}`);
 }
 
+const hostZigPlatform = (): string =>
+  `${arch() === "arm64" ? "aarch64" : "x86_64"}-${platform() === "darwin" ? "macos" : "linux"}`;
+
+/**
+ * What to say when the kit's compile failed and its Zig was still not there afterwards: the kit fetches Zig itself and its own
+ * error is a bare fetch failure. The archive it seeds from is the one the CLI's standalone build keeps in the same cache.
+ */
+export function kitZigHint(
+  version: string,
+  env: Record<string, string | undefined> = process.env,
+  home: string = homedir(),
+): string | undefined {
+  if (!needsZigDownload(version, env, home)) return undefined;
+  const host = hostZigPlatform();
+  return [
+    "Zig (about 55 MB to download) is not in the cache and the kit could not fetch it: retry with a network connection,",
+    `put zig-${host}-0.16.0.tar.xz at ~/.cache/sproutboat/zig-archive-0.16.0-${host}.tar.xz, or set SPROUTD_ZIG to a Zig 0.16.0 binary`,
+  ].join(" ");
+}
+
 /**
  * Whether the kit will download its Zig (about 455 MB) on this compile, by the kit's own rules (build/deps.ts in sproutd):
  * not when SPROUTD_ZIG names a Zig, when the compile cache holds an extracted `zig-<host>-<version>` (marked `.complete`)
@@ -67,7 +87,7 @@ export function needsZigDownload(
   home: string = homedir(),
 ): boolean {
   if (env.SPROUTD_ZIG) return false;
-  const host = `${arch() === "arm64" ? "aarch64" : "x86_64"}-${platform() === "darwin" ? "macos" : "linux"}`;
+  const host = hostZigPlatform();
   const names = (dir: string): string[] => {
     try {
       return readdirSync(dir);
