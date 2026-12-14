@@ -18,6 +18,8 @@ export type FakeOptions = {
   /** A Cloud that predates `hosts_patch`: a spec carrying it is a 400 naming the key, as the real one answered. */
   legacyHosts?: boolean;
   appExists?: boolean;
+  /** A deleted app of this name left storage: a deploy of the new app answers with the Cloud's `reused-name-storage` warning (sproutboat-cloud leftover-storage.ts). */
+  leftoverStorage?: boolean;
   /** The secret names the app declares. A secret written under another name answers with a `secret-not-declared` warning, as the real Cloud does; unset, every name counts as declared. */
   declaredSecrets?: string[];
   /** Fail every authenticated call with this status. */
@@ -163,6 +165,18 @@ export function startFakeCloud(options: FakeOptions = {}) {
   let tokenPolls = 0;
   let revoked = false;
   let appExists = options.appExists ?? false;
+  const reusedWarning = () =>
+    options.leftoverStorage && !appExists
+      ? {
+          warnings: [
+            {
+              code: "reused-name-storage",
+              message:
+                "This app reattaches the storage left by a deleted app of the same name (KV, D1, R2, queues, Durable Objects). To start empty, deploy under a new name.",
+            },
+          ],
+        }
+      : {};
   let generation = 0;
   let lastProject = "hello";
   let applies = [...(options.applyStates ?? ["applied"])];
@@ -567,6 +581,7 @@ export function startFakeCloud(options: FakeOptions = {}) {
           return Response.json({ error: "source not uploaded", reason: "source-missing" }, { status: 409 });
         buildRequests.push(sent);
         lastProject = m[1]!;
+        const reused = reusedWarning();
         const build: FakeBuild = {
           id: `bld_${++buildCount}`,
           body: sent,
@@ -579,9 +594,9 @@ export function startFakeCloud(options: FakeOptions = {}) {
         builds.set(build.id, build);
         if (mode === "cached") {
           finish(build);
-          return Response.json(view(build), { status: 200 });
+          return Response.json({ ...view(build), ...reused }, { status: 200 });
         }
-        return Response.json(view(build), { status: 202 });
+        return Response.json({ ...view(build), ...reused }, { status: 202 });
       }
       m = /^\/v1\/builds\/([^/]+)\/events$/.exec(path);
       if (m && request.method === "GET") {
@@ -963,9 +978,16 @@ export function startFakeCloud(options: FakeOptions = {}) {
         if ("required_secrets" in sent)
           liveRequired = Array.isArray(sent.required_secrets) ? sent.required_secrets.filter(isString) : [];
         lastProject = m[1]!;
+        const reused = reusedWarning();
         appExists = true;
         generation++;
-        return Response.json({ app_id: m[1], record_generation: generation, host_id: "h1", placement_generation: 1 });
+        return Response.json({
+          app_id: m[1],
+          record_generation: generation,
+          host_id: "h1",
+          placement_generation: 1,
+          ...reused,
+        });
       }
       return Response.json({ error: "not found" }, { status: 404 });
     },

@@ -254,6 +254,29 @@ describe("buildAndDeploy", () => {
     });
   });
 
+  test("a name with storage left by a deleted app says so before the build log, and a plain deploy does not", async () => {
+    await withCloud({ leftoverStorage: true }, async (cloud) => {
+      const { io, lines } = fakeIo();
+      await buildAndDeploy(plan(cloud.url), io);
+      expect(lines).toContain(
+        "! This app reattaches the storage left by a deleted app of the same name (KV, D1, R2, queues, Durable Objects). To start empty, deploy under a new name.",
+      );
+      expect(
+        lines.indexOf(
+          "! This app reattaches the storage left by a deleted app of the same name (KV, D1, R2, queues, Durable Objects). To start empty, deploy under a new name.",
+        ),
+      ).toBeLessThan(lines.findIndex((l) => l.includes("Built")));
+      const again = fakeIo();
+      await buildAndDeploy(plan(cloud.url), again.io); // the app exists now: nothing is reattached
+      expect(again.lines.join("\n")).not.toContain("reattaches");
+    });
+    await withCloud({}, async (cloud) => {
+      const { io, lines } = fakeIo();
+      await buildAndDeploy(plan(cloud.url), io);
+      expect(lines.join("\n")).not.toContain("reattaches");
+    });
+  });
+
   test("a new app over the app limit stops before the first upload, with the Cloud's own message", async () => {
     const message =
       "Free alpha limit: 5 apps per account, and you have 5. Delete one first. Ask for more at support@sproutboat.com.";
