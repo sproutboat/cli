@@ -7,6 +7,7 @@
 import { cpSync } from "node:fs";
 import { join } from "node:path";
 import { descendantPids, Harness, HarnessFailure } from "../test/fixtures/lib/harness";
+import { assertPartition, parseShard, shardOf } from "../test/fixtures/lib/shard";
 import { applyProjectMigrations } from "../test/fixtures/lib/migrations";
 import { FIXTURES_DIR, loadProjectConfig, projectDir } from "../test/fixtures/lib/projects";
 import { buildStandalone } from "../src/standalone-build";
@@ -98,11 +99,25 @@ function freePort(): number {
 
 const wanted = process.argv.slice(2);
 for (const name of wanted) if (!isName(name)) throw new Error(`no such example: ${name}`);
-const names: Name[] = wanted.length
+const allNames: Name[] = wanted.length
   ? wanted.filter(isName)
   : Object.keys(EXAMPLES)
       .filter(isName)
       .filter((name) => !STANDALONE_SKIPS.has(name));
+
+// SMOKE_SHARD=<i>/<n> runs shard i of n of that list (CI splits the run across n jobs). Every shard first checks that the n
+// shards together hold each example exactly once.
+const rawShard = process.env.SMOKE_SHARD;
+if (rawShard && wanted.length) throw new Error("SMOKE_SHARD and example names cannot be combined");
+const shard = rawShard ? parseShard(rawShard) : undefined;
+if (shard) assertPartition(allNames, shard.total);
+const names: Name[] = shard ? shardOf(allNames, shard) : allNames;
+if (shard) {
+  console.log(
+    `shard ${shard.index}/${shard.total}: ${names.length} of ${allNames.length} examples: ${names.join(", ")}`,
+  );
+  if (names.length === 0) process.exit(0);
+}
 
 const rawConcurrency = process.env.SMOKE_CONCURRENCY ?? "4";
 const concurrency = Number(rawConcurrency);
