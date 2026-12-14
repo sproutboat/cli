@@ -124,7 +124,7 @@ jobs:
   runtime-conformance-examples:
     name: runtime-conformance examples ${{ matrix.shard }}/${{ strategy.job-total }}
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.code == 'true' && needs.changes.outputs.light != 'true')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -281,7 +281,9 @@ jobs:
   # jobs it waits for) exactly as before, with the same condition.
   runtime-conformance:
     needs: [changes, runtime-conformance-examples, runtime-conformance-kitchen-sink]
-    if: always() && needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    # Skipped (so the required check passes) only on a docs-only or light pull request, like the jobs it waits for; when `changes` itself
+    # failed it runs and fails, because then the jobs it waits for did not succeed.
+    if: ${{ always() && (needs.changes.result != 'success' || (needs.changes.outputs.code == 'true' && needs.changes.outputs.light != 'true')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
