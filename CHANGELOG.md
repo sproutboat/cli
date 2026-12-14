@@ -10,6 +10,10 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+## [0.77.0] - 2026-12-16
+
+The platform packages no longer carry Zig, so an install is about 52-57 MB smaller; the first build that needs Zig downloads it once into the cache. The Intel macOS binary is now ad-hoc signed like the Apple Silicon one. `@sproutboat/dev` is 0.1.3.
+
 ### Changed
 
 - The Intel macOS binary is now ad-hoc signed, like the Apple Silicon one. Its signature used to be Bun's own Developer ID signature, which no longer matched the file.
@@ -2206,7 +2210,8 @@ its own package.
 - Renamed the package to `sproutboat` (was `@sproutboat/cli`); dropped the
   `sprout` bin alias in favour of a user-defined shell alias.
 
-[Unreleased]: https://github.com/sproutboat/cli/compare/v0.76.0...HEAD
+[Unreleased]: https://github.com/sproutboat/cli/compare/v0.77.0...HEAD
+[0.77.0]: https://github.com/sproutboat/cli/compare/v0.76.0...v0.77.0
 [0.76.0]: https://github.com/sproutboat/cli/compare/v0.75.0...v0.76.0
 [0.75.0]: https://github.com/sproutboat/cli/compare/v0.74.1...v0.75.0
 [0.74.1]: https://github.com/sproutboat/cli/compare/v0.74.0...v0.74.1
