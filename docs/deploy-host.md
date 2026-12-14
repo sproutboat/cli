@@ -189,22 +189,23 @@ One status line per step: a symbol, the step and a value. A deploy that works:
 ```
 hello → me@box (sproutd 2026.12.14)
 ✓ built            on box · 6.8 s
-✓ release          20261214T104736Z
+✓ release          20261214T104736Z · b4c5d6e
 ✓ health check     5/5 requests ok
-✓ live             20261214T104736Z
+✓ live             20261214T104736Z · b4c5d6e · deployed now
 ```
 
 `built` says where the build ran (`on box` or `locally`). `release` is the release the box
-built in place; a local build prints `copied` there instead, because it sends the files.
+built in place; a local build prints `copied` there instead, because it sends the files. Both
+end with the commit the project was at (see "Which commit is live" below).
 
 A deploy that the daemon rolls back:
 
 ```
 hello → me@box (sproutd 2026.12.14)
 ✓ built            on box · 6.8 s
-✓ release          20261214T104736Z
+✓ release          20261214T104736Z · c7d8e9f
 ✗ health check     3/3 requests failed
-↩ rolled back      serving 20261214T104720Z
+↩ rolled back      serving 20261214T104720Z · b4c5d6e · deployed 12 min ago
 ```
 
 A box that cannot compile, so the build runs here:
@@ -213,9 +214,9 @@ A box that cannot compile, so the build runs here:
 hello → me@box (sproutd 2026.12.14)
 ! build on box     not possible: serve-only install
 ✓ built            locally · 7.6 s
-✓ copied           20261214T104736Z
+✓ copied           20261214T104736Z · b4c5d6e
 ✓ health check     5/5 requests ok
-✓ live             20261214T104736Z
+✓ live             20261214T104736Z · b4c5d6e · deployed now
 ```
 
 The header names the app, the box and the sproutd version of the box. The marks
@@ -282,6 +283,42 @@ Other flags:
 
 `--host` cannot be combined with `--api-url`, `--profile`, `--account`, `--env`,
 `--module`, `--sproutd`, `--generation`, `--prepare-out` or `--secrets-file`.
+
+## Which commit is live
+
+Every release records where it came from, in a `deploy` key that the deploy adds to the release's
+`build.json` (sproutd reads the keys it knows and ignores this one; checked against 2026.12.14):
+
+```json
+"deploy": {
+  "at": "2026-12-14T17:18:04.177Z",
+  "commit": "38b1fc3",
+  "sha": "38b1fc3bc2a7b5494c4d43c7343171f7ba5caee2",
+  "dirty": false
+}
+```
+
+- `commit` and `sha` are the short and full sha of `HEAD` in the project's git repository. `dirty` is true
+  when the project folder has uncommitted changes (tracked or untracked, `dist/` left out, files outside
+  the project folder not counted). Outside a git repository, or with no commit yet, the key holds only `at`.
+- `at` is the time of the deploy on the machine that ran the CLI. On the box, the CLI has `sproutd build`
+  write `build.json` and then adds the key to it; a local build adds it before the files are copied. If
+  the box cannot add it (it uses the box's own Bun) the release is still made, without the key.
+
+The status lines say it. The `copied` or `release` line ends with the commit, with `-dirty` after it when
+the folder had changes (`b4c5d6e-dirty`). The line that says what serves ends with the commit and its age:
+
+```
+✓ live             20261214T104736Z · b4c5d6e · deployed now
+↩ rolled back      serving 20261214T104720Z · a1b2c3d · deployed 12 min ago
+✓ live             20261213T091500Z · a1b2c3d · deployed 3 h ago
+```
+
+That is `live` after a deploy (always `deployed now`), `rolled back` after a deploy the daemon undid, and
+`live` or `restored` after `rollback --host`; for a release that is not new, the commit and time are read
+from that release's `build.json` on the box. The age is `now` under a minute, then `12 min ago`, `3 h ago`,
+`1 day ago`, `2 days ago`. A release made before this existed (or by another tool) has no `deploy` key and
+prints only its id. `--verbose` adds the full sha (`commit    <sha>`, with a note when the folder had changes).
 
 ## Roll back
 
