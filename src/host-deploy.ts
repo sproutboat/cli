@@ -603,7 +603,8 @@ async function finish(input: {
   healthCheck(io, verdict);
   const gone = releasesToRemove([...input.state.releases, release], [release, previous]);
   await box.removeReleases(name, gone);
-  liveLine(io, verdict, { release, stamp: input.stamp, now: clock.now() });
+  // The release this run made is deployed now, whatever the build took: its age is counted from its own stamp.
+  liveLine(io, verdict, { release, stamp: input.stamp, now: new Date(input.stamp.at) });
   return {
     status: verdict.unchanged ? "unchanged" : "deployed",
     release,

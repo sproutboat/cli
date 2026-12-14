@@ -226,6 +226,17 @@ describe("a deploy records and prints the commit", () => {
     expect(Object.keys(box.stamps.get(done.release!)!)).toEqual(["at"]);
   });
 
+  test("a build that takes minutes still ends on 'deployed now': the release was made by this run", async () => {
+    const { clock, lines, box, deploy } = harness();
+    const slow = box.compile.bind(box);
+    box.compile = async (input) => {
+      await clock.sleep(91_000);
+      return slow(input);
+    };
+    const done = await deploy({ git: CLEAN });
+    expect(lines.at(-1)).toBe(`✓ live             ${done.release} · b4c5d6e · deployed now`);
+  });
+
   test("a build on the box is given the stamp to write, and its release line says the commit", async () => {
     const { box, lines, deploy } = harness();
     const done = await deploy({ git: CLEAN });
