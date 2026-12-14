@@ -759,12 +759,14 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
         ),
       );
     } else {
-      out(
-        dim(
-          "  the first compile downloads about 455 MB of Zig and can take a few minutes; later builds reuse the kit's cache",
-        ),
-      );
-      if (needsZigDownload(kit.manifest.version)) sink?.downloading?.();
+      if (needsZigDownload(kit.manifest.version)) {
+        out(
+          dim(
+            "  the first compile downloads about 455 MB of Zig and can take a few minutes; later builds reuse the kit's cache",
+          ),
+        );
+        sink?.downloading?.();
+      }
       const started = Date.now();
       const result = runKitCompile(kit, { wrangler, out: outDir });
       const seconds = ((Date.now() - started) / 1000).toFixed(1);
