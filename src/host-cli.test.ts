@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { arch, platform, tmpdir } from "node:os";
 import { join } from "node:path";
 import { assetsPathForHost, hasHostFlag, hostOnlyFlag, parseHostArgs } from "./host-cli";
 import { FAKE_SSH, PROBE_OUTPUT } from "./host-fake";
@@ -167,7 +167,8 @@ async function cli(args: string[], env: Record<string, string | undefined> = {})
       SPROUTBOAT_GENERATION: "",
       SPROUTBOAT_SPROUTD_KIT: "",
       SPROUTBOAT_TOOLCHAIN_CACHE: join(root, "cache"),
-      SPROUTBOAT_ZIG: "",
+      SPROUTD_ZIG: "",
+      HOME: join(root, "home"),
       ...env,
     },
     stdout: "pipe",
@@ -236,7 +237,7 @@ describe("the commands, as a user runs them", () => {
     expect(sshCalls()).toEqual([]);
   });
 
-  test("--verbose is the long flag and prints the detail", async () => {
+  test("--verbose is accepted on deploy --host, and is not the version", async () => {
     answers([{ match: "sproutd.service", stdout: "uname=Linux aarch64\n" }]);
     const run = await cli(["deploy", "--host", "me@box", "--verbose"]);
     expect(run.stdout).not.toMatch(/^sproutboat \d/);
@@ -322,11 +323,16 @@ describe("the commands, as a user runs them", () => {
     expect(run.stdout).not.toContain("Compiling");
     expect(sshCalls().join("\n")).not.toContain("tar -xf");
     const cached = join(root, "cache", "sproutd-kit", "compile-2026.12.22");
-    mkdirSync(join(cached, "zig-x86_64-linux-0.16.0"), { recursive: true });
+    const zig = join(
+      cached,
+      `zig-${arch() === "arm64" ? "aarch64" : "x86_64"}-${platform() === "darwin" ? "macos" : "linux"}-0.16.0`,
+    );
+    mkdirSync(zig, { recursive: true });
+    writeFileSync(join(zig, ".complete"), "");
     const warm = await cli(["deploy", "--host", "me@box", "--kit", kit]);
     expect(warm.stdout).not.toContain("first build");
     rmSync(cached, { recursive: true, force: true });
-    const own = await cli(["deploy", "--host", "me@box", "--kit", kit], { SPROUTBOAT_ZIG: "/opt/zig/zig" });
+    const own = await cli(["deploy", "--host", "me@box", "--kit", kit], { SPROUTD_ZIG: "/opt/zig/zig" });
     expect(own.stdout).not.toContain("first build");
     const hushed = await cli(["deploy", "--host", "me@box", "--kit", kit, "-q"]);
     expect(hushed.stdout).not.toContain("first build");

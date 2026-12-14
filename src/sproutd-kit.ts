@@ -6,7 +6,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { arch, homedir, platform } from "node:os";
 import { join, resolve } from "node:path";
 import { isBoolean, isString, jsonObject, parseJsonValue } from "./json";
 import type { SproutdBuildInfo } from "./sproutd-layout";
@@ -57,16 +57,33 @@ export function kitCompileCache(version: string): string {
 }
 
 /**
- * Whether the kit still has to fetch its Zig for this version: the compile cache holds no `zig-*` folder yet and
- * SPROUTBOAT_ZIG (a Zig binary of your own) is not set. The first compile of a kit version downloads about 455 MB.
+ * Whether the kit will download its Zig (about 455 MB) on this compile, by the kit's own rules (build/deps.ts in sproutd):
+ * not when SPROUTD_ZIG names a Zig, when the compile cache holds an extracted `zig-<host>-<version>` (marked `.complete`)
+ * or its archive in `archives/`, or when the CLI cache (~/.cache/sproutboat) holds a `zig-archive-<version>-<host>` seed.
  */
-export function needsZigDownload(version: string, env: Record<string, string | undefined> = process.env): boolean {
-  if (env.SPROUTBOAT_ZIG) return false;
-  try {
-    return !readdirSync(kitCompileCache(version)).some((name) => name.startsWith("zig-"));
-  } catch {
-    return true;
-  }
+export function needsZigDownload(
+  version: string,
+  env: Record<string, string | undefined> = process.env,
+  home: string = homedir(),
+): boolean {
+  if (env.SPROUTD_ZIG) return false;
+  const host = `${arch() === "arm64" ? "aarch64" : "x86_64"}-${platform() === "darwin" ? "macos" : "linux"}`;
+  const names = (dir: string): string[] => {
+    try {
+      return readdirSync(dir);
+    } catch {
+      return [];
+    }
+  };
+  const cache = kitCompileCache(version);
+  const extracted = names(cache).some(
+    (name) => name.startsWith(`zig-${host}-`) && !name.endsWith(".stage") && existsSync(join(cache, name, ".complete")),
+  );
+  const archived = names(join(cache, "archives")).some((name) => name.startsWith(`zig-${host}-`));
+  const seeded = names(join(home, ".cache/sproutboat")).some(
+    (name) => name.startsWith("zig-archive-") && name.includes(`-${host}.`),
+  );
+  return !(extracted || archived || seeded);
 }
 
 const isDirectory = async (path: string): Promise<boolean> => {

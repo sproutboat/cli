@@ -88,6 +88,7 @@ mean:
   missing secret under `--dry-run`, or `no rollback` on a first deploy whose
   requests fail (nothing earlier to go back to, so the release stays linked).
 - `-` the step was skipped (`health check` with `--no-wait`).
+- `…` a wait that would look stuck: `first build`, while the toolchain downloads.
 
 `health check` counts the CLI's own requests (up to 5), and the daemon's judgment
 shows up in the same line: `3/3 requests failed` means the daemon rolled the
@@ -116,7 +117,7 @@ hello → me@box (sproutd 2026.12.22)
 ```
 
 It prints only when a download happens (the kit itself, or its Zig, is not in the cache
-yet, and `SPROUTBOAT_ZIG` is not set), and `-q` leaves it out. The size and the kit
+yet, and `SPROUTD_ZIG` is not set), and `-q` leaves it out. The size and the kit
 path are in `--verbose`.
 
 The text and the symbols are the same on a terminal and when the output is piped or
