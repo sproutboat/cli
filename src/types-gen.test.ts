@@ -164,8 +164,8 @@ describe("compatibility dates choose the Promise types", () => {
     expect(at("2026-10-26")).toContain("BUCKET: R2BucketAsync;");
     expect(at("2026-10-27")).toContain("DO: DurableObjectNamespace;");
     expect(at("2026-10-28")).toContain("DO: DurableObjectNamespaceAsync;");
-    expect(at("2026-12-14")).toContain("LIMIT: RateLimit;");
-    expect(at("2026-12-15")).toContain("LIMIT: RateLimitAsync;");
+    expect(at("2098-12-31")).toContain("LIMIT: RateLimit;");
+    expect(at("2099-01-01")).toContain("LIMIT: RateLimitAsync;");
   });
 });
 

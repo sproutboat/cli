@@ -10,7 +10,7 @@
  * Promise (D1 2026-10-24, KV 2026-10-25, R2 2026-10-26): `KVNamespace`, `D1Database` and
  * `R2Bucket` are the synchronous types, `KVNamespaceAsync`, `D1DatabaseAsync` and
  * `R2BucketAsync` the Promise types, and `sproutboat types` gives each binding the one for the
- * project's date. The rate limiter follows the same rule from 2026-12-15 (`RateLimit`,
+ * project's date. The rate limiter follows the same rule from 2099-01-01 (`RateLimit`,
  * `RateLimitAsync`). `await` works at every date. Before compatibility date 2026-09-28, `env` is a
  * global only and `ctx` is the second handler argument. From that date, `env`
  * is also passed as the second argument and `ctx` as the third.
@@ -598,7 +598,7 @@ declare global {
   // ------------------------------------ Rate limiting
 
   /**
-   * A rate-limiter binding (#69), synchronous before 2026-12-15 (a Promise from then, as
+   * A rate-limiter binding (#69), synchronous before 2099-01-01 (a Promise from then, as
    * `RateLimitAsync`). `limit` and `period` are fixed in
    * sproutboat.jsonc; `limit({ key })` counts one call against a fixed window
    * and reports whether the key is still under the cap.
@@ -612,7 +612,7 @@ declare global {
   }
 
   /**
-   * The rate limiter from compatibility date 2026-12-15: `limit()` returns a Promise, as on Workers.
+   * The rate limiter from compatibility date 2099-01-01: `limit()` returns a Promise, as on Workers.
    * `sproutboat types` picks this type for a project at or after that date.
    */
   interface RateLimitAsync {
