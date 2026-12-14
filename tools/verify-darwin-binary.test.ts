@@ -15,9 +15,9 @@ afterAll(async () => {
 
 const PAGE = 4096;
 
-type Options = { cpu?: number; unsigned?: boolean; trailing?: number; sign?: boolean };
+type Options = { cpu?: number; unsigned?: boolean; trailing?: number; linkeditEnd?: number; linkeditVmsize?: number };
 
-/** A thin 64-bit Mach-O with an LC_CODE_SIGNATURE whose CodeDirectory hashes every 4 KiB page of the bytes before it. */
+/** A thin 64-bit Mach-O with an LC_CODE_SIGNATURE whose CodeDirectory hashes every 4 KiB page of the bytes before it, and a __LINKEDIT ending with it. */
 function machO(arch: Arch, options: Options = {}): Buffer {
   const cpu = options.cpu ?? (arch === "arm64" ? 0x0100000c : 0x01000007);
   const body = 3 * PAGE + 100; // three whole pages and a short last one
@@ -25,8 +25,8 @@ function machO(arch: Arch, options: Options = {}): Buffer {
   const file = Buffer.alloc(signedEnd);
   file.writeUInt32LE(0xfeedfacf, 0);
   file.writeUInt32LE(cpu, 4);
-  file.writeUInt32LE(options.unsigned ? 0 : 1, 16); // ncmds
-  file.writeUInt32LE(options.unsigned ? 0 : 16, 20); // sizeofcmds
+  file.writeUInt32LE(options.unsigned ? 0 : 2, 16); // ncmds
+  file.writeUInt32LE(options.unsigned ? 0 : 16 + 72, 20); // sizeofcmds
   for (let i = 64; i < signedEnd; i++) file[i] = (i * 7) & 0xff;
 
   const pages = Math.ceil(signedEnd / PAGE);
@@ -65,6 +65,14 @@ function machO(arch: Arch, options: Options = {}): Buffer {
     file.writeUInt32LE(16, 36);
     file.writeUInt32LE(signedEnd, 40); // dataoff
     file.writeUInt32LE(superBlob.length, 44);
+    const linkeditFileoff = 2 * PAGE;
+    const linkeditFilesize = signedEnd + superBlob.length - linkeditFileoff + (options.linkeditEnd ?? 0);
+    file.writeUInt32LE(0x19, 48); // LC_SEGMENT_64 __LINKEDIT
+    file.writeUInt32LE(72, 52);
+    file.write("__LINKEDIT", 56, "latin1");
+    file.writeBigUInt64LE(BigInt(options.linkeditVmsize ?? Math.ceil(linkeditFilesize / PAGE) * PAGE), 80);
+    file.writeBigUInt64LE(BigInt(linkeditFileoff), 88);
+    file.writeBigUInt64LE(BigInt(linkeditFilesize), 96);
     // The load command sits in the first page, so hashes were computed over the file before it was written: recompute.
     createHash("sha256")
       .update(file.subarray(0, PAGE))
@@ -116,6 +124,23 @@ test("bytes after the signature are reported", async () => {
   const report = await verifyDarwinBinary(await write("trailing", machO("arm64", { trailing: 10 })), "arm64");
   expect(report.bytesAfterSignature).toBe(10);
   expect(report.problems).toEqual(["10 bytes follow the signature, unsigned"]);
+});
+
+test("a __LINKEDIT that does not end with the signature, or has too little address space, is reported", async () => {
+  const long = await verifyDarwinBinary(await write("linkedit-long", machO("x64", { linkeditEnd: 16 })), "x64");
+  expect(long.problems).toHaveLength(1);
+  expect(long.problems[0]).toContain("__LINKEDIT ends at");
+  const small = await verifyDarwinBinary(await write("linkedit-small", machO("x64", { linkeditVmsize: PAGE })), "x64");
+  expect(small.problems).toHaveLength(1);
+  expect(small.problems[0]).toContain("address space");
+});
+
+test("a tampered x64 binary is reported like an arm64 one", async () => {
+  const bytes = machO("x64");
+  bytes[PAGE + 1] ^= 0xff;
+  const report = await verifyDarwinBinary(await write("tampered-x64", bytes), "x64");
+  expect(report.badPages).toBe(1);
+  expect(report.problems[0]).toContain("1 of 4 pages");
 });
 
 test("a truncated file fails instead of passing", async () => {

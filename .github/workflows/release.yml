@@ -3,7 +3,7 @@ on:
   push:
     tags: ["v*"]
   # Run it by hand for an existing tag. The workflow file comes from the ref the run is started on, the code from the tag, and the release
-  # helpers (tools/) from the workflow's own commit, so an older tag can be released or checked with today's workflow. With `publish` off
+  # helpers (tools/) from the workflow's own commit. A tag older than the darwin-x64 re-sign (before 0.77) fails verify-darwin: its build has no signer. With `publish` off
   # (the default) every job runs except the npm publish and the GitHub release: a dry run.
   workflow_dispatch:
     inputs:
@@ -192,12 +192,11 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  # Blocks every publish. Each darwin package: the Mach-O architecture is the one in the package name and the embedded code signature
-  # parses (tools/verify-darwin-binary.ts). arm64 must also be intact: its ad-hoc signature has to match the file byte for byte, or an
-  # Apple Silicon Mac kills the binary at launch. x64 is only reported on that point: Bun leaves its own Developer ID signature on a
-  # darwin-x64 build and does not refresh it, so the signature never matches the file (it did not in 0.74.1 either) and an Intel Mac
-  # or Rosetta runs the binary regardless. Making the x64 signature valid is a separate decision (re-sign ad hoc), not part of this
-  # check. SHA256SUMS goes to the GitHub release.
+  # Blocks every publish. Each darwin package: the Mach-O architecture is the one in the package name and the embedded code signature is
+  # intact (tools/verify-darwin-binary.ts): it parses, every page hash matches the file, and it ends the file. Bun signs the arm64
+  # executable ad hoc itself; for x64 it leaves the template's Developer ID signature, which never matched the file, so
+  # scripts/build-cli.ts re-signs that one ad hoc (tools/sign-darwin-adhoc.ts). An Apple Silicon Mac kills a binary whose signature does
+  # not match at launch, so neither is allowed to be off. SHA256SUMS goes to the GitHub release.
   verify-darwin:
     needs: [plan, build]
     runs-on: ubuntu-24.04
@@ -219,11 +218,8 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          bun .release-tooling/tools/verify-darwin-binary.ts --integrity=require arm64 artifacts/cli-darwin-arm64/bin/sproutboat
-          bun .release-tooling/tools/verify-darwin-binary.ts --integrity=report x64 artifacts/cli-darwin-x64/bin/sproutboat 2>x64.err | tee x64.json
-          if [ -s x64.err ]; then
-            while IFS= read -r line; do echo "::warning title=darwin-x64 signature::$line"; done <x64.err
-          fi
+          bun .release-tooling/tools/verify-darwin-binary.ts arm64 artifacts/cli-darwin-arm64/bin/sproutboat
+          bun .release-tooling/tools/verify-darwin-binary.ts x64 artifacts/cli-darwin-x64/bin/sproutboat
       - name: SHA256SUMS
         shell: bash
         run: |
