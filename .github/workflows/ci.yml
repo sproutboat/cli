@@ -1,7 +1,9 @@
-# Docs-only pull requests skip the heavy jobs (`check`, `examples-workerd`, `runtime-conformance` and the four `packaged CLI` jobs). The `changes` job
-# below decides. A job skipped by its own `if` counts as passing for a required check, so a docs-only PR stays mergeable; a workflow-level
-# `paths-ignore` would leave them pending forever. That is also why `packaged CLI` is written as four plain jobs and not a matrix: a skipped
-# matrix job is reported as "packaged CLI (${{ matrix.name }})", not under the name the ruleset requires.
+# Docs-only pull requests skip the heavy jobs (`check`, `examples-workerd`, `runtime-conformance` and the four `packaged CLI` jobs). A release
+# pull request that only bumps versions (a "light" change, below) skips the slow ones (`examples-workerd`, `runtime-conformance`, the four
+# `packaged CLI` jobs) and runs a short `check`. The `changes` job below decides. A job skipped by its own `if` counts as passing for a required
+# check, so such a PR stays mergeable; a workflow-level `paths-ignore` would leave them pending forever. That is also why `packaged CLI` is
+# written as four plain jobs and not a matrix: a skipped matrix job is reported as "packaged CLI (${{ matrix.name }})", not under the name the
+# ruleset requires. The `if` of every job runs when `changes` did not succeed, so a failure of that job never lets a PR through unchecked.
 # The `prose` check (style-doctor.yml) is its own workflow and is unchanged.
 name: ci
 on:
@@ -19,33 +21,30 @@ jobs:
   # src/templates.test.ts, scripts/embed-templates.ts), and the fixtures under test/ (test/fixtures/runtime-comparison/local-runtime.ts reads
   # the root files, stress/BASELINE.md is read by the bench). Add a file here only after checking that nothing reads it. Anything else, an empty or
   # unreadable diff, and every push to main or manual run counts as code: the heavy jobs run.
+  # A light change (`light=true`) is a version bump and nothing else: CHANGELOG.md, SURFACE.md (src/surface.test.ts renders it from package.json
+  # and fails on a difference), the `version` field of package.json files and pins to this repository's own packages that move to the
+  # package's new version (same range form, the package's version changes in the same diff), and the version lines of the `workspaces` section of bun.lock. A range on any other package, a script, the file list, a changed
+  # resolved package, and any change under .github/ (a workflow can break exactly these jobs) count as code. scripts/ci-classify.ts has the
+  # rules, with a test per case. A light PR runs `check` on the tests that read those files (about 10 s) and skips the rest.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      light: ${{ steps.filter.outputs.light }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
       - id: filter
-        run: |
-          set -u
-          code=true
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            files=$(git diff --name-only --no-renames HEAD^1 HEAD) || files=
-            echo "changed files:"; printf '%s\n' "$files"
-            other=$(printf '%s\n' "$files" | grep -vE '^((AGENTS|BENCHMARKS|MIGRATION)\.md|docs/.+\.md|\.claude/.+\.md)$' || true)
-            if [ -n "$files" ] && [ -z "$other" ]; then
-              code=false
-            fi
-          fi
-          echo "code=$code"
-          echo "code=$code" >> "$GITHUB_OUTPUT"
+        run: bun scripts/ci-classify.ts
 
   check:
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -72,16 +71,24 @@ jobs:
             ln -s "$PWD/.sproutboat-packages/packages/$name" "node_modules/@sproutboat/$name"
             echo "@sproutboat/$name -> $(bun -e "console.log(Bun.resolveSync('@sproutboat/$name', process.cwd()))")"
           done
+      # A light change (a version bump, see `changes`) runs only the tests that read the files it changes.
+      - name: Tests of the version files
+        if: needs.changes.outputs.light == 'true'
+        run: bun test src/surface.test.ts src/package.test.ts src/lockfile.test.ts src/init-package.test.ts src/bundle.test.ts src/templates.test.ts src/profiles-cli.test.ts tools/check-published-package.test.ts
       - run: bun run typecheck
+        if: needs.changes.outputs.light != 'true'
       - run: bun run lint
+        if: needs.changes.outputs.light != 'true'
       - run: bun run examples:types
+        if: needs.changes.outputs.light != 'true'
       - run: bun test
+        if: needs.changes.outputs.light != 'true'
 
   # Every example under examples/ must run unchanged under workerd and typecheck against Cloudflare's types
   # (examples/workerd.ts). It is its own job so it runs beside `check` instead of inside `bun test`.
   examples-workerd:
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.code == 'true' && needs.changes.outputs.light != 'true')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -117,7 +124,7 @@ jobs:
   runtime-conformance-examples:
     name: runtime-conformance examples ${{ matrix.shard }}/${{ strategy.job-total }}
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.code == 'true' && needs.changes.outputs.light != 'true')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -203,7 +210,7 @@ jobs:
       matrix:
         variant: [kitchen-sink, "kitchen-sink:standalone"]
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.code == 'true' && needs.changes.outputs.light != 'true')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -280,7 +287,9 @@ jobs:
   # jobs it waits for) exactly as before, with the same condition.
   runtime-conformance:
     needs: [changes, runtime-conformance-examples, runtime-conformance-kitchen-sink]
-    if: always() && needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    # Skipped (so the required check passes) only on a docs-only or light pull request, like the jobs it waits for; when `changes` itself
+    # failed it runs and fails, because then the jobs it waits for did not succeed.
+    if: ${{ always() && (needs.changes.result != 'success' || (needs.changes.outputs.code == 'true' && needs.changes.outputs.light != 'true')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -301,7 +310,7 @@ jobs:
   packaged-cli-macos-x64:
     name: packaged CLI (macOS x64)
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.code == 'true' && needs.changes.outputs.light != 'true')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || 'macos-15' }}
     env:
       TARGET_DIR: darwin-x64
@@ -366,7 +375,7 @@ jobs:
   packaged-cli-macos-arm64:
     name: packaged CLI (macOS arm64)
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.code == 'true' && needs.changes.outputs.light != 'true')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || 'macos-15' }}
     env:
       TARGET_DIR: darwin-arm64
@@ -377,7 +386,7 @@ jobs:
   packaged-cli-linux-x64:
     name: packaged CLI (Linux x64)
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.code == 'true' && needs.changes.outputs.light != 'true')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-24.04
     env:
       TARGET_DIR: linux-x64
@@ -387,7 +396,7 @@ jobs:
   packaged-cli-linux-arm64:
     name: packaged CLI (Linux arm64)
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.code == 'true' && needs.changes.outputs.light != 'true')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-24.04-arm
     env:
       TARGET_DIR: linux-arm64
