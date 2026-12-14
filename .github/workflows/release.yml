@@ -26,7 +26,6 @@ on:
 #
 #   plan -> check + build x4 -> verify-darwin -> publish-platform x4 + publish-dev -> wait-npm -> publish-cli -> wait-cli
 #        -> github-release -> smoke
-#                          \-> changelog-site
 #
 # `sproutboat` names the four @sproutboat/cli-<os>-<arch> packages as exact optional dependencies, so it is published only after npm serves
 # them (npm takes 6 to 20 minutes to show a version it accepted), and the GitHub release and the `npx` smoke test come last. Every publish
@@ -36,11 +35,6 @@ on:
 # called workflow is checked under its caller's name. Auth is Trusted Publishing (OIDC), no token secret, and provenance is attached. One-time
 # setup on npmjs.com, for each of `sproutboat`, `@sproutboat/dev` and the four `@sproutboat/cli-<os>-<arch>` packages: Settings ->
 # Trusted Publisher -> GitHub Actions, owner `sproutboat`, repo `cli`, workflow `release.yml`. The repo must stay public.
-#
-# changelog-site is the one job that touches another repository: it copies this tag's CHANGELOG.md into sproutboat/site, whose /changelog page is
-# built from it, as a pull request that it merges once the site's CI is green. It needs a GitHub App (secrets SITE_SYNC_APP_ID and
-# SITE_SYNC_APP_PRIVATE_KEY, installed on sproutboat/site only, with Contents, Pull requests: read and write and Checks: read); with them unset
-# it prints a notice and does nothing. It runs after the GitHub release, never fails the release (continue-on-error), and only for a real publish.
 #
 # Jobs that publish or release gate the call itself on `needs.plan.outputs.publish`, not the job, so a dry run still goes through them.
 concurrency:
@@ -423,140 +417,6 @@ jobs:
             gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --notes-file release-notes.md --latest
           fi
           gh release upload "$RELEASE_TAG" SHA256SUMS --clobber
-
-  # The /changelog page on sproutboat.com is built from a copy of this repository's CHANGELOG.md that lives in sproutboat/site
-  # (web/src/data/changelog/cli.md). This copies the file at the release tag there with the site's own script, which parses it first (a heading
-  # it does not know, or a tag with no CHANGELOG section, fails here and writes nothing) and refuses to put an older file over a newer one.
-  # The copy goes to the site as a pull request (branch changelog-sync/cli-VERSION, opened ready for review so the site's CI runs on it), and
-  # this job waits for that CI on the pull request's head commit and squash-merges it when every check is green; the merge to the site's main
-  # is what deploys it. A red check, a timeout or a refused merge leaves the pull request open and only warns: the release is already out, and
-  # the same command run by hand does the same (sproutboat/site AGENTS.md, "Changelog"). The token is an App installation token for the
-  # site repository alone, valid for an hour. It uses the REST API only (Checks: read for the check runs, Pull requests: write for the pull request and
-  # its merge, Contents: write for the branch). GitHub's own auto-merge is not available on a private repository of the current plan, hence the wait here.
-  changelog-site:
-    needs: [plan, github-release]
-    if: needs.plan.outputs.publish == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    continue-on-error: true
-    permissions:
-      contents: read
-    env:
-      HAVE_APP: ${{ secrets.SITE_SYNC_APP_ID != '' && secrets.SITE_SYNC_APP_PRIVATE_KEY != '' }}
-      VERSION: ${{ needs.plan.outputs.version }}
-    steps:
-      - name: Skipped
-        if: env.HAVE_APP != 'true'
-        run: echo "::notice::SITE_SYNC_APP_ID / SITE_SYNC_APP_PRIVATE_KEY are not set, so the /changelog page on sproutboat.com was not refreshed for $RELEASE_TAG"
-      - name: Check out this tag's CHANGELOG.md
-        if: env.HAVE_APP == 'true'
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-          path: product
-          sparse-checkout: CHANGELOG.md
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-      - name: Make a token for the site repository only
-        id: app
-        if: env.HAVE_APP == 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          app-id: ${{ secrets.SITE_SYNC_APP_ID }}
-          private-key: ${{ secrets.SITE_SYNC_APP_PRIVATE_KEY }}
-          owner: sproutboat
-          repositories: site
-          permission-contents: write
-          permission-pull-requests: write
-          permission-checks: read
-      - name: Check out the site
-        if: env.HAVE_APP == 'true'
-        uses: actions/checkout@v7
-        with:
-          repository: sproutboat/site
-          ref: main
-          path: site
-          token: ${{ steps.app.outputs.token }}
-      - uses: oven-sh/setup-bun@v2
-        if: env.HAVE_APP == 'true'
-        with:
-          bun-version: 1.4.5
-      - name: Open a pull request with the copy and merge it when the site's CI is green
-        if: env.HAVE_APP == 'true'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-        run: |
-          set -euo pipefail
-          repo=sproutboat/site
-          product=cli
-          file=web/src/data/changelog/cli.md
-          cd site
-          result="$(bun scripts/sync-changelog.ts "$product" ../product/CHANGELOG.md --tag "$RELEASE_TAG")"
-          if [ "$result" = unchanged ]; then
-            echo "::notice::the site already has this CHANGELOG"
-            exit 0
-          fi
-          branch="changelog-sync/$product-$VERSION"
-          title="changelog: CLI $VERSION"
-          body="Source release: [CLI $VERSION](https://github.com/${GITHUB_REPOSITORY}/releases/tag/$RELEASE_TAG)"
-          git config user.name "sproutboat release bot"
-          git config user.email "release-bot@users.noreply.github.com"
-          git switch -c "$branch"
-          git add "$file"
-          git commit -m "$title"
-          # A branch from an earlier attempt that already carries this exact copy stays as it is: a new commit would restart its CI.
-          if git fetch --quiet origin "$branch" 2>/dev/null && git diff --quiet FETCH_HEAD HEAD -- "$file"; then
-            echo "::notice::$branch already has this copy"
-          else
-            git push --force origin "HEAD:refs/heads/$branch"
-          fi
-          pr="$(gh api "repos/$repo/pulls?state=open&head=sproutboat:$branch" --jq '.[0].number // empty')"
-          if [ -z "$pr" ]; then
-            pr="$(gh api "repos/$repo/pulls" -f title="$title" -f head="$branch" -f base=main -f body="$body" -F draft=false --jq .number)"
-          else
-            gh api -X PATCH "repos/$repo/pulls/$pr" -f title="$title" -f body="$body" >/dev/null
-          fi
-          pr_url="https://github.com/$repo/pull/$pr"
-          echo "$pr_url"
-          # A pull request for an older release of this product is superseded by this one (the copy is the whole file).
-          gh api "repos/$repo/pulls?state=open&per_page=100" | jq -r --arg p "changelog-sync/$product-" --arg b "$branch" '.[] | select(.head.ref | startswith($p)) | select(.head.ref != $b) | "\(.number) \(.head.ref)"' | while read -r old ref; do
-            gh api -X PATCH "repos/$repo/pulls/$old" -f state=closed >/dev/null
-            gh api -X DELETE "repos/$repo/git/refs/heads/$ref" >/dev/null || true
-            echo "::notice::closed $ref, superseded by $branch"
-          done
-          # Wait for the site's CI on the head commit: none pending, none red and at least one that succeeded (the site's jobs report "skipped"
-          # on a draft pull request, which must never count as CI), twice in a row (a second workflow can register a few seconds after the
-          # first). This is the only gate: the site is a private repository on a plan without branch protection or rulesets, so the merge call
-          # itself checks nothing.
-          sha="$(gh api "repos/$repo/pulls/$pr" --jq .head.sha)"
-          deadline=$((SECONDS + 1800))
-          green=0
-          while [ "$green" -lt 2 ] && [ "$SECONDS" -lt "$deadline" ]; do
-            sleep 60
-            # An API error (a blip) counts as "not done yet", not as a failure.
-            counts="$(gh api "repos/$repo/commits/$sha/check-runs?per_page=100" --jq '[.total_count, ([.check_runs[] | select(.status != "completed")] | length), ([.check_runs[] | select(.status == "completed") | select(.conclusion | IN("success", "neutral", "skipped") | not)] | length), ([.check_runs[] | select(.conclusion == "success")] | length)] | @tsv' || true)"
-            if [ -z "$counts" ]; then green=0; continue; fi
-            read -r total pending bad passed <<< "$counts"
-            if [ "$bad" -gt 0 ]; then
-              echo "::warning::the site's CI is red on $pr_url, so it was not merged; the /changelog page on sproutboat.com still shows the old copy for $RELEASE_TAG"
-              exit 1
-            fi
-            if [ "$total" -gt 0 ] && [ "$pending" -eq 0 ] && [ "$passed" -gt 0 ]; then green=$((green + 1)); else green=0; fi
-          done
-          if [ "$green" -lt 2 ]; then
-            echo "::warning::the site's CI did not finish within 30 minutes on $pr_url, so it was not merged; the /changelog page on sproutboat.com still shows the old copy for $RELEASE_TAG"
-            exit 1
-          fi
-          if ! gh api -X PUT "repos/$repo/pulls/$pr/merge" -f merge_method=squash -f sha="$sha" -f commit_title="$title" >/dev/null; then
-            echo "::warning::GitHub refused to merge $pr_url; the /changelog page on sproutboat.com still shows the old copy for $RELEASE_TAG"
-            exit 1
-          fi
-          gh api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1 || true
-          echo "::notice::merged $pr_url"
-      - name: Not refreshed
-        if: failure()
-        run: echo "::warning::the /changelog page on sproutboat.com was not refreshed for $RELEASE_TAG; see the step above, or run bun scripts/sync-changelog.ts in sproutboat/site by hand (its AGENTS.md, Changelog)"
 
   # What a user types, against what npm serves now: `npx` fetches `sproutboat` and the platform package for this runner, and the
   # executable prints the version. npm's CDN can lag a minute behind its registry, so it tries a few times.
