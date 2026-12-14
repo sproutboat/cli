@@ -51,6 +51,10 @@ milliseconds with `SB_HARNESS_REQUEST_TIMEOUT_MS` (default 30000),
 
 **Any change under `packages/dev` that ships (everything in `files`: `src` without tests, `vendor`, the README) needs a version bump of `@sproutboat/dev`** (patch for a fix, minor for a feature), in the same PR: both `packages/dev/package.json` and the exact pin in the root `package.json`, then `bun install` for `bun.lock`. The CLI bundles the engine code of the commit it is built from, but library users get what is on npm under that version. When the version is already on npm, `release.yml` runs `tools/check-published-package.ts`, which compares the files `npm pack` would publish with the registry's tarball and fails the release on any difference, so a forgotten bump stops the release instead of shipping stale code. Run `bun tools/check-published-package.ts packages/dev` yourself before tagging.
 
+## Releasing
+
+A release is a "release: vX.Y.Z" PR (the version in `package.json`, `packages/dev` when it changed, the four `platform-packages/*/package.json`, `bun.lock`, `SURFACE.md`, and the CHANGELOG `[Unreleased]` section turned into `## [X.Y.Z] - YYYY-MM-DD`), then the `vX.Y.Z` tag on its merge commit. The tag runs two workflows: `release-platform-packages.yml` publishes the four `@sproutboat/cli-<os>-<arch>` packages (all built on Linux), and `release.yml` publishes `@sproutboat/dev` when its version is new, then `sproutboat`, then creates the GitHub release from that CHANGELOG section, marked Latest. `sproutboat` names the platform packages as exact optional dependencies, so it must reach npm after them: when a platform leg fails, cancel or re-run `release.yml` only once all four are on npm.
+
 ## Testing unreleased `@sproutboat` packages
 
 To run the CLI against local `@sproutboat/runtime`, `toolchain` or `wire`
