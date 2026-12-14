@@ -2,6 +2,28 @@ name: release-platform-packages
 on:
   push:
     tags: ["v*"]
+  # The fallback for a GitHub macOS runner shortage (2026-12-14: both macOS legs of v0.75.0 sat queued with no runner
+  # and were cancelled after 15 min). Run it for an existing tag: the workflow file comes from the default branch, the
+  # code from the tag. With `macos_on_linux` the two darwin packages are cross-built on a Linux runner (`bun build
+  # --compile --target bun-darwin-*`, the same as the darwin-x64 leg already does on arm64). The darwin binaries are
+  # always uploaded as artifacts on a dispatch, so they can be tried on a Mac before anything is published, and
+  # `publish` stays off until then. A version already on npm is skipped, so re-running a whole release is safe.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (vX.Y.Z)"
+        required: true
+        type: string
+      publish:
+        description: "Publish to npm (leave off for a build-only run)"
+        required: false
+        default: false
+        type: boolean
+      macos_on_linux:
+        description: "Cross-build the darwin packages on a Linux runner"
+        required: false
+        default: true
+        type: boolean
 
 # Publishes the 4 @sproutboat/cli-<os>-<arch> packages on a vX.Y.Z tag whose
 # number matches package.json -- one native runner per platform, same matrix
@@ -31,26 +53,37 @@ jobs:
           - name: macOS x64
             runner: macos-15
             dir: darwin-x64
+            arch: x86_64
+            darwin: true
             cross: true
           - name: macOS arm64
             runner: macos-15
             dir: darwin-arm64
+            arch: arm64
+            darwin: true
           - name: Linux x64
             runner: ubuntu-24.04
             dir: linux-x64
           - name: Linux arm64
             runner: ubuntu-24.04-arm
             dir: linux-arm64
-    runs-on: ${{ matrix.runner }}
+    # A darwin leg runs on Linux only when a dispatch asks for it; a tag push always uses the macOS runner.
+    runs-on: ${{ (matrix.darwin && inputs.macos_on_linux) && 'ubuntu-24.04' || matrix.runner }}
+    env:
+      # A darwin leg built on Linux cannot run its own binary: it gets the architecture check instead of the smoke test.
+      CROSS: ${{ (matrix.cross || (matrix.darwin && inputs.macos_on_linux)) && '1' || '' }}
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     permissions:
       contents: read
       id-token: write # OIDC token for Trusted Publishing + provenance
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - name: tag matches package.json version
         shell: bash
         run: |
-          tag="${GITHUB_REF_NAME#v}"
+          tag="${RELEASE_TAG#v}"
           pkg="$(node -p "require('./package.json').version")"
           test "$tag" = "$pkg" || { echo "tag $tag != package.json $pkg"; exit 1; }
           plat="$(node -p "require('./platform-packages/${{ matrix.dir }}/package.json').version")"
@@ -66,15 +99,15 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun scripts/build-cli.ts --target ${{ matrix.dir }}
       - name: Check the cross-built executable's architecture
-        if: matrix.cross
+        if: env.CROSS == '1'
         shell: bash
         run: |
           cli="platform-packages/${{ matrix.dir }}/bin/sproutboat"
           test -x "$cli"
           file "$cli"
-          lipo -archs "$cli" | grep -qw x86_64 || { echo "not an x86_64 binary"; exit 1; }
+          file "$cli" | grep -q "Mach-O 64-bit.*${{ matrix.arch }}" || { echo "not a ${{ matrix.arch }} Mach-O executable"; exit 1; }
       - name: Exercise the packaged executable with a cold host cache
-        if: ${{ !matrix.cross }}
+        if: env.CROSS != '1'
         shell: bash
         run: |
           cli="platform-packages/${{ matrix.dir }}/bin/sproutboat"
@@ -94,6 +127,22 @@ jobs:
           done
           cat "$RUNNER_TEMP/sprout.log"
           exit 1
+      - name: Upload the darwin package for a check on a Mac
+        if: github.event_name == 'workflow_dispatch' && matrix.darwin
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.dir }}
+          path: platform-packages/${{ matrix.dir }}
+          retention-days: 7
       - name: publish
+        if: github.event_name == 'push' || inputs.publish
         working-directory: platform-packages/${{ matrix.dir }}
-        run: npm publish
+        shell: bash
+        run: |
+          name="$(node -p "require('./package.json').name")"
+          version="$(node -p "require('./package.json').version")"
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "$name@$version is already on npm: skipped"
+          else
+            npm publish
+          fi
