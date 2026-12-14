@@ -26,17 +26,17 @@ describe("the flags of deploy --host and rollback --host", () => {
     });
   });
 
-  test("-v and -q: more detail, less output, never both", () => {
+  test("--verbose and -q: more detail, less output, never both; there is no -v here", () => {
     const deploy = (...flags: string[]) => parseHostArgs("deploy", ["--host", "me@box", ...flags], none);
     expect(deploy()).toMatchObject({ verbosity: "normal" });
-    expect(deploy("-v")).toMatchObject({ verbosity: "verbose" });
     expect(deploy("--verbose")).toMatchObject({ verbosity: "verbose" });
     expect(deploy("-q")).toMatchObject({ verbosity: "quiet" });
     expect(deploy("--quiet")).toMatchObject({ verbosity: "quiet" });
     expect(parseHostArgs("rollback", ["--host", "me@box", "-q"], none)).toMatchObject({ verbosity: "quiet" });
-    expect(parseHostArgs("deploy", ["--host", "me@box", "-v", "-q"], none)).toEqual({
-      error: expect.stringContaining("-v and -q cannot be used together"),
+    expect(parseHostArgs("deploy", ["--host", "me@box", "--verbose", "-q"], none)).toEqual({
+      error: expect.stringContaining("--verbose and -q cannot be used together"),
     });
+    expect(deploy("-v")).toEqual({ error: "unknown option -v" });
     expect(parseHostArgs("deploy", ["--host", "me@box", "--quiet", "--verbose"], none)).toEqual({
       error: expect.stringContaining("cannot be used together"),
     });
@@ -155,7 +155,7 @@ const sshCalls = () =>
     .filter((line) => line.startsWith("["))
     .map((line) => String(JSON.parse(line).at(-1)));
 
-async function cli(args: string[]) {
+async function cli(args: string[], env: Record<string, string | undefined> = {}) {
   const child = Bun.spawn([process.execPath, MAIN, ...args], {
     cwd: project,
     env: {
@@ -166,6 +166,9 @@ async function cli(args: string[]) {
       SPROUTBOAT_SPROUTD: "",
       SPROUTBOAT_GENERATION: "",
       SPROUTBOAT_SPROUTD_KIT: "",
+      SPROUTBOAT_TOOLCHAIN_CACHE: join(root, "cache"),
+      SPROUTBOAT_ZIG: "",
+      ...env,
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -210,18 +213,36 @@ describe("the commands, as a user runs them", () => {
     }
   });
 
-  test("-v and -q together are a usage error before any ssh; -v is verbose here, not the version", async () => {
+  test("--verbose and -q together are a usage error before any ssh", async () => {
     answers([]);
-    const both = await cli(["deploy", "--host", "me@box", "-v", "-q"]);
+    const both = await cli(["deploy", "--host", "me@box", "--verbose", "-q"]);
     expect(both.code).toBe(2);
-    expect(both.stderr).toContain("-v and -q cannot be used together");
+    expect(both.stderr).toContain("--verbose and -q cannot be used together");
     expect(sshCalls()).toEqual([]);
-    const version = await cli(["deploy", "-v"]);
-    expect(version.code).toBe(0);
-    expect(version.stdout).toMatch(/^sproutboat \d/);
-    const verbose = await cli(["rollback", "--host", "me@box", "-v", "-q"]);
-    expect(verbose.stdout).not.toMatch(/^sproutboat \d/);
   });
+
+  test("-v is the version on deploy --host and rollback --host, as everywhere, and reaches no box", async () => {
+    answers([]);
+    for (const args of [
+      ["deploy", "--host", "me@box", "-v"],
+      ["deploy", "-v", "--host=me@box"],
+      ["rollback", "--host", "me@box", "-v", "-q"],
+      ["deploy", "-v"],
+    ]) {
+      const run = await cli(args);
+      expect(run.code).toBe(0);
+      expect(run.stdout).toMatch(/^sproutboat \d/);
+    }
+    expect(sshCalls()).toEqual([]);
+  });
+
+  test("--verbose is the long flag and prints the detail", async () => {
+    answers([{ match: "sproutd.service", stdout: "uname=Linux aarch64\n" }]);
+    const run = await cli(["deploy", "--host", "me@box", "--verbose"]);
+    expect(run.stdout).not.toMatch(/^sproutboat \d/);
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain("sproutd has no ARM release yet");
+  }, 30_000);
 
   test("-q still prints a refusal: the error is never quiet", async () => {
     answers([{ match: "sproutd.service", stdout: "uname=Linux aarch64\n" }]);
@@ -288,15 +309,32 @@ describe("the commands, as a user runs them", () => {
       { match: 'echo "exists=1"', stdout: "exists=0\nreleases=\nother=0\nsecrets=API_KEY,\n" },
       { match: "flock -n 9", hold: true, stdout: "HELD\n" },
     ]);
-    const run = await cli(["deploy", "--host", "me@box", "--kit", kit]);
+    // Piped, as here, the lines are the terminal's, with the same symbols and no escape code, whether or not NO_COLOR is set.
+    const run = await cli(["deploy", "--host", "me@box", "--kit", kit], { NO_COLOR: "" });
     expect(run.code).toBe(2);
-    expect(run.stdout).toContain("shop -> me@box (sproutd 2026.12.13.1)");
-    expect(run.stderr).toContain("FAIL built            handler: needs a default export");
+    expect(run.stdout).toContain("shop → me@box (sproutd 2026.12.13.1)");
+    expect(run.stderr).toContain("✗ built            handler: needs a default export");
+    expect(run.stdout + run.stderr).not.toContain("\x1b");
+    expect(run.stdout + run.stderr).not.toMatch(/\b(ok|FAIL|undo)\b/);
+    // Nothing in the toolchain cache yet: the first build says it is fetching the toolchain, once, as a status line.
+    expect(run.stdout).toContain("… first build      downloading the toolchain\n");
+    expect(run.stdout.split("first build")).toHaveLength(2);
     expect(run.stdout).not.toContain("Compiling");
     expect(sshCalls().join("\n")).not.toContain("tar -xf");
-    const loud = await cli(["deploy", "--host", "me@box", "--kit", kit, "-v"]);
+    const cached = join(root, "cache", "sproutd-kit", "compile-2026.12.22");
+    mkdirSync(join(cached, "zig-x86_64-linux-0.16.0"), { recursive: true });
+    const warm = await cli(["deploy", "--host", "me@box", "--kit", kit]);
+    expect(warm.stdout).not.toContain("first build");
+    rmSync(cached, { recursive: true, force: true });
+    const own = await cli(["deploy", "--host", "me@box", "--kit", kit], { SPROUTBOAT_ZIG: "/opt/zig/zig" });
+    expect(own.stdout).not.toContain("first build");
+    const hushed = await cli(["deploy", "--host", "me@box", "--kit", kit, "-q"]);
+    expect(hushed.stdout).not.toContain("first build");
+    const loud = await cli(["deploy", "--host", "me@box", "--kit", kit, "--verbose"]);
     expect(loud.code).toBe(2);
     expect(loud.stdout).toContain("Compiling shop for sproutd");
+    expect(loud.stdout).toContain("… first build      downloading the toolchain");
+    expect(loud.stdout).toContain("the first compile downloads about 455 MB of Zig");
   }, 30_000);
 
   test("rollback --host on an app another tool owns changes nothing", async () => {

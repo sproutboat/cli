@@ -96,20 +96,32 @@ serves the same module.
 
 Two flags change how much is printed:
 
-- `-v` (`--verbose`) adds the detail: the box and its system, the app and its
+- `--verbose` (no short flag) adds the detail: the box and its system, the app and its
   releases, the build report (the kit path, the folder and files, the module's size
   and sha256, and the note that the first compile downloads about 455 MB of Zig),
   the files copied, the probe's address, and what the daemon said in its own words.
 - `-q` (`--quiet`) prints only errors and the last line: `✓ live`, or the `✗`
   and `↩` lines when it failed.
 
-`-v` and `-q` cannot be combined. On `deploy` and `rollback` with `--host`, `-v` means
-`--verbose`; everywhere else it still means `--version`.
+`--verbose` and `-q` cannot be combined. `-v` is `--version` on every command, as in
+npm, bun and wrangler, so `deploy --host me@box -v` prints the version and deploys nothing.
 
-On a terminal the marks are the symbols above, coloured unless `NO_COLOR` is set.
-When the output is piped or logged, the marks become words in the same column
-(`ok`, `FAIL`, `undo`, `warn`, `skip`) and the arrow in the header is `->`.
-Failures, warnings and the lines that explain them go to stderr, the rest to stdout.
+The first build with a kit version downloads its toolchain (about 455 MB of Zig), which
+takes minutes. Then one more line says so, so the wait does not look stuck:
+
+```
+hello → me@box (sproutd 2026.12.22)
+… first build      downloading the toolchain
+✓ built            104.2 s
+```
+
+It prints only when a download happens (the kit itself, or its Zig, is not in the cache
+yet, and `SPROUTBOAT_ZIG` is not set), and `-q` leaves it out. The size and the kit
+path are in `--verbose`.
+
+The text and the symbols are the same on a terminal and when the output is piped or
+logged. The colour is not: it is on for a terminal only, and `NO_COLOR` turns it off
+there too, so a piped line is the terminal line without escape codes. Failures, warnings and the lines that explain them go to stderr, the rest to stdout.
 The exit codes do not depend on the flags: 0 when the new version serves, 1 when it
 was rolled back or fails, 2 when the build was refused or the command line is wrong.
 
@@ -133,7 +145,7 @@ sproutboat rollback --host me@box --list       # releases, oldest first, the liv
 ```
 
 It relinks `current`, reloads and prints the same lines as a deploy (`✓ relinked`,
-`✓ health check`, `✓ live`), with `-v` and `-q` working the same. If the daemon
+`✓ health check`, `✓ live`), with `--verbose` and `-q` working the same. If the daemon
 rejects that release, `current` goes back to the one that served (`↩ restored`) and
 the exit code is 1.
 

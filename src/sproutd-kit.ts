@@ -4,7 +4,7 @@
  * it, so `build --target sproutd` needs no sproutd checkout. Contract: architecture-review 146 section 3.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -42,6 +42,8 @@ export type ResolveKitOptions = {
   releaseBase?: string;
   /** One line per step worth showing, such as the download of a version the cache does not hold. */
   log?: (line: string) => void;
+  /** Called once, just before the kit itself is downloaded (a cache hit or a directory never calls it). */
+  onDownload?: () => void;
 };
 
 /** Same base Zig, SQLite and BearSSL use, so one `rm -rf ~/.cache/sproutboat` clears every kit too. */
@@ -52,6 +54,19 @@ export function kitCacheRoot(): string {
 /** The kit's own cache, one per version: the Zig download and the compile units are reused across apps and builds. */
 export function kitCompileCache(version: string): string {
   return resolve(kitCacheRoot(), `compile-${version}`);
+}
+
+/**
+ * Whether the kit still has to fetch its Zig for this version: the compile cache holds no `zig-*` folder yet and
+ * SPROUTBOAT_ZIG (a Zig binary of your own) is not set. The first compile of a kit version downloads about 455 MB.
+ */
+export function needsZigDownload(version: string, env: Record<string, string | undefined> = process.env): boolean {
+  if (env.SPROUTBOAT_ZIG) return false;
+  try {
+    return !readdirSync(kitCompileCache(version)).some((name) => name.startsWith("zig-"));
+  } catch {
+    return true;
+  }
 }
 
 const isDirectory = async (path: string): Promise<boolean> => {
@@ -206,6 +221,7 @@ async function downloadKit(version: string, options: ResolveKitOptions): Promise
   const stage = await mkdtemp(join(root, `.${version}-${randomUUID().slice(0, 8)}-`));
   try {
     const url = `${options.releaseBase ?? KIT_RELEASE_BASE}/v${version}/${kitAssetName(version)}`;
+    options.onDownload?.();
     options.log?.(`downloading ${url}`);
     const bytes = await fetchBytes(url);
     const expected = checksumFrom(new TextDecoder().decode(await fetchBytes(`${url}.sha256`)));

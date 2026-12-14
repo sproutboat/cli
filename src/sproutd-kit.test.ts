@@ -17,6 +17,8 @@ import {
   KIT_VERSION,
   kitAssetName,
   kitCompatNotes,
+  kitCompileCache,
+  needsZigDownload,
   parseKitRefusals,
   readKitManifest,
   resolveSproutdKit,
@@ -212,7 +214,13 @@ describe("a version is downloaded, verified and cached", () => {
     );
     try {
       const cacheRoot = join(root, "cache-reuse");
-      const first = await resolveSproutdKit(VERSION, { cacheRoot, releaseBase: `${server.base}/releases/download` });
+      let downloads = 0;
+      const first = await resolveSproutdKit(VERSION, {
+        cacheRoot,
+        releaseBase: `${server.base}/releases/download`,
+        onDownload: () => (downloads += 1),
+      });
+      expect(downloads).toBe(1);
       expect(first).toMatchObject({
         source: "download",
         manifest: { version: VERSION },
@@ -221,7 +229,12 @@ describe("a version is downloaded, verified and cached", () => {
       expect(existsSync(join(first.dir, "compile"))).toBe(true);
       expect(server.hits).toEqual([kitPath(VERSION), `${kitPath(VERSION)}.sha256`]);
 
-      const second = await resolveSproutdKit(VERSION, { cacheRoot, releaseBase: `${server.base}/releases/download` });
+      const second = await resolveSproutdKit(VERSION, {
+        cacheRoot,
+        releaseBase: `${server.base}/releases/download`,
+        onDownload: () => (downloads += 1),
+      });
+      expect(downloads).toBe(1);
       expect(second).toMatchObject({ source: "cache", dir: first.dir });
       expect(server.hits.length).toBe(2);
     } finally {
@@ -350,6 +363,25 @@ describe("a version is downloaded, verified and cached", () => {
       "(module unchanged)",
     ].join("\n");
     expect(kitCompatNotes(stderr)).toEqual(["compat: 2026-11-17 is Cloudflare's date: the build uses 2026-11-22"]);
+  });
+});
+
+describe("whether the kit still has to fetch its Zig", () => {
+  test("not until the compile cache holds a zig folder, and never with SPROUTBOAT_ZIG set", () => {
+    const saved = process.env.SPROUTBOAT_TOOLCHAIN_CACHE;
+    process.env.SPROUTBOAT_TOOLCHAIN_CACHE = join(root, "zig-cache");
+    try {
+      expect(needsZigDownload("2026.12.30", {})).toBe(true);
+      mkdirSync(join(kitCompileCache("2026.12.30"), "digest"), { recursive: true });
+      expect(needsZigDownload("2026.12.30", {})).toBe(true);
+      mkdirSync(join(kitCompileCache("2026.12.30"), "zig-x86_64-linux-0.16.0"), { recursive: true });
+      expect(needsZigDownload("2026.12.30", {})).toBe(false);
+      expect(needsZigDownload("2026.12.31", {})).toBe(true);
+      expect(needsZigDownload("2026.12.31", { SPROUTBOAT_ZIG: "/opt/zig/zig" })).toBe(false);
+    } finally {
+      if (saved === undefined) delete process.env.SPROUTBOAT_TOOLCHAIN_CACHE;
+      else process.env.SPROUTBOAT_TOOLCHAIN_CACHE = saved;
+    }
   });
 });
 

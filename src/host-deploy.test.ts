@@ -29,7 +29,7 @@ function setup(verbosity: Verbosity = "normal") {
   const clock = fakeClock();
   const lines: string[] = [];
   const io = createHostIo(
-    { verbosity, symbols: true, color: false },
+    { verbosity, color: false },
     { out: (line) => lines.push(line), err: (line) => lines.push(line) },
   );
   const builds: string[] = [];
@@ -488,7 +488,7 @@ describe("what it prints", () => {
     }
   });
 
-  test("-v adds the box, the app, the copy and the probe, with the daemon's reason and the right plural", async () => {
+  test("--verbose adds the box, the app, the copy and the probe, with the daemon's reason and the right plural", async () => {
     const out = await transcript("verbose");
     expect(out.first).toContain("box       me@box: sproutd 2026.12.20, Linux x86_64");
     expect(out.first).toContain("app       app (new)");
@@ -503,7 +503,7 @@ describe("what it prints", () => {
     for (const line of Object.values(out).flat()) expect(line).not.toContain("1 releases");
   });
 
-  test("-v keeps every status line the default has", async () => {
+  test("--verbose keeps every status line the default has", async () => {
     const quiet = await transcript("normal");
     const loud = await transcript("verbose");
     for (const name of Object.keys(quiet))

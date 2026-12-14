@@ -1,5 +1,10 @@
 /** Green/leaf terminal styling. Every helper is a no-op when stdout is not a TTY or NO_COLOR is set, so piped output stays plain. */
-export const colorEnabled = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
+export const colorEnabled = colorWanted(Boolean(process.stdout.isTTY), process.env);
+
+/** Colour is for a terminal, and NO_COLOR (any non-empty value) turns it off there too; piped output is plain. */
+export function colorWanted(isTTY: boolean, env: Record<string, string | undefined>): boolean {
+  return isTTY && !env.NO_COLOR;
+}
 
 /** A paint function per colour code, on or off: the helpers below use the process's setting, a renderer under test its own. */
 export const painter =

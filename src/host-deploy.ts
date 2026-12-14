@@ -203,7 +203,7 @@ function healthCheck(io: HostIo, verdict: Verdict & { kind: "ok" }): void {
   else io.step("ok", "health check", `${verdict.sent}/${verdict.sent} requests ok`);
 }
 
-/** The ✗ line of a verdict the daemon or the probes refused, with what the daemon said when `-v` is on. */
+/** The ✗ line of a verdict the daemon or the probes refused, with what the daemon said when `--verbose` is on. */
 function failedCheck(io: HostIo, row: ReloadRow, reason: string): void {
   if (row.result === "refused") {
     io.step("fail", "reload", "the daemon refused the module");

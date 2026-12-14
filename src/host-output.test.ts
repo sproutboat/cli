@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { count, createHostIo, formatHead, formatStep, shortReason, type OutputStyle } from "./host-output";
+import { colorWanted } from "./style";
 
-const TTY: OutputStyle = { verbosity: "normal", symbols: true, color: false };
-const PIPE: OutputStyle = { verbosity: "normal", symbols: false, color: false };
+const TTY: OutputStyle = { verbosity: "normal", color: false };
 
 describe("a status line", () => {
   test("a symbol, the step padded to one column, then the value", () => {
@@ -32,15 +32,12 @@ describe("a status line", () => {
     );
   });
 
-  test("piped, the marks are plain words in a fixed column and the arrow is ASCII", () => {
-    expect(formatStep({ mark: "ok", step: "built", value: "7.6 s" }, PIPE)).toBe("ok   built            7.6 s");
-    expect(formatStep({ mark: "fail", step: "health check", value: "3/3 requests failed" }, PIPE)).toBe(
-      "FAIL health check     3/3 requests failed",
+  test("the head line and a first-build line use the same symbols and the same column", () => {
+    expect(formatHead("hello", "user@box", "main")).toBe("hello → user@box (sproutd main)");
+    expect(formatHead("hello", "user@box", undefined)).toBe("hello → user@box");
+    expect(formatStep({ mark: "wait", step: "first build", value: "downloading the toolchain" }, TTY)).toBe(
+      "… first build      downloading the toolchain",
     );
-    expect(formatStep({ mark: "undo", step: "rolled back", value: "x" }, PIPE)).toStartWith("undo rolled back");
-    expect(formatHead("hello", "user@box", "main", PIPE)).toBe("hello -> user@box (sproutd main)");
-    expect(formatHead("hello", "user@box", "main", TTY)).toBe("hello → user@box (sproutd main)");
-    expect(formatHead("hello", "user@box", undefined, TTY)).toBe("hello → user@box");
   });
 
   test("colour paints the mark and dims a value that went well; without it there is no escape code", () => {
@@ -48,6 +45,22 @@ describe("a status line", () => {
     expect(line).toContain("\x1b[31m✗\x1b[0m");
     expect(formatStep({ mark: "ok", step: "built", value: "x" }, { ...TTY, color: true })).toContain("\x1b[2mx\x1b[0m");
     expect(formatStep({ mark: "ok", step: "built", value: "x" }, TTY)).not.toContain("\x1b");
+  });
+
+  test("the colour rule: a terminal and no NO_COLOR; a pipe never has colour", () => {
+    expect(colorWanted(true, {})).toBe(true);
+    expect(colorWanted(true, { NO_COLOR: "1" })).toBe(false);
+    expect(colorWanted(true, { NO_COLOR: "" })).toBe(true);
+    expect(colorWanted(false, {})).toBe(false);
+  });
+
+  test("with NO_COLOR on a terminal the lines carry the symbols and no escape code", () => {
+    const style: OutputStyle = { verbosity: "normal", color: colorWanted(true, { NO_COLOR: "1" }) };
+    for (const mark of ["ok", "fail", "undo", "warn", "skip", "wait"] as const) {
+      const line = formatStep({ mark, step: "built", value: "x" }, style);
+      expect(line).not.toContain("\x1b");
+      expect(line).toMatch(/^[✓✗↩!…-] built {12}x$/);
+    }
   });
 });
 
@@ -76,6 +89,7 @@ describe("what each verbosity lets through", () => {
     const io = createHostIo({ ...TTY, verbosity }, { out: (l) => out.push(l), err: (l) => err.push(l) });
     io.head("hello", "user@box", "main");
     io.detail("a detail");
+    io.step("wait", "first build", "downloading the toolchain");
     io.step("ok", "built", "1.0 s");
     io.step("warn", "takeover", "from kamal");
     io.step("fail", "health check", "3/3 requests failed");
@@ -87,7 +101,12 @@ describe("what each verbosity lets through", () => {
 
   test("the default prints every step and no detail; failures, warnings and the why go to stderr", () => {
     const { out, err } = run("normal");
-    expect(out).toEqual(["hello → user@box (sproutd main)", "✓ built            1.0 s", "* release"]);
+    expect(out).toEqual([
+      "hello → user@box (sproutd main)",
+      "… first build      downloading the toolchain",
+      "✓ built            1.0 s",
+      "* release",
+    ]);
     expect(err).toEqual([
       "! takeover         from kamal",
       "✗ health check     3/3 requests failed",
@@ -96,7 +115,7 @@ describe("what each verbosity lets through", () => {
     ]);
   });
 
-  test("-v adds the detail lines", () => {
+  test("--verbose adds the detail lines", () => {
     expect(run("verbose").out).toContain("a detail");
   });
 

@@ -19,6 +19,7 @@ import {
   bunRuntimeVersion,
   kitCompatNotes,
   kitCompileCache,
+  needsZigDownload,
   parseKitRefusals,
   readKitBuild,
   resolveSproutdKit,
@@ -668,8 +669,13 @@ function printSproutdBuild(
   log(dim(`  run it:  sproutd serve ${shown === "" ? "." : shown.startsWith("..") ? built.dir : shown}`));
 }
 
-/** Where `build --target sproutd` sends its report, for a caller that wants it elsewhere (`deploy --host -v`) or not at all. */
-type BuildSink = { log(line: string): void; runIt: boolean };
+/** Where `build --target sproutd` sends its report, for a caller that wants it elsewhere (`deploy --host --verbose`) or not at all. */
+type BuildSink = {
+  log(line: string): void;
+  runIt: boolean;
+  /** Called once, before the kit or the Zig it compiles with is downloaded: the caller says so, so a long wait does not look stuck. */
+  downloading?: () => void;
+};
 
 /**
  * `build --target sproutd`: the module compiled with the sproutd compile kit (`--kit <dir | version>`) or, for operators,
@@ -721,7 +727,10 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
   let kit: SproutdKit | undefined;
   if (kitSpec !== undefined) {
     try {
-      kit = await resolveSproutdKit(kitSpec, { log: (line) => out(dim(`  ${line}`)) });
+      kit = await resolveSproutdKit(kitSpec, {
+        log: (line) => out(dim(`  ${line}`)),
+        onDownload: () => sink?.downloading?.(),
+      });
     } catch (error) {
       stop(1, [error instanceof Error ? error.message : String(error)], "no compile kit");
     }
@@ -751,6 +760,7 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
           "  the first compile downloads about 455 MB of Zig and can take a few minutes; later builds reuse the kit's cache",
         ),
       );
+      if (needsZigDownload(kit.manifest.version)) sink?.downloading?.();
       const started = Date.now();
       const result = runKitCompile(kit, { wrangler, out: outDir });
       const seconds = ((Date.now() - started) / 1000).toFixed(1);
@@ -1745,7 +1755,7 @@ async function hostCommand(command: "deploy" | "rollback", args: string[]) {
   const refusal = checkWranglerFile(project.configFile, project.dialect);
   if (refusal) fail(refusal);
   const io = createHostIo(
-    { verbosity: parsed.verbosity, symbols: Boolean(process.stdout.isTTY), color: colorEnabled },
+    { verbosity: parsed.verbosity, color: colorEnabled },
     { out: (line) => console.log(line), err: (line) => console.error(line) },
   );
   let transport: Awaited<ReturnType<typeof openSsh>> | undefined;
@@ -1807,11 +1817,18 @@ async function runHost(
       clock,
       build: async (kit) => {
         const outDir = resolve(project.directory, "dist");
-        // The report of `build --target sproutd` is the detail of -v; the status line says it was built. No "run it" line: a
+        // The report of `build --target sproutd` is the detail of --verbose; the status line says it was built. No "run it" line: a
         // deploy is not run by hand.
+        // The kit or its Zig is fetched on a first build, minutes of silence: one status line says so (once), the sizes stay in --verbose.
+        let said = false;
         await buildSproutd(parsed.directory, ["--kit", kit, "--out", outDir], {
           log: (line) => hostIo.detail(line),
           runIt: false,
+          downloading: () => {
+            if (said) return;
+            said = true;
+            hostIo.step("wait", "first build", "downloading the toolchain");
+          },
         });
         if (!existsSync(resolve(outDir, project.configFile)))
           fail(`the build did not write ${project.configFile} into ${outDir}`);

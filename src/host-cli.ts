@@ -24,7 +24,8 @@ export type HostArgs = {
 export type GlobalsForHost = { apiUrl?: string; profile?: string; env?: string };
 
 const VALUES = new Set(["--host", "--kit", "--probe-path", "--to", "--account"]);
-const OUTPUT_FLAGS = ["-v", "--verbose", "-q", "--quiet"];
+/** No short flag for verbose: `-v` is `--version` everywhere, as in npm, bun and wrangler. */
+const OUTPUT_FLAGS = ["--verbose", "-q", "--quiet"];
 const FLAGS = new Set(["--force", "--list", "--no-wait", "--dry-run", ...OUTPUT_FLAGS]);
 
 /** Flags `deploy` has for the Cloud or for operators, and what to say when one is given with --host. */
@@ -89,9 +90,10 @@ export function parseHostArgs(
     return {
       error: `--host deploys straight to your own server, so it cannot be combined with ${clash.join(", ")}: a control plane, a profile, a team or an environment has no meaning there`,
     };
-  const loud = flags.has("-v") || flags.has("--verbose");
+  const loud = flags.has("--verbose");
   const hushed = flags.has("-q") || flags.has("--quiet");
-  if (loud && hushed) return { error: "-v and -q cannot be used together: one adds detail, the other removes it" };
+  if (loud && hushed)
+    return { error: "--verbose and -q cannot be used together: one adds detail, the other removes it" };
   const host = values.get("--host")!;
   try {
     checkHost(host);
