@@ -50,3 +50,43 @@ jobs:
             npm publish
           fi
       - run: npm publish
+
+  # The GitHub release, after npm has the package: its notes are this version's CHANGELOG section, plus the install line,
+  # and it is marked Latest. Until 0.75.0 these were made by hand and 0.75.0 was missed for a while, so the workflow
+  # makes it. Running it again for a tag that already has a release updates that release instead of failing.
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    if: github.repository == 'sproutboat/cli'
+    permissions:
+      contents: write # create or edit the release
+    steps:
+      - uses: actions/checkout@v7
+      - name: notes from the CHANGELOG section
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          node -e '
+            const fs = require("fs");
+            const v = process.argv[1];
+            const lines = fs.readFileSync("CHANGELOG.md", "utf8").split("\n");
+            const start = lines.findIndex((l) => l.startsWith(`## [${v}]`));
+            if (start < 0) { console.error(`CHANGELOG.md has no "## [${v}]" section`); process.exit(1); }
+            let end = lines.findIndex((l, i) => i > start && /^## \[/.test(l));
+            if (end < 0) end = lines.length;
+            // Drop the link-reference lines at the end of the file ("[0.75.0]: https://...") if they fall inside.
+            const body = lines.slice(start + 1, end).filter((l) => !/^\[[^\]]+\]: https?:\/\//.test(l)).join("\n").trim();
+            const footer = "Install: `npm i -g sproutboat`. Server setup and deploy: [docs/deploy-host.md](https://github.com/sproutboat/cli/blob/main/docs/deploy-host.md).";
+            fs.writeFileSync("release-notes.md", `${body}\n\n${footer}\n`);
+          ' "$version"
+          test -s release-notes.md
+      - name: create or update the release, marked Latest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file release-notes.md --latest
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file release-notes.md --latest
+          fi
