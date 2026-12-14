@@ -36,6 +36,10 @@ export function formatStep(event: Step, style: OutputStyle): string {
   return `${coloured} ${padded}${event.mark === "ok" ? paint("2")(event.value) : event.value}`;
 }
 
+/** The one line a first build prints while the toolchain downloads: `… first build      downloading the toolchain`. */
+export const toolchainDownloadLine = (style: OutputStyle): string =>
+  formatStep({ mark: "wait", step: "first build", value: "downloading the toolchain" }, style);
+
 /** `1 release`, `2 releases`. */
 export const count = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" : "s"}`;
 

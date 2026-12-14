@@ -341,11 +341,15 @@ export const ENV_VARS: readonly EnvVar[] = [
     purpose:
       "Sproutd compile kit for `build --target sproutd`: a directory, or a date version the CLI downloads and verifies (same as --kit).",
   },
-  { name: "SPROUTBOAT_ZIG", purpose: "Path to a Zig binary to use instead of downloading the pinned one." },
+  {
+    name: "SPROUTBOAT_ZIG",
+    purpose:
+      "Path to a Zig binary to use instead of downloading the pinned one (a standalone build; a kit build reads SPROUTD_ZIG).",
+  },
   {
     name: "SPROUTBOAT_ZIG_URL",
     purpose:
-      "URL to download the pinned Zig tarball from, instead of a Zig community mirror. The sha256 is still enforced.",
+      "URL to download the pinned Zig tarball from, instead of a Zig community mirror: http(s):// or file:// for an offline machine. The sha256 is still enforced.",
   },
   {
     name: "SPROUTBOAT_UWS_TARBALL",
@@ -355,12 +359,12 @@ export const ENV_VARS: readonly EnvVar[] = [
   {
     name: "CC",
     purpose:
-      "C compiler for a host build (default `cc` if present, else the vendored Zig cross-compiler targeting this host).",
+      "C compiler for a host build (default `cc` if present, else the pinned Zig cross-compiler targeting this host, downloaded on first use).",
   },
   {
     name: "CXX",
     purpose:
-      "C++ compiler for a host build's native-fetch link step (default `c++` if present, else the vendored Zig cross-compiler targeting this host).",
+      "C++ compiler for a host build's native-fetch link step (default `c++` if present, else the pinned Zig cross-compiler targeting this host, downloaded on first use).",
   },
   {
     name: "AR",

@@ -19,6 +19,7 @@ import {
   bunRuntimeVersion,
   kitCompatNotes,
   kitCompileCache,
+  kitZigHint,
   needsZigDownload,
   parseKitRefusals,
   readKitBuild,
@@ -59,7 +60,8 @@ import { chooseTarget, TargetError, type Target } from "./target";
 import { BuildFailed, HostError, Reported, sshBox } from "./host-box";
 import { assetsPathForHost, hasHostFlag, hostOnlyFlag, parseHostArgs, type HostArgs } from "./host-cli";
 import { deployToHost, listOnHost, rollbackOnHost, type StagedProject } from "./host-deploy";
-import { createHostIo, type HostIo } from "./host-output";
+import { createHostIo, toolchainDownloadLine, type HostIo } from "./host-output";
+import { consoleLog, setDefaultLog } from "@sproutboat/dev/log";
 import { gitInfo, withStamp } from "./host-stamp";
 import { BUNDLE_PATH, projectBlocksBoxBuild, stagedWrangler, type StagedWrangler } from "./host-stage";
 import { openSsh, SshError } from "./host-ssh";
@@ -757,12 +759,14 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
         ),
       );
     } else {
-      out(
-        dim(
-          "  the first compile downloads about 455 MB of Zig and can take a few minutes; later builds reuse the kit's cache",
-        ),
-      );
-      if (needsZigDownload(kit.manifest.version)) sink?.downloading?.();
+      if (needsZigDownload(kit.manifest.version)) {
+        out(
+          dim(
+            "  the first compile downloads about 455 MB of Zig and can take a few minutes; later builds reuse the kit's cache",
+          ),
+        );
+        sink?.downloading?.();
+      }
       const started = Date.now();
       const result = runKitCompile(kit, { wrangler, out: outDir });
       const seconds = ((Date.now() - started) / 1000).toFixed(1);
@@ -779,6 +783,8 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
       }
       if (result.code !== 0) {
         const tail = (result.stderr.trim() || result.stdout.trim()).split("\n").slice(-6);
+        const zigHint = kitZigHint(kit.manifest.version);
+        if (zigHint !== undefined) tail.push(zigHint);
         stop(
           1,
           [`the kit's compile failed (exit ${result.code})${tail.join("") === "" ? "" : `:\n${tail.join("\n")}`}`],
@@ -2589,6 +2595,11 @@ if (globals.cwd !== undefined) {
   }
 }
 setGlobalFlags(globals);
+setDefaultLog((event) => {
+  if (event.kind === "info" && event.toolchainDownload)
+    console.log(toolchainDownloadLine({ verbosity: "normal", color: colorEnabled }));
+  else consoleLog(event);
+});
 const [command, ...args] = parsedArgv.rest;
 if (command === undefined || command === "help" || command === "-h" || command === "--help") help();
 if (args.includes("-h") || args.includes("--help")) commandHelp(command);

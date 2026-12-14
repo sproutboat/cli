@@ -137,9 +137,10 @@ test("platform package manifests, and the root's optionalDependencies pin on the
       version: manifest.version,
       os: [platform],
       cpu: [arch],
-      files: ["bin/sproutboat", "bin/zig.tar.xz", "THIRD_PARTY_NOTICES.md"],
+      files: ["bin/sproutboat", "THIRD_PARTY_NOTICES.md"],
     });
     expect(platformManifest.files).not.toContain("bin/esbuild");
+    expect(platformManifest.files).not.toContain("bin/zig.tar.xz");
     expect(existsSync(join(root, "platform-packages", `${platform}-${arch}`, "THIRD_PARTY_NOTICES.md"))).toBe(true);
     // A version bump that forgets these leaves npm resolving a stale, possibly
     // unpublished platform package for every install -- this is the release

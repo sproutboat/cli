@@ -66,11 +66,11 @@ usage: sproutboat <init [name] [--template <name>] [--list-templates] [--git | -
 | `SPROUTBOAT_SPROUTD` | Operators only: sproutd checkout whose compile-app turns the app into a Cloud module (same as --sproutd). Regular deploys are built by the Cloud and do not need it. |
 | `SPROUTBOAT_GENERATION` | Built sproutd generation to compile against (same as --generation). |
 | `SPROUTBOAT_SPROUTD_KIT` | Sproutd compile kit for `build --target sproutd`: a directory, or a date version the CLI downloads and verifies (same as --kit). |
-| `SPROUTBOAT_ZIG` | Path to a Zig binary to use instead of downloading the pinned one. |
-| `SPROUTBOAT_ZIG_URL` | URL to download the pinned Zig tarball from, instead of a Zig community mirror. The sha256 is still enforced. |
+| `SPROUTBOAT_ZIG` | Path to a Zig binary to use instead of downloading the pinned one (a standalone build; a kit build reads SPROUTD_ZIG). |
+| `SPROUTBOAT_ZIG_URL` | URL to download the pinned Zig tarball from, instead of a Zig community mirror: http(s):// or file:// for an offline machine. The sha256 is still enforced. |
 | `SPROUTBOAT_UWS_TARBALL` | Path to a uWebSockets source tarball to seed the Porffor cache with, instead of the one vendored in the package. Both targets are seeded from it. |
-| `CC` | C compiler for a host build (default `cc` if present, else the vendored Zig cross-compiler targeting this host). |
-| `CXX` | C++ compiler for a host build's native-fetch link step (default `c++` if present, else the vendored Zig cross-compiler targeting this host). |
+| `CC` | C compiler for a host build (default `cc` if present, else the pinned Zig cross-compiler targeting this host, downloaded on first use). |
+| `CXX` | C++ compiler for a host build's native-fetch link step (default `c++` if present, else the pinned Zig cross-compiler targeting this host, downloaded on first use). |
 | `AR` | Archiver used to assemble uSockets.a for a host build (default `ar` if present, else Zig's). |
 | `SPROUTBOAT_PORFFOR_CHANNEL` | Porffor channel for standalone builds: `alpha-26` (the default, and the only one). `alpha-19`, `alpha-21`, `alpha-22`, `alpha-23`, `alpha-24` and `alpha-25` are errors that say they are no longer supported. |
 | `SPROUTBOAT_RELEASE` | Same as `build --standalone --release`: link with LTO. Any value but empty, `0` or `false` turns it on. |

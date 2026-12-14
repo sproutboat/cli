@@ -37,6 +37,14 @@ patches there, and publishes the cache entry atomically. Installation itself
 does not clone Porffor or invoke Git, Make, or a compiler. Warm-cache builds can
 run offline.
 
+Zig is not in the package. The first standalone build (or a build for `linux-x86_64` without a
+C toolchain to link with) downloads the pinned Zig archive (about 55 MB, SHA-256 checked) into the
+same cache, unpacks it there (about 455 MB) and prints `… first build      downloading the toolchain`
+once; later builds use it. The sproutd compile kit that `deploy --host` builds with reads the same
+archive from `~/.cache/sproutboat`, so Zig is fetched once for both. Offline, put the archive at
+`~/.cache/sproutboat/zig-archive-0.16.0-<arch>-<os>.tar.xz`, or set `SPROUTBOAT_ZIG_URL` to a `file://`
+URL or a mirror, or `SPROUTBOAT_ZIG` to a Zig 0.16.0 binary.
+
 Install it in each project, as you would Wrangler. The CLI is the compiler, so
 a project that pins its version builds the same way on every machine and in CI:
 

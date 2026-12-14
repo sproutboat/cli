@@ -2,15 +2,18 @@
  * The build toolchain: a pinned Zig (the linux-x86_64 cross-compiler Porffor
  * shells out to for `--musl`) plus version stamps for the artifact manifest.
  *
- * Zig is fetched once to ~/.cache/sproutboat/zig-<version>-<platform>/ and
- * reused. No Docker, no root. It comes from a random Zig community mirror with
- * ziglang.org as the last resort, because ziglang.org rate-limits the large
- * tarballs and has been timing out. Override the binary with
- * SPROUTBOAT_ZIG=/path/to/zig, or the download source with SPROUTBOAT_ZIG_URL.
+ * Zig is not shipped with the CLI. The first build that needs it downloads the
+ * pinned archive once to ~/.cache/sproutboat/zig-archive-<version>-<platform>.tar.xz
+ * (the file the sproutd compile kit also seeds from, so a kit build does not fetch
+ * it again), checks its SHA-256, and unpacks it to zig-<version>-<platform>/. No
+ * Docker, no root. It comes from a random Zig community mirror with ziglang.org
+ * as the last resort, because ziglang.org rate-limits the large tarballs and has
+ * been timing out. Override the binary with SPROUTBOAT_ZIG=/path/to/zig, or the
+ * download source with SPROUTBOAT_ZIG_URL (an http(s):// or file:// URL).
  */
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync, readdirSync } from "node:fs";
+import { chmod, copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 // @ts-expect-error Bun's file loader returns the embedded asset path in a compiled executable.
@@ -88,6 +91,16 @@ export type EnsureZigOptions = {
   timeoutMs?: number;
   /** Test hook: release acquisition always validates the cross-C++ toolchain. */
   validate?: boolean;
+  /** Called once, when a network fetch of the archive starts (never for a cached or seeded archive). It replaces the default log line. */
+  onDownload?: () => void;
+};
+
+export type EnsureZigArchiveOptions = Pick<
+  EnsureZigOptions,
+  "cacheRoot" | "url" | "expectedSha256" | "fetcher" | "timeoutMs" | "onDownload"
+> & {
+  /** Another way out for the caller to name in the error when the download fails, such as an override only it honours. */
+  alternative?: string;
 };
 
 async function sha256File(path: string): Promise<string> {
@@ -257,44 +270,21 @@ export async function ensureZig(options: EnsureZigOptions = {}): Promise<string>
     return ensureZig(options);
   }
   const stage = resolve(root, `.zig-${ZIG_VERSION}-${key}-${process.pid}-${crypto.randomUUID()}`);
-  const fetcher = options.fetcher ?? fetch;
-  const sourceUrl = options.url ?? process.env.SPROUTBOAT_ZIG_URL;
-  // A platform package ships its own host's Zig archive right beside the CLI
-  // executable (scripts/build-cli.ts stages it there at publish time, the same
-  // compressed .tar.xz an ordinary download would fetch), so a packaged
-  // install needs no network for Zig -- same pattern as the vendored
-  // uWebSockets archive. Only the default, no-`platform`/no-`url` call (every
-  // real caller) takes this path; build-cli.ts's own cross-target fetches and
-  // this file's tests always pass one of those and go straight to the network.
-  const vendored =
-    options.platform === undefined && !sourceUrl ? resolve(dirname(process.execPath), "zig.tar.xz") : null;
-  const usingVendored = vendored !== null && existsSync(vendored);
-  emitLog({
-    kind: "info",
-    message: usingVendored
-      ? `Extracting vendored Zig ${ZIG_VERSION} (${key}, one-time)...`
-      : `Fetching Zig ${ZIG_VERSION} (${key}, one-time)...`,
-  });
   try {
     if (await zigComplete(dir, key, expected)) return resolve(dir, "zig");
     await rm(dir, { recursive: true, force: true });
     await mkdir(stage);
-    const archive = resolve(stage, "zig.tar.xz");
-    if (usingVendored) {
-      // SAFETY: usingVendored is only true when `vendored` is the non-null path just checked.
-      await Bun.write(archive, Bun.file(vendored!));
-    } else {
-      // Zig's pinned archive is about 50 MB. Keep the fetch bounded while
-      // allowing a cold download to complete on ordinary consumer connections.
-      const urls = sourceUrl ? [sourceUrl] : await zigDownloadUrls(key, fetcher, options.timeoutMs ?? 30_000);
-      await downloadZig(urls, archive, fetcher, options.timeoutMs ?? 120_000);
-    }
-    const actual = await sha256File(archive);
-    if (actual !== expected)
-      throw new ZigToolchainError(
-        "integrity",
-        `${usingVendored ? "vendored " : ""}Zig archive sha256 mismatch\n  expected ${expected}\n  got      ${actual}`,
-      );
+    // The compressed archive stays in the cache next to the unpacked tree: a corrupt tree is unpacked again from it
+    // with no network, and the sproutd compile kit seeds its own Zig from the same file.
+    const archive = await ensureZigArchive(key, {
+      cacheRoot: options.cacheRoot,
+      url: options.url,
+      expectedSha256: expected,
+      fetcher: options.fetcher,
+      timeoutMs: options.timeoutMs,
+      onDownload: options.onDownload,
+      alternative: `set SPROUTBOAT_ZIG to a Zig ${ZIG_VERSION} binary`,
+    });
     const untar = Bun.spawn(["tar", "-xJf", archive, "-C", stage, "--strip-components=1"], {
       stdout: "pipe",
       stderr: "pipe",
@@ -302,7 +292,6 @@ export async function ensureZig(options: EnsureZigOptions = {}): Promise<string>
     const [code, err] = await Promise.all([untar.exited, new Response(untar.stderr).text()]);
     if (code !== 0)
       throw new ZigToolchainError("archive", `could not extract Zig (needs \`tar\` with xz support): ${err.trim()}`);
-    await rm(archive, { force: true });
     const bin = resolve(stage, "zig");
     if (!existsSync(bin)) throw new ZigToolchainError("archive", "Zig archive did not contain a `zig` binary");
     await chmod(bin, 0o755);
@@ -312,7 +301,7 @@ export async function ensureZig(options: EnsureZigOptions = {}): Promise<string>
       JSON.stringify({
         version: ZIG_VERSION,
         platform: key,
-        archiveSha256: actual,
+        archiveSha256: expected,
         binarySha256: await sha256File(bin),
         cValidated: options.validate !== false,
       }),
@@ -326,34 +315,91 @@ export async function ensureZig(options: EnsureZigOptions = {}): Promise<string>
   }
 }
 
+const zigArchiveName = (platform: ZigPlatform): string => `zig-archive-${ZIG_VERSION}-${platform}.tar.xz`;
+
+/** The sproutd compile kit keeps the archive it downloaded in `sproutd-kit/compile-<kit version>/archives/`. */
+function kitArchives(root: string, platform: ZigPlatform): string[] {
+  const kits = resolve(root, "sproutd-kit");
+  try {
+    return readdirSync(kits)
+      .filter((name) => name.startsWith("compile-"))
+      .map((name) => resolve(kits, name, "archives", `zig-${platform}-${ZIG_VERSION}.tar.xz`));
+  } catch {
+    return [];
+  }
+}
+
+function downloadHint(platform: ZigPlatform, archive: string, alternative: string | undefined): string {
+  const file = `zig-${platform}-${ZIG_VERSION}.tar.xz`;
+  return [
+    "  Zig is downloaded on the first build that needs it (about 55 MB) and cached; this machine could not reach a mirror.",
+    "  Retry with a network connection, or",
+    `  put the verified ${file} at ${archive}, or`,
+    `  set SPROUTBOAT_ZIG_URL to a mirror (http(s):// or file://) that serves ${file}${alternative ? `, or ${alternative}` : ""}.`,
+  ].join("\n");
+}
+
 /**
- * The verified, compressed Zig archive for `platform` -- not extracted, not
- * necessarily this host's own. `scripts/build-cli.ts` uses this to fetch and
- * stage another platform's archive into that platform's package for `--all`,
- * where `ensureZig` itself cannot help: it extracts, validates, and caches for
- * *this* host only, none of which makes sense for a foreign target's binary.
- * Cached at `<cacheRoot>/zig-archive-<version>-<platform>.tar.xz` so a repeat
- * `--all` run does not re-download all four.
+ * The verified, compressed Zig archive for `platform` (this host's, or another target's for a build that cross-stages one),
+ * not extracted. One file per version and platform at `<cacheRoot>/zig-archive-<version>-<platform>.tar.xz`, the name the
+ * sproutd compile kit seeds from, so the CLI's standalone build and a kit build fetch Zig once between them. An archive the kit
+ * downloaded first (`sproutd-kit/compile-*\/archives/`), or one in the default cache when `SPROUTBOAT_TOOLCHAIN_CACHE` points
+ * elsewhere, is copied in instead of fetched. Anything that does not match the pinned SHA-256 is refused and never cached.
  */
-export async function ensureZigArchive(platform: ZigPlatform, cacheRoot?: string): Promise<string> {
-  const root = resolve(cacheRoot ?? process.env.SPROUTBOAT_TOOLCHAIN_CACHE ?? resolve(homedir(), ".cache/sproutboat"));
-  const archive = resolve(root, `zig-archive-${ZIG_VERSION}-${platform}.tar.xz`);
-  const expected = ZIG_SHA256[platform];
+export async function ensureZigArchive(platform: ZigPlatform, options: EnsureZigArchiveOptions = {}): Promise<string> {
+  const root = resolve(
+    options.cacheRoot ?? process.env.SPROUTBOAT_TOOLCHAIN_CACHE ?? resolve(homedir(), ".cache/sproutboat"),
+  );
+  const archive = resolve(root, zigArchiveName(platform));
+  const expected = options.expectedSha256 ?? ZIG_SHA256[platform];
   if (existsSync(archive) && (await sha256File(archive)) === expected) return archive;
   await mkdir(root, { recursive: true });
   const stage = `${archive}.${process.pid}.${crypto.randomUUID()}`;
-  const urls = await zigDownloadUrls(platform, fetch, 30_000);
-  await downloadZig(urls, stage, fetch, 120_000);
-  const actual = await sha256File(stage);
-  if (actual !== expected) {
+  const defaultRoot = resolve(homedir(), ".cache/sproutboat");
+  const roots = options.cacheRoot === undefined && root !== defaultRoot ? [root, defaultRoot] : [root];
+  const seeds = roots.flatMap((from) => [resolve(from, zigArchiveName(platform)), ...kitArchives(from, platform)]);
+  for (const seed of seeds) {
+    if (seed === archive || !existsSync(seed)) continue;
+    try {
+      await copyFile(seed, stage);
+      if ((await sha256File(stage)) === expected) {
+        await rename(stage, archive);
+        return archive;
+      }
+    } catch {
+      // an unreadable or foreign seed is not a reason to stop: the download below is the source of truth
+    }
     await rm(stage, { force: true });
-    throw new ZigToolchainError(
-      "integrity",
-      `Zig archive sha256 mismatch\n  expected ${expected}\n  got      ${actual}`,
-    );
   }
-  await rename(stage, archive);
-  return archive;
+  const fetcher = options.fetcher ?? fetch;
+  const sourceUrl = options.url ?? process.env.SPROUTBOAT_ZIG_URL;
+  if (options.onDownload) options.onDownload();
+  else
+    emitLog({
+      kind: "info",
+      toolchainDownload: true,
+      message: `Downloading Zig ${ZIG_VERSION} (${platform}, about 55 MB, one-time) to ${root}...`,
+    });
+  try {
+    const urls = sourceUrl ? [sourceUrl] : await zigDownloadUrls(platform, fetcher, options.timeoutMs ?? 30_000);
+    await downloadZig(urls, stage, fetcher, options.timeoutMs ?? 120_000);
+    const actual = await sha256File(stage);
+    if (actual !== expected)
+      throw new ZigToolchainError(
+        "integrity",
+        `Zig archive sha256 mismatch, refused and not cached\n  expected ${expected}\n  got      ${actual}`,
+      );
+    await rename(stage, archive);
+    return archive;
+  } catch (error) {
+    await rm(stage, { force: true });
+    if (error instanceof ZigToolchainError && error.kind === "download")
+      throw new ZigToolchainError(
+        "download",
+        `${error.message}\n${downloadHint(platform, archive, options.alternative)}`,
+      );
+    throw error;
+  }
 }
 
 /** `cc [args...]`/`cxx [args...]`/`ar [args...]`, each as `[bin, ...leadingArgs]`
