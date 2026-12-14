@@ -16,7 +16,7 @@ export interface Rules {
   /** package.json files of this repository's packages (the root and the workspaces). */
   manifests: RegExp;
   lockfile: string;
-  /** Count a pin to a package of this repository, equal to its new version, as part of a version bump. */
+  /** Count a pin to a package of this repository as part of a version bump: the package's version changes and the pin moves to it. */
   selfPins: boolean;
 }
 
@@ -26,6 +26,12 @@ export interface Source {
   list(rev: string): string[];
   /** The file at `rev`, or null when it does not exist there. */
   read(rev: string, path: string): string | null;
+}
+
+/** The version of every package of this repository, before and after the change. */
+interface Own {
+  base: Map<string, string>;
+  head: Map<string, string>;
 }
 
 export type Kind = "docs" | "light" | "code";
@@ -82,23 +88,26 @@ function ownVersions(source: Source, rules: Rules, rev: string): Map<string, str
   return own;
 }
 
-function isSelfPin(name: string, spec: string | undefined, own: Map<string, string>, rules: Rules): boolean {
-  if (!rules.selfPins || !spec) return false;
-  const version = own.get(name);
-  if (version === undefined) return false;
-  if (spec === version || spec.startsWith("workspace:")) return true;
-  try {
-    return Bun.semver.satisfies(version, spec);
-  } catch {
-    return false;
-  }
+function isSelfPin(
+  name: string,
+  before: string | undefined,
+  after: string | undefined,
+  own: Own,
+  rules: Rules,
+): boolean {
+  if (!rules.selfPins || !before || !after) return false;
+  const was = own.base.get(name);
+  const now = own.head.get(name);
+  if (was === undefined || now === undefined || was === now) return false;
+  const form = /^([~^]?)\d+\.\d+\.\d+$/.exec(before);
+  return form !== null && after === form[1] + now;
 }
 
 /**
  * Two manifests (a package.json, or one entry of bun.lock's `workspaces`) that differ only in their `version` and in pins to
  * packages of this repository. Compares the two after removing exactly those.
  */
-function sameBesidesVersion(base: Manifest, head: Manifest, own: Map<string, string>, rules: Rules): boolean {
+function sameBesidesVersion(base: Manifest, head: Manifest, own: Own, rules: Rules): boolean {
   const a = structuredClone(base);
   const b = structuredClone(head);
   if (a.version !== undefined && b.version !== undefined) {
@@ -110,7 +119,7 @@ function sameBesidesVersion(base: Manifest, head: Manifest, own: Map<string, str
     const y = b[field];
     if (!x || !y) continue;
     for (const name of Object.keys(x)) {
-      if (name in y && x[name] !== y[name] && isSelfPin(name, y[name], own, rules)) {
+      if (name in y && x[name] !== y[name] && isSelfPin(name, x[name], y[name], own, rules)) {
         x[name] = "<own>";
         y[name] = "<own>";
       }
@@ -119,7 +128,7 @@ function sameBesidesVersion(base: Manifest, head: Manifest, own: Map<string, str
   return isDeepStrictEqual(a, b);
 }
 
-function lockfileIsVersionOnly(base: Lockfile, head: Lockfile, own: Map<string, string>, rules: Rules): boolean {
+function lockfileIsVersionOnly(base: Lockfile, head: Lockfile, own: Own, rules: Rules): boolean {
   const { workspaces: baseWorkspaces, ...baseRest } = base;
   const { workspaces: headWorkspaces, ...headRest } = head;
   if (!isDeepStrictEqual(baseRest, headRest)) return false;
@@ -135,8 +144,9 @@ function lockfileIsVersionOnly(base: Lockfile, head: Lockfile, own: Map<string, 
 
 export function classify(files: string[], base: string, head: string, source: Source, rules: Rules): Verdict {
   if (files.length === 0) return { code: true, light: false, files: [] };
-  let own: Map<string, string> | undefined;
-  const ownAtHead = () => (own ??= ownVersions(source, rules, head));
+  let own: Own | undefined;
+  const ownVersionsOf = () =>
+    (own ??= { base: ownVersions(source, rules, base), head: ownVersions(source, rules, head) });
   const verdicts: FileVerdict[] = files.map((path): FileVerdict => {
     if (path.startsWith(".github/")) return { path, kind: "code", why: "a workflow or CI script changes what CI does" };
     if (rules.docs?.test(path)) return { path, kind: "docs", why: "documentation only" };
@@ -147,7 +157,7 @@ export function classify(files: string[], base: string, head: string, source: So
       const before = parse<Manifest>(source.read(base, path), false);
       const after = parse<Manifest>(source.read(head, path), false);
       if (!before || !after) return { path, kind: "code", why: "added, removed or not valid JSON" };
-      return sameBesidesVersion(before, after, ownAtHead(), rules)
+      return sameBesidesVersion(before, after, ownVersionsOf(), rules)
         ? { path, kind: "light", why: "only the version (and pins to this repository's own packages) changed" }
         : { path, kind: "code", why: "something besides the version changed" };
     }
@@ -155,7 +165,7 @@ export function classify(files: string[], base: string, head: string, source: So
       const before = parse<Lockfile>(source.read(base, path), true);
       const after = parse<Lockfile>(source.read(head, path), true);
       if (!before || !after) return { path, kind: "code", why: "added, removed or not readable" };
-      return lockfileIsVersionOnly(before, after, ownAtHead(), rules)
+      return lockfileIsVersionOnly(before, after, ownVersionsOf(), rules)
         ? { path, kind: "light", why: "only workspace version lines changed" }
         : { path, kind: "code", why: "resolved packages or ranges changed" };
     }

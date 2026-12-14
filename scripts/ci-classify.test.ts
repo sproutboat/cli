@@ -153,4 +153,20 @@ describe("ci-classify", () => {
     );
     expect(v.light).toBe(true);
   });
+
+  test("a pin to an own package that loosens its range is code, with or without a version bump", () => {
+    const dep = (spec: string) => ({
+      "packages/app/package.json": pkg({ name: "@sproutboat/app", dependencies: { "@sproutboat/dev": spec } }),
+    });
+    const bumped = { "packages/dev/package.json": dev({ version: "0.1.2" }) };
+    const same = { "packages/dev/package.json": dev({}) };
+    const files = ["packages/app/package.json", "packages/dev/package.json"];
+    expect(run(files, { ...dep("^0.1.1"), ...same }, { ...dep(">=0"), ...bumped }).light).toBe(false);
+    expect(run(files, { ...dep("0.1.1"), ...same }, { ...dep("*"), ...bumped }).light).toBe(false);
+    expect(run(files, { ...dep("0.1.1"), ...same }, { ...dep("0.1.2"), ...bumped }).light).toBe(true);
+    expect(run(files, { ...dep("^0.1.0"), ...same }, { ...dep("^0.1.2"), ...bumped }).light).toBe(true);
+    expect(run(files, { ...dep("^0.1.1"), ...same }, { ...dep("^0.1.2 || ^0.2.0"), ...bumped }).light).toBe(false);
+    expect(run(files, { ...dep("^0.1.1"), ...same }, { ...dep("*"), ...same }).light).toBe(false);
+    expect(run(files, { ...dep("^0.1.1"), ...same }, { ...dep("^0.1.2"), ...same }).light).toBe(false);
+  });
 });

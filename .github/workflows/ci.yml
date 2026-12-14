@@ -22,8 +22,8 @@ jobs:
   # the root files, stress/BASELINE.md is read by the bench). Add a file here only after checking that nothing reads it. Anything else, an empty or
   # unreadable diff, and every push to main or manual run counts as code: the heavy jobs run.
   # A light change (`light=true`) is a version bump and nothing else: CHANGELOG.md, SURFACE.md (src/surface.test.ts renders it from package.json
-  # and fails on a difference), the `version` field of package.json files and pins to this repository's own packages that the new version
-  # satisfies, and the version lines of the `workspaces` section of bun.lock. A range on any other package, a script, the file list, a changed
+  # and fails on a difference), the `version` field of package.json files and pins to this repository's own packages that move to the
+  # package's new version (same range form, the package's version changes in the same diff), and the version lines of the `workspaces` section of bun.lock. A range on any other package, a script, the file list, a changed
   # resolved package, and any change under .github/ (a workflow can break exactly these jobs) count as code. scripts/ci-classify.ts has the
   # rules, with a test per case. A light PR runs `check` on the tests that read those files (about 10 s) and skips the rest.
   changes:
