@@ -1,7 +1,10 @@
 import { painter } from "./style";
 
+/** One way to answer: the flag or setting, and what it does. */
+export type FailureWay = { way: string; what: string };
+
 /** What happened, why in one sentence when that helps, and the one command that fixes it. */
-export type Failure = { what: string; why?: string; next?: string };
+export type Failure = { what: string; why?: string; ways?: FailureWay[]; next?: string };
 
 const WIDTH = 100;
 
@@ -80,6 +83,34 @@ export function messageFailure(message: string, next?: string): Failure {
   return failure;
 }
 
+/** The team ways, shared by the non-interactive failure and the prompt cancel line. */
+export const TEAM_WAYS: FailureWay[] = [
+  { way: "--account <team>", what: "pass the team on the command" },
+  { way: "account in sproutboat.settings.jsonc", what: "set the team in the project file" },
+  { way: "SPROUTBOAT_ACCOUNT", what: "set the team in the environment" },
+];
+
+export const TEAM_CANCEL_WAYS = "use --account <team>, account in sproutboat.settings.jsonc or SPROUTBOAT_ACCOUNT";
+
+/** More than one stored team on a non-interactive run: the three ways to choose one, as aligned rows. */
+export function teamChoiceFailure(slugs: readonly string[]): Failure {
+  return { what: `you are logged in to ${slugs.length} teams (${slugs.join(", ")})`, ways: TEAM_WAYS };
+}
+
+export const INIT_CANCEL_WAYS = "use --template <name>, --list-templates or --yes";
+
+/** `init` with no template and no terminal to ask on: the flags that answer the template question. */
+export function initNeedsTemplate(): Failure {
+  return {
+    what: "init cannot ask for a template without a terminal",
+    ways: [
+      { way: "--template <name>", what: "scaffold with that template" },
+      { way: "--list-templates", what: "show the templates" },
+      { way: "--yes", what: "take the defaults without asking" },
+    ],
+  };
+}
+
 /** `delete` with no terminal to ask, so it needs the confirmation flag. */
 export function deleteNeedsConfirmation(app: string, next = "sproutboat delete --force"): Failure {
   return {
@@ -94,6 +125,11 @@ export function formatFailure(failure: Failure, style: { color: boolean }): stri
   const mark = painter(style.color)("31")("✗");
   const lines = wrapLine(failure.what, "  ", `${mark} `, 2);
   if (failure.why !== undefined) lines.push(...wrapLine(failure.why, "  ", "  ", 2));
+  if (failure.ways !== undefined && failure.ways.length > 0) {
+    lines.push("  choose one in any of these ways:");
+    const width = Math.max(...failure.ways.map((row) => row.way.length));
+    for (const row of failure.ways) lines.push(`  ${row.way.padEnd(width)}  ${row.what}`);
+  }
   if (failure.next !== undefined) lines.push(`  next: ${failure.next}`);
   return lines;
 }

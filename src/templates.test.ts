@@ -296,9 +296,9 @@ describe("init --template", () => {
 });
 
 describe("init without a template", () => {
-  test("is the hello starter it always was", async () => {
+  test("is the hello starter it always was with --yes", async () => {
     const cwd = tmp();
-    await runInit(options({ name: "hello" }), fakeIo(cwd));
+    await runInit(options({ name: "hello", yes: true, install: false, git: false }), fakeIo(cwd));
     expect(readdirSync(join(cwd, "hello")).sort()).toEqual([".gitignore", "package.json", "src", "wrangler.jsonc"]);
     expect(read(join(cwd, "hello/src/index.js"))).toContain("hello from Sproutboat");
     expect(existsSync(join(cwd, "hello/worker-configuration.d.ts"))).toBe(false);

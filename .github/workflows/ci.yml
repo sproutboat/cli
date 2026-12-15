@@ -423,7 +423,7 @@ jobs:
           test -x "$cli"
           "$cli" --version
           mkdir -p "$RUNNER_TEMP/smoke-init"
-          (cd "$RUNNER_TEMP/smoke-init" && HOME="$RUNNER_TEMP/sproutboat-home" "$OLDPWD/$cli" init smoke-app --no-git --no-install </dev/null)
+          (cd "$RUNNER_TEMP/smoke-init" && HOME="$RUNNER_TEMP/sproutboat-home" "$OLDPWD/$cli" init smoke-app --no-git --no-install --yes </dev/null)
           HOME="$RUNNER_TEMP/sproutboat-home" "$cli" check "$RUNNER_TEMP/smoke-init/smoke-app"
           HOME="$RUNNER_TEMP/sproutboat-home" \
           SPROUTBOAT_TOOLCHAIN_CACHE="$RUNNER_TEMP/sproutboat-toolchain" \

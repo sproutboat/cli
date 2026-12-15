@@ -226,8 +226,11 @@ import {
   refusedEnvKey,
   refusedGivenKey,
   refusedKey,
+  teamChoiceFailure,
+  TEAM_CANCEL_WAYS,
   type Failure,
 } from "./failure";
+import { promptConfirm, promptList } from "./prompt";
 import { formatWhoami, type WhoamiTeam } from "./whoami-output";
 import { createCloudOutput } from "./cloud-output";
 import {
@@ -557,7 +560,7 @@ async function init(args: string[], verbosity: Verbosity = "normal") {
   try {
     await runInit(parsed, terminalInitIo(CLI_VERSION, commandOutput(verbosity)));
   } catch (cause) {
-    if (cause instanceof InitError) failWith({ what: cause.message, next: cause.next });
+    if (cause instanceof InitError) failWith(cause.failure ?? { what: cause.message, next: cause.next });
     throw cause;
   }
 }
@@ -1507,21 +1510,13 @@ function terminalIo(): CloudIo {
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
     openUrl: openInBrowser,
     sleep: (ms) => Bun.sleep(ms),
-    choose: async (question, choices) => {
+    choose: async (question, choices, ways = TEAM_CANCEL_WAYS) => {
       await banner?.beforePrompt();
-      const { createInterface } = await import("node:readline/promises");
-      const rl = createInterface({ input: process.stdin, output: process.stdout });
-      try {
-        console.log(question);
-        choices.forEach((choice, at) => console.log(`  ${at + 1}) ${choice}`));
-        for (;;) {
-          const answer = (await rl.question("> ")).trim();
-          const picked = choices[Number(answer) - 1] ?? choices.find((choice) => choice === answer);
-          if (picked) return picked;
-        }
-      } finally {
-        rl.close();
-      }
+      const picked = await promptList(question, choices, {
+        ways,
+        unavailable: teamChoiceFailure(choices),
+      });
+      return choices[picked] ?? choices[0]!;
     },
   };
 }
@@ -2432,13 +2427,10 @@ async function cloudSecrets(
 
 async function confirmOnTerminal(question: string): Promise<boolean> {
   await banner?.beforePrompt();
-  const { createInterface } = await import("node:readline/promises");
-  const rl = createInterface({ input: process.stdin, output: process.stderr });
-  try {
-    return !/^n/i.test((await rl.question(`${question} [Y/n] `)).trim());
-  } finally {
-    rl.close();
-  }
+  return promptConfirm(question, true, {
+    ways: "pass --yes to skip the question",
+    unavailable: { what: "confirming needs a terminal", next: "re-run with --yes" },
+  });
 }
 
 /** `d1 execute` and `d1 migrations create | list | apply`: the local dev database unless --remote, as in Wrangler. */
@@ -2772,13 +2764,10 @@ async function kvContentsLocal(route: KvContents): Promise<void> {
 /** A yes/no that defaults to no (Wrangler's delete asks the same way); anything but y or yes is a no. */
 async function confirmDefaultNo(question: string): Promise<boolean> {
   await banner?.beforePrompt();
-  const { createInterface } = await import("node:readline/promises");
-  const rl = createInterface({ input: process.stdin, output: process.stderr });
-  try {
-    return /^y(es)?$/i.test((await rl.question(`${question} [y/N] `)).trim());
-  } finally {
-    rl.close();
-  }
+  return promptConfirm(question, false, {
+    ways: "pass --force to delete without asking",
+    unavailable: { what: "deleting needs a terminal", next: "re-run with --force" },
+  });
 }
 
 const DELETE_USAGE = "delete [project-dir] [--name <project>] [--account <team>] [--force | --yes | -y]";
