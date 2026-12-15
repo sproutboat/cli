@@ -66,7 +66,7 @@ const TAGGED = [`sproutboat ${CLI_VERSION} (update available ${NEW})`, `  update
 describe("--version", () => {
   test("on a terminal: the version line with the tag, then the bare version", async () => {
     const { out } = await onTerminal(["--version"]);
-    expect(out).toBe(`${TAGGED.join("\n")}\nsproutboat ${CLI_VERSION}\n`);
+    expect(out).toBe(`${TAGGED.join("\n")}\n${CLI_VERSION}\n`);
   });
 
   test("on a terminal with colour: only the new version is green and there is no red", async () => {
@@ -76,12 +76,12 @@ describe("--version", () => {
   });
 
   test("-q prints the bare version only", async () => {
-    expect((await onTerminal(["--version", "-q"])).out).toBe(`sproutboat ${CLI_VERSION}\n`);
+    expect((await onTerminal(["--version", "-q"])).out).toBe(`${CLI_VERSION}\n`);
   });
 
   test("piped: the bare version on stdout, nothing on stderr", async () => {
     const { stdout, stderr } = await piped(["--version"]);
-    expect(stdout).toBe(`sproutboat ${CLI_VERSION}\n`);
+    expect(stdout).toBe(`${CLI_VERSION}\n`);
     expect(stderr).toBe("");
   });
 
@@ -94,7 +94,7 @@ describe("--version", () => {
         JSON.stringify({ checkedAt: Date.now(), latest: CLI_VERSION }),
       );
       const { out } = await onTerminal(["--version"], {}, directory);
-      expect(out).toBe(`sproutboat ${CLI_VERSION}\nsproutboat ${CLI_VERSION}\n`);
+      expect(out).toBe(`sproutboat ${CLI_VERSION}\n${CLI_VERSION}\n`);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

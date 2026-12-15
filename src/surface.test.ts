@@ -159,13 +159,16 @@ describe("the top-level help", () => {
     expect(COMMANDS.find((c) => c.name === "delete")?.group).toBe("Ship");
   });
 
-  test("emojis are unique and render two cells wide", () => {
-    const emojis = COMMANDS.map((c) => c.emoji);
-    expect(new Set(emojis).size, "two commands share an emoji").toBe(emojis.length);
-    for (const emoji of emojis) {
-      expect(Bun.stringWidth(emoji), `width of ${emoji}`).toBe(2);
-      // Text-presentation symbols (⏮ ⌨ 🗄) need U+FE0F, or terminals draw them one cell wide.
-      expect(/^\p{Emoji_Presentation}$/u.test(emoji) || emoji.endsWith("\uFE0F"), `${emoji} needs U+FE0F`).toBe(true);
+  test("has no emoji and no em or en dash", () => {
+    expect(plain).not.toMatch(/\p{Extended_Pictographic}/u);
+    expect(plain).not.toMatch(/[\u2013\u2014]/);
+  });
+
+  test("every command line fits in 100 columns", () => {
+    for (const command of COMMANDS) {
+      const line = plain.split("\n").find((l) => new RegExp(`^  ${command.name}( |$)`).test(l));
+      expect(line, `${command.name} has no line`).toBeDefined();
+      expect(Bun.stringWidth(line!), `${command.name}: ${line}`).toBeLessThanOrEqual(100);
     }
   });
 

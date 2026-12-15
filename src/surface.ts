@@ -18,7 +18,6 @@ export type Command = {
   args: string;
   brief?: string;
   group: Group;
-  emoji: string;
   short: string;
   summary: string;
 };
@@ -30,14 +29,13 @@ export type StorageProduct = {
   name: "kv" | "d1" | "r2" | "queues";
   noun: string;
   plural: string;
-  emoji: string;
 };
 
 export const STORAGE_PRODUCTS: readonly StorageProduct[] = [
-  { name: "kv", noun: "namespace", plural: "KV namespaces", emoji: "🗄\uFE0F" },
-  { name: "d1", noun: "database", plural: "D1 databases", emoji: "🛢\uFE0F" },
-  { name: "r2", noun: "bucket", plural: "R2 buckets", emoji: "🪣" },
-  { name: "queues", noun: "queue", plural: "queues", emoji: "📨" },
+  { name: "kv", noun: "namespace", plural: "KV namespaces" },
+  { name: "d1", noun: "database", plural: "D1 databases" },
+  { name: "r2", noun: "bucket", plural: "R2 buckets" },
+  { name: "queues", noun: "queue", plural: "queues" },
 ];
 
 /** The verbs the hidden aliases take (`kv create`, `r2 delete`, `d1 rename`, ...). */
@@ -61,7 +59,6 @@ const STORAGE_SHORT = {
 const storageCommands: readonly Command[] = STORAGE_PRODUCTS.map((product) => ({
   name: product.name,
   group: "Storage" as const,
-  emoji: product.emoji,
   short: STORAGE_SHORT[product.name],
   args:
     product.name === "kv"
@@ -82,7 +79,6 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "init",
     group: "Develop",
-    emoji: "🌱",
     short: "Scaffold a new project",
     args: "[name] [--template <name>] [--list-templates] [--git | --no-git] [--install | --no-install] [-y, --yes] [--verbose | -q]",
     brief: "[name]",
@@ -92,7 +88,6 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "check",
     group: "Develop",
-    emoji: "🔍",
     short: "Validate the config and entry point",
     args: "[project-dir] [--allow-legacy-env] [--verbose | -q]",
     brief: "[project-dir]",
@@ -102,7 +97,6 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "types",
     group: "Develop",
-    emoji: "🧾",
     short: "Write worker-configuration.d.ts for your editor",
     args: "[path] [--env-interface <name>] [--strict-vars[=false]] [--include-runtime[=false]] [--include-env[=false]] [--check] [--verbose | -q]",
     brief: "[path]",
@@ -112,7 +106,6 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "dev",
     group: "Develop",
-    emoji: "⚡",
     short: "Run the app locally, rebuilding on save",
     args: "[project-dir] [--port <n>] [--ip <address>] [--no-watch] [-e, --env <name>] [--env-file <file>]... [--verbose | -q]",
     brief: "[project-dir]",
@@ -122,7 +115,6 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "run",
     group: "Develop",
-    emoji: "🏃",
     short: "Launch a built standalone binary",
     args: "[project-dir] [--binary <file>] [--env-file <file>]... [--port <n>] [--data-dir <dir>] [--require <NAME,...>] [--check]",
     brief: "[project-dir]",
@@ -132,7 +124,6 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "build",
     group: "Develop",
-    emoji: "🔨",
     short: "Compile the app to a native binary",
     args: "[project-dir] [--target host|linux-x64|linux-arm64|sproutd] [--standalone] [--release] [--deploy-files] [--emit-only] [--out <dir>] [--kit <dir|version>] [--sproutd <dir> --generation <dir>] [--verbose | -q]",
     brief: "[project-dir]",
@@ -142,7 +133,6 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "toolchain",
     group: "Develop",
-    emoji: "🩺",
     short: "Check the compiler toolchain",
     args: "doctor [--json]",
     brief: "doctor",
@@ -153,7 +143,6 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "deploy",
     group: "Ship",
-    emoji: "🚀",
     short: "Build the app and publish it",
     args: "[project-dir] [--dry-run] [--no-wait] [--allow-legacy-env] [--api-url <url>] [--account <team>] [--module <file.so>] [--sproutd <dir> --generation <dir>] [--secrets-file <file>] [--prepare-out <dir>] [--host <user@box> [--build box|local] [--kit <dir | version>] [--force] [--probe-path <path>]] [--verbose | -q]",
     brief: "[project-dir]",
@@ -163,7 +152,6 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "deployments",
     group: "Ship",
-    emoji: "🚢",
     short: "List deployments, show what is live, follow a build",
     args: "<list | status | tail <id>> [--json] [--api-url <url>] [--account <team>]",
     brief: "<list | status | tail>",
@@ -173,7 +161,6 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "versions",
     group: "Ship",
-    emoji: "📜",
     short: "List or view versions (not on Cloud yet)",
     args: "<list | view <version-id>> [project-dir] [--api-url <url>]",
     brief: "<list | view>",
@@ -183,7 +170,6 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "rollback",
     group: "Ship",
-    emoji: "⏪",
     short: "Re-activate a previous version (not on Cloud yet)",
     args: "<version-id> [project-dir] [--api-url <url>] | --host <user@box> [project-dir] [--to <release>] [--list] [--force] [--no-wait] [--probe-path <path>] [--verbose | -q]",
     brief: "<version-id>",
@@ -193,7 +179,6 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "tail",
     group: "Ship",
-    emoji: "📡",
     short: "Stream live requests, logs and exceptions",
     args: "[project-dir] [--format pretty|json] [--status ok|error|<code>|5xx] [--method GET,POST] [--sampling-rate <0..1>] [--search <text>] [--outcome <name>] [--recent [--lines <n>]] [--name <project>] [--account <team>] [--file <log|-> [--lines <n>] [--no-follow]] [--api-url <url>]",
     brief: "[project-dir]",
@@ -204,7 +189,6 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "delete",
     group: "Ship",
-    emoji: "🗑️",
     short: "Delete the app and all its versions",
     args: "[project-dir] [--name <project>] [--account <team>] [--force | --yes | -y] [--api-url <url>]",
     brief: "[project-dir]",
@@ -217,7 +201,6 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "domains",
     group: "Configure",
-    emoji: "🌐",
     short: "Attach custom domains",
     args: "<list | add <host> | verify <host> | delete <host>> [project-dir] [--api-url <url>] [--account <team>]",
     brief: "<list | add | verify | delete>",
@@ -228,7 +211,6 @@ export const COMMANDS: readonly Command[] = [
     name: "secrets",
     aliases: ["secret"],
     group: "Configure",
-    emoji: "🔑",
     short: "Manage encrypted secrets",
     args: "<list | put <NAME> [--value <value>] | delete <NAME> | bulk [file.json | file.env]> [project-dir] [--no-deploy] [--api-url <url>] [--account <team>]",
     brief: "<list | put | delete | bulk>",
@@ -238,7 +220,6 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "login",
     group: "Account",
-    emoji: "🔓",
     short: "Sign in",
     args: "[--api-url <url>] [--token <token>] [--account <team>]",
     brief: "",
@@ -248,7 +229,6 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "logout",
     group: "Account",
-    emoji: "🔒",
     short: "Forget the stored credential",
     args: "[--api-url <url>] [--account <team>]",
     brief: "",
@@ -258,7 +238,6 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "whoami",
     group: "Account",
-    emoji: "👤",
     short: "Show the profile and account you use",
     args: "[--api-url <url>] [--account <team>]",
     brief: "",
@@ -268,7 +247,6 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "profile",
     group: "Account",
-    emoji: "🪪",
     short: "List login profiles or pick the default",
     args: "<list | use <name>>",
     brief: "<list | use>",
@@ -278,7 +256,6 @@ export const COMMANDS: readonly Command[] = [
   {
     name: "complete",
     group: "Account",
-    emoji: "⌨️",
     short: "Print a shell completion script",
     args: "[bash | zsh | fish]",
     brief: "[shell]",
@@ -517,7 +494,7 @@ export function helpText(): string {
     lines.push("", leaf(group.toUpperCase()));
     for (const command of COMMANDS.filter((c) => c.group === group)) {
       const invocation = `${command.name} ${command.brief ?? command.args}`.trim();
-      lines.push(`  ${invocation.padEnd(width)}  ${command.emoji}  ${command.short}`);
+      lines.push(`  ${invocation.padEnd(width)}  ${command.short}`);
     }
   }
 

@@ -442,11 +442,11 @@ jobs:
           fi
           cd "$RUNNER_TEMP"
           for attempt in 1 2 3 4 5 6; do
-            out="$(npx --yes "sproutboat@$VERSION" --version 2>&1)" && [ "$out" = "sproutboat $VERSION" ] && { echo "$out"; exit 0; }
+            out="$(npx --yes "sproutboat@$VERSION" --version 2>&1)" && [ "$out" = "$VERSION" ] && { echo "$out"; exit 0; }
             echo "attempt $attempt: $out"
             sleep 60
           done
-          echo "::error::npx sproutboat@$VERSION --version did not print 'sproutboat $VERSION'"
+          echo "::error::npx sproutboat@$VERSION --version did not print '$VERSION'"
           exit 1
       - name: cold default-target build through npm
         shell: bash
