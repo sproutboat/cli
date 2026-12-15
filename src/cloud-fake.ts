@@ -824,6 +824,7 @@ export function startFakeCloud(options: FakeOptions = {}) {
         }
         const bytesLong = new TextEncoder().encode(key).length;
         if (bytesLong < 1 || bytesLong > 1024) return invalid("the key must be 1 to 1024 bytes");
+        // oxlint-disable-next-line no-control-regex -- the pattern exists to match control characters
         if (/[\u0000-\u001f\u007f-\u009f\\]/.test(key))
           return invalid("the key has a control character or a backslash");
         if (key.split("/").some((part) => part === "" || part === "." || part === ".."))

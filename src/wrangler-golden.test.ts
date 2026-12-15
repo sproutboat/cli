@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { FILES, STEPS } from "../test/wrangler-golden/scenario";
 import { renderTable } from "./wrangler-output";
 
@@ -23,7 +24,6 @@ afterAll(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
 
-const ANSI = /\u001b\[[0-9;]*m/g;
 const DURATION = /("duration": )\d+(\.\d+)?|(in )\d+\.\d\d(ms)/g;
 
 /** Wrangler's stdout with its chrome taken out and the sproutboat spellings put in. */
@@ -32,7 +32,7 @@ function wranglerOut(record: Capture): string {
     record.stdoutBase64 === undefined
       ? (record.stdout ?? "")
       : Buffer.from(record.stdoutBase64, "base64").toString("latin1");
-  text = text.replace(ANSI, "");
+  text = stripVTControlCharacters(text);
   // the yargs help dump that follows a usage error: this CLI prints the usage line on stderr
   if (text.includes("\nGLOBAL FLAGS\n")) return "";
   text = text
@@ -50,8 +50,7 @@ function wranglerOut(record: Capture): string {
 
 /** The message in Wrangler's `✘ [ERROR]` frame, without the frame, the log-file line or the bug-report link. */
 function wranglerErr(stderr: string): string {
-  const text = stderr
-    .replace(ANSI, "")
+  const text = stripVTControlCharacters(stderr)
     .replace(/▲ \[WARNING\] 🚧 `wrangler kv bulk get` is an open beta command[^\n]*\n\n\n/, "")
     .replace(/\n*🪵.*\n?$/s, "")
     .replace(/\n\s*If you think this is a bug, please open an issue at: \S+/, "")
