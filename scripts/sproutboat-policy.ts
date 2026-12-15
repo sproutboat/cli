@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 
-const PINNED_REF = "36503bedafef22c66513b1c8c2e2d4d31d047f45";
+const PINNED_REF = "76cbb1c73690ffa30c7a78bf1bb793e107487d04";
 const REPO = "sproutboat/.github";
 const CACHE_DIR = join(homedir(), ".cache", "sproutboat-policy", PINNED_REF);
 const SCRIPT = join(CACHE_DIR, "policy.ts");
