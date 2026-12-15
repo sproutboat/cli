@@ -2,6 +2,7 @@
  * `sproutboat deployments list | status | tail <id>`. A deployment is a build, and `tail` follows one build's
  * event stream server-side (what a deploy detached with Ctrl-C needs).
  */
+import type { Failure } from "./failure";
 import { makeCall, parseBuildView, type BuildView, type CloudCredentials } from "./cloud-deploy";
 import { isSafeInteger, isString, jsonObject, type JsonObject } from "./json";
 import { bold, dim, ok, rose } from "./style";
@@ -155,6 +156,13 @@ export function tailSummary(view: BuildView): string {
  * `versions` and `rollback` were a self-hosted server's version history. A Cloud has no such routes yet: its deployments are builds, and a build's
  * assets are not kept after the next deploy, so re-activating an old one could not put the whole app back. Say so, and name what works.
  */
-export function cloudNoVersions(command: "versions" | "rollback"): string {
-  return `${command} is not available on Sproutboat Cloud yet. \`sproutboat deployments list\` shows the project's recent builds and what is live. To go back, check out the code you want live (a previous commit) and deploy it again.`;
+export function cloudNoVersions(command: "versions" | "rollback"): Failure {
+  return {
+    what: `${command} is not available on Sproutboat Cloud`,
+    why:
+      command === "rollback"
+        ? "a Cloud keeps builds, not versions; to go back, deploy the code you want live again"
+        : "a Cloud keeps builds, not versions you can re-activate",
+    next: command === "rollback" ? "sproutboat deploy" : "sproutboat deployments list",
+  };
 }

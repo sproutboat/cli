@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { formatFailure } from "./failure";
 import { cloudUnavailable, routeStorage, StorageUsageError, type Resource, type KvContents } from "./storage-cli";
 
 const resource = (product: "kv" | "d1" | "r2" | "queues", args: string[]): Resource => {
@@ -223,9 +224,10 @@ describe("what a Cloud answers with", () => {
     ] as const)
       for (const verb of verbs) {
         const args = verb === "list" ? [verb] : [verb, "x"];
-        const message = cloudUnavailable(routeStorage(product, product === "kv" ? ["namespace", ...args] : args))!;
-        expect(message, `${product} ${verb}`).toContain("is not available on Sproutboat Cloud yet");
-        expect(message).not.toMatch(/Community|\/api\//);
+        const failure = cloudUnavailable(routeStorage(product, product === "kv" ? ["namespace", ...args] : args))!;
+        expect(failure.what, `${product} ${verb}`).toEndWith("is not available on Sproutboat Cloud");
+        expect(JSON.stringify(failure)).not.toMatch(/Community|\/api\/| yet/);
+        expect(failure.next).toBeDefined();
       }
     for (const args of [
       ["key", "put", "k", "v", "--binding", "C", "--remote"],
@@ -233,22 +235,45 @@ describe("what a Cloud answers with", () => {
       ["bulk", "get", "f.json", "--binding", "C", "--remote"],
       ["export", "ns", "--output", "o.json"],
     ])
-      expect(cloudUnavailable(routeStorage("kv", args))).toContain("is not available on Sproutboat Cloud yet");
+      expect(cloudUnavailable(routeStorage("kv", args))?.what).toContain("is not available on Sproutboat Cloud");
     // Without --remote a contents command is local, and a Cloud has nothing to say about it.
     expect(cloudUnavailable(routeStorage("kv", ["key", "put", "k", "v", "--binding", "C"]))).toBeUndefined();
     expect(cloudUnavailable(routeStorage("d1", ["execute", "DB"]))).toBeUndefined();
     expect(cloudUnavailable(routeStorage("r2", ["object", "get", "F/a"]))).toBeUndefined();
   });
 
-  test("the sentence names the spelling typed and what works instead", () => {
-    expect(cloudUnavailable(routeStorage("kv", ["namespace", "create", "c"]))).toStartWith(
-      "kv namespace create is not",
-    );
-    expect(cloudUnavailable(routeStorage("r2", ["bucket", "list"]))).toContain("sproutboat r2 object");
-    expect(cloudUnavailable(routeStorage("d1", ["create", "db"]))).toContain("d1 execute <BINDING> --remote");
-    expect(cloudUnavailable(routeStorage("kv", ["key", "get", "k", "--binding", "C", "--remote"]))).toStartWith(
-      "kv key get --remote is not",
-    );
-    expect(cloudUnavailable(routeStorage("kv", ["create", "c"]))).toContain("sproutboat deploy");
+  test("the failure names the spelling typed, why, and the one command that works instead", () => {
+    const failure = (product: "kv" | "d1" | "r2" | "queues", args: string[]) =>
+      formatFailure(cloudUnavailable(routeStorage(product, args))!, { color: false });
+    expect(failure("kv", ["namespace", "list"])).toEqual([
+      "✗ kv namespace list is not available on Sproutboat Cloud",
+      "  a KV namespace belongs to the app that declares its binding",
+      "  next: sproutboat deploy --dry-run",
+    ]);
+    expect(failure("kv", ["namespace", "create", "c"])).toEqual([
+      "✗ kv namespace create is not available on Sproutboat Cloud",
+      "  Sproutboat Cloud creates a KV namespace when you deploy an app that binds one",
+      "  next: sproutboat deploy",
+    ]);
+    expect(failure("d1", ["list"])).toEqual([
+      "✗ d1 list is not available on Sproutboat Cloud",
+      "  a D1 database belongs to the app that declares its binding",
+      "  next: sproutboat d1 execute <BINDING> --remote",
+    ]);
+    expect(failure("r2", ["bucket", "list"])).toEqual([
+      "✗ r2 bucket list is not available on Sproutboat Cloud",
+      "  an R2 bucket belongs to the app that declares its binding",
+      "  next: sproutboat r2 object get <BINDING>/<key>",
+    ]);
+    expect(failure("queues", ["list"])).toEqual([
+      "✗ queues list is not available on Sproutboat Cloud",
+      "  a queue belongs to the app that declares its binding",
+      "  next: sproutboat deploy --dry-run",
+    ]);
+    expect(failure("kv", ["key", "get", "k", "--binding", "C", "--remote"])).toEqual([
+      "✗ kv key get --remote is not available on Sproutboat Cloud",
+      "  there is no CLI access to a Cloud app's KV keys; use env.<BINDING> from your Worker",
+      "  next: run it without --remote to use the local KV that sproutboat dev keeps",
+    ]);
   });
 });

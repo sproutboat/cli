@@ -109,7 +109,7 @@ describe("on Sproutboat Cloud the verbs with no Cloud API answer plainly and cal
       cases.forEach((args, index) => {
         const run = runs[index]!;
         expect(run.code, `${args.join(" ")}: ${run.stderr}`).toBe(1);
-        expect(run.stderr, args.join(" ")).toContain("is not available on Sproutboat Cloud yet");
+        expect(run.stderr, args.join(" ")).toContain("is not available on Sproutboat Cloud\n");
         expect(run.stderr).not.toMatch(/Community|not logged in|\/api\//);
         expect(run.stdout).toBe("");
       });

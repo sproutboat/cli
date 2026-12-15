@@ -3,6 +3,7 @@
  * (`kv create`, `kv key put <namespace> <key>`, `r2 create`) hidden aliases. `cloudUnavailable` is what a Cloud answers instead.
  */
 
+import type { Failure } from "./failure";
 import { unknownArguments } from "./wrangler-output";
 
 export type StorageName = "kv" | "d1" | "r2" | "queues";
@@ -373,25 +374,33 @@ export function routeStorage(product: StorageName, args: readonly string[]): Rou
   return parseResource(product, verb ?? "list", verb ? args.slice(1) : args, alias);
 }
 
-/** The sentence a command answers with on Sproutboat Cloud, or `undefined` when the Cloud can serve it (or it is local). */
-export function cloudUnavailable(route: Route): string | undefined {
+/** What a command answers with on Sproutboat Cloud, or `undefined` when the Cloud can serve it (or it is local). */
+export function cloudUnavailable(route: Route): Failure | undefined {
   if (route.kind === "passthrough") return undefined;
   if (route.kind === "kv-contents") {
     if (!route.remote) return undefined;
     const what = route.area === "export" ? "kv export" : `kv ${route.area} ${route.verb} --remote`;
-    return `${what} is not available on Sproutboat Cloud yet: there is no CLI access to a Cloud app's KV keys. Read and write them from your Worker (\`env.<BINDING>\`), or leave out --remote to work on the local KV that \`sproutboat dev\` uses.`;
+    return {
+      what: `${what} is not available on Sproutboat Cloud`,
+      why: "there is no CLI access to a Cloud app's KV keys; use env.<BINDING> from your Worker",
+      next: "run it without --remote to use the local KV that sproutboat dev keeps",
+    };
   }
   const what = spell(route.product, route.verb);
   const noun = NOUN_OF[route.product];
   const instead = {
-    kv: "KV has no CLI access to a Cloud app's keys yet; use the binding from your Worker.",
-    d1: "To run SQL on a Cloud app's database use `sproutboat d1 execute <BINDING> --remote`, and `sproutboat d1 migrations apply <BINDING> --remote` for migrations.",
-    r2: "To work with a Cloud app's objects use `sproutboat r2 object get|put|delete <BINDING>/<key>`.",
-    queues: "A queue is a binding of its app: declare it under `queues` in the config and the Cloud runs its consumer.",
+    kv: "sproutboat deploy --dry-run",
+    d1: "sproutboat d1 execute <BINDING> --remote",
+    r2: "sproutboat r2 object get <BINDING>/<key>",
+    queues: "sproutboat deploy --dry-run",
   }[route.product];
-  const how =
+  const why =
     route.verb === "create"
-      ? `Sproutboat Cloud creates a ${noun} when you deploy an app that binds one: declare the binding in your config and run \`sproutboat deploy\`.`
-      : `On Sproutboat Cloud a ${noun} belongs to the app that declares its binding, and \`sproutboat deploy --dry-run\` lists the bindings it would send.`;
-  return `${what} is not available on Sproutboat Cloud yet. ${how} ${instead}`;
+      ? `Sproutboat Cloud creates ${route.product === "r2" ? "an" : "a"} ${noun} when you deploy an app that binds one`
+      : `${route.product === "r2" ? "an" : "a"} ${noun} belongs to the app that declares its binding`;
+  return {
+    what: `${what} is not available on Sproutboat Cloud`,
+    why,
+    next: route.verb === "create" ? "sproutboat deploy" : instead,
+  };
 }

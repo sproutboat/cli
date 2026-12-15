@@ -4,8 +4,10 @@
  * environment. Unlike `dev`, a declared secret that is unset or empty fails the launch. No value is ever printed.
  */
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { basename, resolve } from "node:path";
+import { open, readFile } from "node:fs/promises";
+import { basename, relative, resolve } from "node:path";
+import { describeBinary, thisMachine } from "./binary-kind";
+import type { Failure } from "./failure";
 import { loadProjectText } from "./project-config";
 import { locateProject } from "./global-flags";
 import {
@@ -155,4 +157,25 @@ export async function planRun(
   const dataKey = env.SB_DATA_DIR ? "SB_DATA_DIR" : env.SPROUTBOAT_DATA ? "SPROUTBOAT_DATA" : undefined;
   if (dataKey) summary.push(`data      ${env[dataKey]} (${origin(dataKey)})`);
   return { binary, env, declared, summary, warnings };
+}
+
+export type LaunchError = Error & { code?: string };
+
+/** Why a binary would not start, in one failure: Bun's own error is a stack trace with a source excerpt. */
+export async function launchFailure(binary: string, error: LaunchError, cwd: string): Promise<Failure> {
+  const shown = relative(cwd, binary) || binary;
+  const { code } = error;
+  if (code === "ENOEXEC") {
+    const head = new Uint8Array(32);
+    const file = await open(binary, "r").catch(() => undefined);
+    const read = file === undefined ? 0 : (await file.read(head, 0, 32, 0)).bytesRead;
+    await file?.close();
+    const kind = describeBinary(head.subarray(0, read));
+    return {
+      what: `cannot start ${shown}: ${kind === undefined ? "this machine cannot run it" : `it is a ${kind} program and this machine is ${thisMachine()}`}`,
+      next: "sproutboat dev",
+    };
+  }
+  if (code === "EACCES") return { what: `cannot start ${shown}: it is not executable`, next: `chmod +x ${shown}` };
+  return { what: `cannot start ${shown}: ${error.message.split("\n")[0]}` };
 }

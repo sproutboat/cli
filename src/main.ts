@@ -213,6 +213,8 @@ import { bannerLines, bannerPlan, createBanner, type Banner, type BannerPlan } f
 import { markNoticeShown, noticeShownAt, outdatedVersion, updateHint } from "./update-check";
 import { amber, bold, colorEnabled, colorWanted, dim, leaf, ok, rose } from "./style";
 import { writeErr } from "./output";
+import { formatFailure, type Failure } from "./failure";
+import { launchFailure } from "./run";
 import { InitError, parseInitArgs, runInit, terminalInitIo } from "./init";
 import { pathToFileURL } from "node:url";
 import { constants as osConstants } from "node:os";
@@ -291,6 +293,12 @@ async function printTarget(target: Target): Promise<void> {
   const sourceLabel =
     target.source === "profile" ? `profile ${profile?.name}` : target.source === "default" ? "default" : target.source;
   console.log(`endpoint  ${target.apiUrl}  ${dim(`(${sourceLabel})`)}`);
+}
+
+function failWith(failure: Failure): never {
+  for (const line of formatFailure(failure, { color: colorWanted(Boolean(process.stderr.isTTY), process.env) }))
+    process.stderr.write(`${line}\n`);
+  process.exit(1);
 }
 
 function fail(message: string): never {
@@ -515,7 +523,7 @@ async function init(args: string[]) {
   try {
     await runInit(parsed, terminalInitIo(CLI_VERSION));
   } catch (cause) {
-    if (cause instanceof InitError) fail(cause.message);
+    if (cause instanceof InitError) failWith({ what: cause.message, next: cause.next });
     throw cause;
   }
 }
@@ -1033,7 +1041,14 @@ async function run(args: string[]) {
     return;
   }
   console.log(ok(`launching ${plan.binary}`));
-  const child = Bun.spawn([plan.binary], { env: plan.env, stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+  let child: ReturnType<typeof Bun.spawn>;
+  try {
+    child = Bun.spawn([plan.binary], { env: plan.env, stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+  } catch (error) {
+    return failWith(
+      await launchFailure(plan.binary, error instanceof Error ? error : new Error(String(error)), process.cwd()),
+    );
+  }
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => child.kill(signal));
   const code = await child.exited;
   // @types/bun 1.4.5 types signalCode as a signal name or a number.
@@ -1768,7 +1783,7 @@ async function versions(args: string[]) {
       "versions <list | view <version-id>> [project-dir]",
     );
   }
-  return fail(cloudNoVersions("versions"));
+  return failWith(cloudNoVersions("versions"));
 }
 
 /** `deploy --host` and `rollback --host`: straight to one server over the user's own ssh (src/host-deploy.ts). */
@@ -1922,7 +1937,7 @@ async function rollback(args: string[]) {
     usageError(`${stray} belongs to --host, which rolls back on your own server`, usageOf("rollback"));
   const id = args[0];
   if (!id) usageError("rollback: missing <version-id>", "rollback <version-id> [project-dir]");
-  return fail(cloudNoVersions("rollback"));
+  return failWith(cloudNoVersions("rollback"));
 }
 
 async function tailLog(parsed: TailArgs, file: string) {
@@ -2453,7 +2468,7 @@ async function storageRoute(product: StorageName, args: string[]) {
   if (route.kind === "kv-contents" && !route.remote) return kvContentsLocal(route);
   // Every other route needs a Cloud API that does not exist yet: say so, and what works instead.
   const unavailable = cloudUnavailable(route);
-  if (unavailable !== undefined) fail(unavailable);
+  if (unavailable !== undefined) failWith(unavailable);
 }
 
 function option(args: string[], name: string): string | undefined {
