@@ -1034,7 +1034,11 @@ async function run(args: string[]) {
   const child = Bun.spawn([plan.binary], { env: plan.env, stdin: "inherit", stdout: "inherit", stderr: "inherit" });
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => child.kill(signal));
   const code = await child.exited;
-  const signalNumber = child.signalCode ? osConstants.signals[child.signalCode] : undefined;
+  // @types/bun 1.4.5 types signalCode as a signal name or a number.
+  const signal = child.signalCode;
+  const byName = new Map<unknown, number>(Object.entries(osConstants.signals));
+  const signalNumber =
+    signal === null ? undefined : (byName.get(signal) ?? (Number.isInteger(signal) ? Number(signal) : undefined));
   process.exit(signalNumber === undefined ? code : 128 + signalNumber);
 }
 

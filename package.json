@@ -85,7 +85,7 @@
   },
   "devDependencies": {
     "@oxlint/plugins": "1.97.0",
-    "@types/bun": "1.4.2",
+    "@types/bun": "1.4.5",
     "cookie": "2.0.1",
     "lefthook": "2.1.14",
     "oxfmt": "0.70.0",
