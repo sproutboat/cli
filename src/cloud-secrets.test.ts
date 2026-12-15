@@ -70,7 +70,7 @@ describe("secrets on deploy", () => {
       expect(cloud.patches).toEqual([{ set: { ADMIN_TOKEN: "s3cret" } }]);
       expect(cloud.secrets).toEqual({ ADMIN_TOKEN: "s3cret" });
       expect(result.generation).toBe(2);
-      expect(lines.some((l) => l.includes("secrets    1 set (ADMIN_TOKEN); generation 2 written"))).toBe(true);
+      expect(lines.some((l) => l.includes("1 set (ADMIN_TOKEN) · generation 2"))).toBe(true);
       expect(lines.join("\n")).not.toContain("s3cret");
       const order = cloud.calls.map((c) => `${c.method} ${c.path}`);
       expect(order.indexOf("PATCH /v1/apps/hello/secrets")).toBeGreaterThan(
@@ -376,7 +376,10 @@ describe("the CLI end to end", () => {
       const plain = await run(["deploy", project], env(cloud.url));
       expect(plain.code).toBe(0);
       expect(cloud.secrets).toEqual({});
-      const out = await run(["deploy", project, "--secrets-file", join(project, "prod.vars")], env(cloud.url));
+      const out = await run(
+        ["deploy", project, "--secrets-file", join(project, "prod.vars"), "--verbose"],
+        env(cloud.url),
+      );
       expect(withoutNotice(out.stderr)).toBe("");
       expect(out.code).toBe(0);
       expect(out.stdout).toContain("secrets   1 from");
@@ -443,7 +446,10 @@ describe("the CLI end to end", () => {
       `"compatibility_date": "2026-11-18", "services": [{ "binding": "PEER", "service": "quote-service" }],`,
     );
     await withCloud({ teamKey: true, otherApps: ["quote-service"] }, async (cloud) => {
-      const out = await run(["deploy", project], { ...env(cloud.url), SPROUTBOAT_UPLOAD: "generated" });
+      const out = await run(["deploy", project, "--verbose"], {
+        ...env(cloud.url),
+        SPROUTBOAT_UPLOAD: "generated",
+      });
       expect(withoutNotice(out.stderr)).toBe("");
       expect(out.code).toBe(0);
       expect(out.stdout).toContain("services  PEER -> quote-service");

@@ -145,16 +145,19 @@ preselects the team on the approval page.
   no counterpart, since a Cloud app has no version or preview URLs.
 - **Build.** The Cloud builds your app. `deploy` bundles the project here, uploads
   that one file by its sha256 (it skips the upload when the Cloud already has
-  it), asks the Cloud to build it and streams the build log:
+  it), asks the Cloud to build it and prints one status line per step:
 
   ```
-    Bundling   src/index.js (212 KiB)
-    Uploading  source a3f1c9d2e044 (212 KiB)
-    Building   queued (position 1)
-    | porffor: compiled in 1.0 s
-  ✓ Built in 4.1 s · peak memory 742 MB (cap 1200 MB)
+  hello-app → acme
+  ✓ bundled          src/index.ts · 1 KiB
+  ✓ uploaded         index.js eedeb7a8050d · 1 KiB
+  … building         queued, position 1
+  ✓ built            4.1 s · peak memory 742 MB
+  ✓ live             https://hello-app.acme.sproutboat.app · generation 1
   ```
 
+  `--verbose` adds the route reasoning, compat note, hashes, bindings and the
+  Cloud build log lines (`  | ...`); `-q` prints only errors and the last line.
   An identical build is answered from the Cloud's cache. Ctrl-C cancels the
   build. `--no-wait` returns once the build is accepted and prints
   `/v1/builds/<id>`. A queued build shows why it is held back (such as waiting for memory) and keeps
@@ -163,11 +166,11 @@ preselects the team on the approval page.
   are operator paths for a prebuilt or locally compiled module; a team key is
   refused with "modules are built by the Cloud", and regular deploys never need
   them.
-- **Result.** The first deploy creates the app (`Created`), later ones say
-  `Updated`. The app is served at `https://<app>.<team>.sproutboat.app`, and the
-  deploy waits until a host has applied the generation it printed.
-  `--dry-run` prints the plan and says it would build in the Cloud, without
-  uploading; `--no-wait` skips the wait.
+- **Result.** The last status line is `✓ live <url> · generation <n>`, and the
+  app is served at `https://<app>.<team>.sproutboat.app`. The deploy waits until
+  a host has applied the generation it printed. `--dry-run` prints the plan
+  with `✓ dry run          nothing built or uploaded`, without uploading;
+  `--no-wait` skips the wait.
 - **Secrets.** As with Wrangler, secrets belong to the app and a deploy never
   wipes them. `sproutboat secrets put NAME` (value on stdin, or `--value`),
   `secrets list` and `secrets delete NAME` act on the deployed app at once; they

@@ -96,7 +96,7 @@ describe("the CLI on an assets-only project", () => {
       const out = await run(["deploy"], { SPROUTBOAT_API_URL: cloud.url, SPROUTBOAT_API_TOKEN: FAKE_KEY });
       expect(withoutNotice(out.stderr)).toBe("");
       expect(out.code).toBe(0);
-      expect(out.stdout).toContain("Bundling   assets only");
+      expect(out.stdout).toContain("✓ bundled          assets only");
       const [source] = [...cloud.sources.values()];
       expect(new TextDecoder().decode(source)).toContain("env.ASSETS.fetch");
       expect(cloud.blobs.size).toBe(2);

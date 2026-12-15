@@ -115,7 +115,7 @@ describe("deploy and secrets.required (wrangler.jsonc), against the fake Cloud",
       expect(out.stderr).not.toContain("HELD,");
       expect(out.stderr).toContain("Use `sproutboat secrets put <NAME>` to set secrets before deploying");
       expect(out.stderr).toContain("--secrets-file <path-to-file>");
-      expect(out.stdout).not.toContain("Bundling");
+      expect(out.stdout).not.toContain("✓ bundled");
       untouched(cloud);
     });
   });

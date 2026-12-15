@@ -104,7 +104,7 @@ describe("deploy and workers_dev", () => {
     await setConfig("");
     const cloud = startFakeCloud({ teamKey: true, existingHosts: ["risulta.dev"] });
     try {
-      const out = await deploy(cloud.url);
+      const out = await deploy(cloud.url, "--verbose");
       expect(out.code, out.stderr).toBe(0);
       expect(out.stdout).toContain(`route     https://${PLATFORM}  (workers_dev is on by default`);
       expect(out.stdout).toContain(`https://${PLATFORM}`);
@@ -119,7 +119,7 @@ describe("deploy and workers_dev", () => {
     await setConfig(`"workers_dev": true`);
     const cloud = startFakeCloud({ teamKey: true });
     try {
-      const out = await deploy(cloud.url);
+      const out = await deploy(cloud.url, "--verbose");
       expect(out.code, out.stderr).toBe(0);
       expect(out.stdout).toContain("(workers_dev: true in sproutboat.jsonc)");
       expect(cloud.spec.hosts).toEqual([PLATFORM]);
@@ -132,14 +132,14 @@ describe("deploy and workers_dev", () => {
     await setConfig(`"workers_dev": false`);
     const cloud = startFakeCloud({ teamKey: true, existingHosts: [PLATFORM, "risulta.dev", "risulta.dev/blog"] });
     try {
-      const out = await deploy(cloud.url);
+      const out = await deploy(cloud.url, "--verbose");
       expect(out.code, out.stderr).toBe(0);
       expect(out.stdout).toContain(
         `route     off  (workers_dev: false in sproutboat.jsonc; a deploy removes ${PLATFORM}`,
       );
       expect(cloud.buildRequests[0]).toMatchObject({ spec: { hosts_patch: { remove: [PLATFORM] } } });
       expect(cloud.spec.hosts).toEqual(["risulta.dev", "risulta.dev/blog"]);
-      expect(out.stdout).toContain(`not on ${PLATFORM}; routed on risulta.dev, risulta.dev/blog`);
+      expect(out.stdout).toContain("✓ live             https://risulta.dev, https://risulta.dev/blog · generation 1");
       expect(out.stdout).not.toContain(`https://${PLATFORM}`);
     } finally {
       cloud.stop();
@@ -151,8 +151,9 @@ describe("deploy and workers_dev", () => {
     const cloud = startFakeCloud({ teamKey: true });
     try {
       const out = await deploy(cloud.url);
-      expect(out.code, out.stderr).toBe(0);
-      expect(out.stdout).toContain("no public address");
+      expect(out.code).toBe(0);
+      expect(out.stderr).toContain("no public address");
+      expect(out.stdout).not.toContain("✓ live");
       expect(cloud.spec.hosts).toEqual([]);
     } finally {
       cloud.stop();

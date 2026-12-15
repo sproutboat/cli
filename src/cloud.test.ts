@@ -25,6 +25,7 @@ import {
   hostFor,
   type ModuleInputs,
 } from "./cloud-deploy";
+import { createCloudOutput } from "./cloud-output";
 import { FAKE_KEY, startFakeCloud } from "./cloud-fake";
 import { activeApiUrl, forgetToken, saveTeam, savedProfile, saveToken, type StoredTeam } from "./credentials";
 
@@ -38,10 +39,14 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-function fakeIo(overrides: Partial<CloudIo> = {}) {
+function fakeIo(overrides: Partial<CloudIo> = {}, verbosity: "quiet" | "normal" | "verbose" = "normal") {
   const lines: string[] = [];
   const sleeps: number[] = [];
   const opened: string[] = [];
+  const report = createCloudOutput(
+    { verbosity, color: false },
+    { out: (line) => lines.push(line), err: (line) => lines.push(line) },
+  );
   const io: CloudIo = {
     log: (l) => lines.push(l),
     warn: (l) => lines.push(l),
@@ -50,6 +55,7 @@ function fakeIo(overrides: Partial<CloudIo> = {}) {
     sleep: async (ms) => void sleeps.push(ms),
     choose: async (_q, choices) => choices[0]!,
     ...overrides,
+    report,
   };
   return { io, lines, sleeps, opened };
 }
@@ -720,11 +726,10 @@ describe("the CLI end to end", () => {
       const deployed = await run(["deploy", project, "--module", join(project, "app.so")], env);
       expect(withoutNotice(deployed.stderr)).toBe("");
       expect(deployed.code).toBe(0);
-      expect(deployed.stdout).toContain("Created hello");
-      expect(deployed.stdout).toContain("https://hello.acme.sproutboat.app");
-      expect(deployed.stdout).toContain("generation 1");
+      expect(deployed.stdout).toContain("https://hello.acme.sproutboat.app · generation 1");
+      expect(deployed.stdout).toContain("✓ live");
       const again = await run(["deploy", project, "--module", join(project, "app.so"), "--no-wait"], env);
-      expect(again.stdout).toContain("Updated hello");
+      expect(again.stdout).toContain("https://hello.acme.sproutboat.app · generation 2");
       const who = await run(["whoami"], env);
       expect(who.code).toBe(0);
       expect(who.stdout).toContain("acme");
@@ -868,9 +873,9 @@ describe("the CLI end to end", () => {
         SPROUTBOAT_API_TOKEN: FAKE_KEY,
       });
       expect(out.code).toBe(0);
-      expect(out.stdout).toContain("Created hello, but its address is not ready yet");
-      expect(out.stdout).toContain("could not be issued: dns timeout");
-      expect(out.stdout).not.toContain("Created hello\n");
+      expect(out.stdout).not.toContain("✓ live");
+      expect(out.stderr).toContain("address not ready yet");
+      expect(out.stderr).toContain("could not be issued: dns timeout");
     } finally {
       cloud.stop();
     }
@@ -886,9 +891,9 @@ describe("the CLI end to end", () => {
         SPROUTBOAT_CERT_POLL_MS: "5",
       });
       expect(out.code).toBe(0);
-      expect(out.stdout).toContain("ordering the HTTPS certificate for *.acme.sproutboat.app");
-      expect(out.stdout).toContain("Created hello, but its address is not ready yet");
-      expect(out.stdout).toContain("still being issued");
+      expect(out.stdout).toContain("ordering for *.acme.sproutboat.app");
+      expect(out.stderr).toContain("address not ready yet");
+      expect(out.stderr).toContain("still being issued");
     } finally {
       pending.stop();
     }
@@ -899,9 +904,9 @@ describe("the CLI end to end", () => {
         SPROUTBOAT_API_TOKEN: FAKE_KEY,
         SPROUTBOAT_CERT_POLL_MS: "5",
       });
-      expect(out.stdout).toContain("certificate  ready for *.acme.sproutboat.app");
-      expect(out.stdout).toContain("Created hello");
-      expect(out.stdout).not.toContain("not ready yet");
+      expect(out.stdout).toContain("✓ certificate      ready for *.acme.sproutboat.app");
+      expect(out.stdout).toContain("✓ live");
+      expect(out.stderr).not.toContain("not ready yet");
       expect(out.stdout).toContain("https://hello.acme.sproutboat.app");
     } finally {
       soon.stop();
@@ -979,7 +984,7 @@ describe("the CLI end to end", () => {
       });
       expect(out.code).toBe(0);
       expect(out.stdout).toContain("https://hello.acme.sproutboat.app");
-      expect(out.stdout).toContain("--dry-run: not uploading.");
+      expect(out.stdout).toContain("✓ dry run          nothing built or uploaded");
       expect(cloud.calls.filter((c) => c.method !== "GET")).toEqual([]);
     } finally {
       cloud.stop();
@@ -1114,7 +1119,7 @@ describe("custom domains survive a deploy", () => {
   test("a Cloud without hosts_patch gets the live routes merged in on the client, and the deploy says so", async () => {
     const cloud = startFakeCloud({ existingHosts: OPERATOR_ADDED.slice(1), legacyHosts: true });
     try {
-      const { io, lines } = fakeIo();
+      const { io, lines } = fakeIo({}, "verbose");
       await deployToCloud(plan(cloud.url), io);
       expect(cloud.spec.hosts).toEqual(["risulta.dev", "risulta.dev/blog", "hello.acme.sproutboat.app"]);
       expect(lines.some((line) => line.includes("no hosts_patch yet"))).toBe(true);
