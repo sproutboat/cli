@@ -219,6 +219,7 @@ import { writeErr } from "./output";
 import { formatFailure, refusedEnvKey, refusedKey, type Failure } from "./failure";
 import { formatWhoami, type WhoamiTeam } from "./whoami-output";
 import { createCloudOutput } from "./cloud-output";
+import { createCommandOutput, formatCompiledValue, startLongStep, type LongStep } from "./command-output";
 import { launchFailure } from "./run";
 import { InitError, parseInitArgs, runInit, terminalInitIo } from "./init";
 import { pathToFileURL } from "node:url";
@@ -302,6 +303,13 @@ async function printTarget(target: Target, options: { verbosity?: Verbosity } = 
     target.source === "profile" ? `profile ${profile?.name}` : target.source === "default" ? "default" : target.source;
   process.stdout.write(`${"endpoint".padEnd(10)}${dim(`${target.apiUrl}  (${sourceLabel})`)}\n`);
   return true;
+}
+
+function commandOutput(verbosity: Verbosity = "normal") {
+  return createCommandOutput(
+    { verbosity, color: colorEnabled },
+    { out: (line) => void process.stdout.write(`${line}\n`), err: writeErr },
+  );
 }
 
 function failWith(failure: Failure): never {
@@ -540,8 +548,11 @@ async function init(args: string[]) {
 async function check(args: string[]) {
   refuseLegacyEnv(args);
   const project = await readProject(args.find((arg) => !arg.startsWith("-")));
-  console.log(ok(`check passed: ${project.config.name} (${entryLabel(project.config)}, native-fetch)`));
-  for (const line of describeDate(project.declaredDate)) console.log(dim(line));
+  const io = commandOutput();
+  io.step("ok", "checked", project.config.name, { final: true });
+  io.info("entry", `${entryLabel(project.config)} · native-fetch`, { always: true });
+  for (const line of describeDate(project.declaredDate))
+    io.info("compat", line.replace(/^compat\s+/, ""), { always: true });
 }
 
 async function types(args: string[]) {
@@ -558,7 +569,7 @@ async function types(args: string[]) {
   if (parsed.check) {
     const state = await checkTypes(plan);
     if (state === "current") {
-      console.log(ok(`types at ${shown} are up to date`));
+      commandOutput().step("ok", "types", `${shown} is up to date`, { final: true });
       return;
     }
     writeErr(
@@ -568,37 +579,54 @@ async function types(args: string[]) {
   }
   await mkdir(dirname(plan.path), { recursive: true });
   await writeFile(plan.path, plan.text);
-  console.log(ok(`wrote ${shown}`));
-  if (await removeLegacyTypes(project.directory))
-    console.log(dim(`  removed ${LEGACY_TYPES_FILE}, which this file replaces`));
-  console.log(dim('  Commit it, and add it to the "include" of your tsconfig. Rerun after changing sproutboat.jsonc.'));
+  const io = commandOutput();
+  io.step("ok", "wrote", shown, { final: true });
+  if (await removeLegacyTypes(project.directory)) io.note(`  removed ${LEGACY_TYPES_FILE}, which this file replaces`);
+  io.note('  Commit it, and add it to the "include" of your tsconfig. Rerun after changing the config.');
 }
 
 async function refreshProjectTypes(projectDir: string, config: SproutboatConfig): Promise<void> {
   const { wrote, removedLegacy } = await refreshTypes(projectDir, config);
-  if (wrote) console.log(dim(`  ${TYPES_FILE} refreshed from sproutboat.jsonc`));
-  if (removedLegacy) console.log(dim(`  removed ${LEGACY_TYPES_FILE}, which it replaces`));
+  const io = commandOutput();
+  if (wrote) io.step("ok", "types", `${TYPES_FILE} refreshed from the config`);
+  if (removedLegacy) io.note(`  removed ${LEGACY_TYPES_FILE}, which it replaces`);
 }
 
-async function build(directory?: string, target: BuildTarget = "linux-x86_64") {
-  const project = await readProject(directory);
-  console.log(
-    target === "host"
-      ? dim(`Compiling the native-fetch server with Porffor for this machine (${hostTarget()}, local only)…`)
-      : dim("Compiling the native-fetch server with Porffor + Zig (linux-x86_64, static)…"),
-  );
-  const artifact = await buildArtifact({
-    projectDir: project.directory,
-    config: project.config,
-    sourcePath: project.sourcePath,
-    source: project.bundle.code,
-    target,
+function startCompileProgress(verbosity: Verbosity): LongStep {
+  if (verbosity === "quiet") return { stop() {} };
+  return startLongStep({
+    step: "compiling",
+    color: colorEnabled,
+    inPlace: colorEnabled,
+    write: (text) => void process.stdout.write(text),
   });
-  console.log(ok(`built ${project.config.name}`));
-  console.log(dim(`  compile  ${artifact.compileMs} ms · binary cache ${artifact.compileCache}`));
+}
+
+const buildTargetInfo = (target: BuildTarget): string =>
+  target === "host" ? `this machine (${hostTarget()}, local only)` : `${target} (Porffor + Zig, static)`;
+
+async function build(directory?: string, target: BuildTarget = "linux-x86_64", verbosity: Verbosity = "normal") {
+  const io = commandOutput(verbosity);
+  const project = await readProject(directory);
+  io.info("target", buildTargetInfo(target));
+  const progress = startCompileProgress(verbosity);
+  let artifact;
+  try {
+    artifact = await buildArtifact({
+      projectDir: project.directory,
+      config: project.config,
+      sourcePath: project.sourcePath,
+      source: project.bundle.code,
+      target,
+    });
+  } finally {
+    progress.stop();
+  }
+  io.step("ok", "compiled", formatCompiledValue(artifact.compileMs, artifact.compileCache));
+  io.info("output", artifact.artifactDir);
   if (target === "host")
-    console.log(dim("  host build: runs here, not deployable; drop --target host to build for a box"));
-  console.log(artifact.artifactDir);
+    io.step("warn", "host build", "runs here, not deployable; drop --target host to build for a box");
+  io.step("ok", "built", project.config.name, { final: true });
   return { project, artifact };
 }
 
@@ -611,11 +639,16 @@ async function buildStandaloneBinary(
   target: BuildTarget,
   deployFiles = false,
   release = false,
+  verbosity: Verbosity = "normal",
 ) {
+  const io = commandOutput(verbosity);
   const project = await readProject(directory);
-  console.log(dim(`Building a standalone ${project.config.name} (${target}, ${release ? "release, LTO" : "no LTO"})…`));
+  io.info("target", `standalone ${target}, ${release ? "release, LTO" : "no LTO"}`);
+  const progress = startCompileProgress(verbosity);
+  let result: Awaited<ReturnType<typeof buildStandalone>> | undefined;
+  let failure: unknown;
   try {
-    const result = await buildStandalone({
+    result = await buildStandalone({
       projectDir: project.directory,
       config: project.config,
       sourcePath: project.sourcePath,
@@ -623,20 +656,27 @@ async function buildStandaloneBinary(
       target,
       release,
     });
-    console.log(ok(`built ${result.outPath} (${(result.bytes / 1_000_000).toFixed(1)} MB)`));
-    console.log(dim(`  run it: ${result.outPath}   ·   state lands in ./${project.config.name}.data`));
-    if (!release)
-      console.log(
-        dim("  built without LTO (faster to build, slower to serve); add --release for the binary you publish"),
-      );
-    if (target === "linux-arm64") console.log(dim("  linux-arm64: runs on an aarch64 Linux box, not on this machine"));
-    if (deployFiles && isLinuxTarget(target)) {
-      const written = await writeDeployFiles({ name: project.config.name, target, binary: result.outPath });
-      console.log(ok(`deploy files in ${written.dir}`));
-      console.log(dim(`  ${written.files.join(" · ")}   ·   how to use them: docs/standalone.md`));
-    }
   } catch (error) {
-    fail(error instanceof Error ? error.message : String(error));
+    failure = error;
+  } finally {
+    progress.stop();
+  }
+  if (result === undefined) fail(failure instanceof Error ? failure.message : String(failure));
+  const mb = `${(result.bytes / 1_000_000).toFixed(1)} MB`;
+  io.step("ok", "compiled", formatCompiledValue(result.compileMs, result.compileCache));
+  io.info("output", result.artifactDir);
+  if (!release)
+    io.detail("built without LTO (faster to build, slower to serve); add --release for the binary you publish");
+  if (target === "linux-arm64") io.detail("linux-arm64: runs on an aarch64 Linux box, not on this machine");
+  if (deployFiles && isLinuxTarget(target)) {
+    io.step("ok", "built", `${result.outPath} · ${mb}`);
+    const written = await writeDeployFiles({ name: project.config.name, target, binary: result.outPath });
+    io.detail(`run it: ${result.outPath}   ·   state lands in ./${project.config.name}.data`);
+    io.step("ok", "deploy files", written.dir, { final: true });
+    io.detail(`${written.files.join(" · ")}   ·   how to use them: docs/standalone.md`);
+  } else {
+    io.detail(`run it: ${result.outPath}   ·   state lands in ./${project.config.name}.data`);
+    io.step("ok", "built", `${result.outPath} · ${mb}`, { final: true });
   }
 }
 
@@ -884,11 +924,16 @@ const SPROUTD_BUILD_USAGE =
 
 /** `build --emit-only`: stop after writing `sprout.generated.js` and print its path. Every check still fails the build;
  * no compiler, SQLite or BearSSL is acquired. */
-async function emitOnly(directory: string | undefined, target: BuildTarget, standalone: boolean) {
+async function emitOnly(
+  directory: string | undefined,
+  target: BuildTarget,
+  standalone: boolean,
+  verbosity: Verbosity = "normal",
+) {
+  const io = commandOutput(verbosity);
   const project = await readProject(directory);
-  console.log(
-    dim(`Emitting ${standalone ? "the standalone " : ""}${project.config.name} source (${target}, no native compile)…`),
-  );
+  io.info("target", `${standalone ? "standalone " : ""}${target}, no native compile`);
+  let generatedPath: string;
   try {
     const input = {
       projectDir: project.directory,
@@ -897,11 +942,11 @@ async function emitOnly(directory: string | undefined, target: BuildTarget, stan
       source: project.bundle.code,
       target,
     };
-    const { generatedPath } = standalone ? await emitStandalone(input) : await emitGenerated(input);
-    console.log(generatedPath);
+    ({ generatedPath } = standalone ? await emitStandalone(input) : await emitGenerated(input));
   } catch (error) {
-    fail(error instanceof Error ? error.message : String(error));
+    return fail(error instanceof Error ? error.message : String(error));
   }
+  io.step("ok", "emitted", generatedPath, { final: true });
 }
 
 /** The standalone source unit the Cloud compile starts from, and whether the assets went into the module and why. */
@@ -1008,7 +1053,7 @@ async function dev(args: string[]) {
   for (const file of envFiles) if (!existsSync(file)) fail(`env file not found: ${file}`);
   const project = await readProject(directory);
   await refreshProjectTypes(project.directory, project.config);
-  console.log(dim(`Building ${project.config.name} for this machine (${hostTarget()})…`));
+  commandOutput().step("wait", "building", project.config.name);
   await runDev({
     projectDir: project.directory,
     config: project.config,
@@ -2866,7 +2911,10 @@ function buildVerbosity(args: string[]): Verbosity {
 function buildSink(verbosity: Verbosity): BuildSink {
   let said = false;
   return {
-    log: (line) => console.log(line),
+    log: (line) => {
+      if (verbosity === "quiet" && !line.includes("✓")) return;
+      console.log(line);
+    },
     runIt: true,
     detail: (line) => {
       if (verbosity === "verbose") console.log(line);
@@ -2972,10 +3020,10 @@ switch (resolveCommand(command)) {
         "--deploy-files needs a Linux target",
         "build --standalone --target linux-x64 --deploy-files [project-dir]",
       );
-    if (args.includes("--emit-only")) await emitOnly(directory, target, args.includes("--standalone"));
+    if (args.includes("--emit-only")) await emitOnly(directory, target, args.includes("--standalone"), verbosity);
     else if (args.includes("--standalone"))
-      await buildStandaloneBinary(directory, target, deployFiles, isReleaseBuild(args));
-    else await build(directory, target);
+      await buildStandaloneBinary(directory, target, deployFiles, isReleaseBuild(args), verbosity);
+    else await build(directory, target, verbosity);
     break;
   }
   case "toolchain":

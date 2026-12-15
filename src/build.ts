@@ -325,23 +325,11 @@ export async function emitGenerated(input: BuildInput): Promise<{ generatedPath:
  * be linux); the control plane starts it once on deploy and rejects it if it
  * does not come up.
  */
-export async function buildArtifact(input: BuildInput): Promise<BuildOutput> {
-  const {
-    sourceHash,
-    target,
-    embedded,
-    subtle,
-    host,
-    bindings,
-    assetDir,
-    assetManifest,
-    bakedAssets,
-    builtAt,
-    versionId,
-    versionMetadata,
-    generatedSource,
-  } = await prepareBuild(input);
-  const compileKey = digest(
+type PreparedBuild = Awaited<ReturnType<typeof prepareBuild>>;
+
+async function compileCacheKey(input: BuildInput, prepared: PreparedBuild): Promise<string> {
+  const { generatedSource, target, embedded, subtle, host } = prepared;
+  return digest(
     JSON.stringify({
       generatedSource,
       target,
@@ -361,6 +349,31 @@ export async function buildArtifact(input: BuildInput): Promise<BuildOutput> {
       hostCompiler: host ? await hostCompilerIdentity() : null,
     }),
   ).slice("sha256:".length);
+}
+
+/** The key a build looks up in `.sproutboat/compile-cache`: tests seed an entry with it to exercise cache hits. */
+export async function buildCacheKey(input: BuildInput): Promise<string> {
+  return compileCacheKey(input, await prepareBuild(input));
+}
+
+export async function buildArtifact(input: BuildInput): Promise<BuildOutput> {
+  const prepared = await prepareBuild(input);
+  const {
+    sourceHash,
+    target,
+    embedded,
+    subtle,
+    host,
+    bindings,
+    assetDir,
+    assetManifest,
+    bakedAssets,
+    builtAt,
+    versionId,
+    versionMetadata,
+    generatedSource,
+  } = prepared;
+  const compileKey = await compileCacheKey(input, prepared);
   const artifactId = versionMetadata
     ? versionId
     : digest(JSON.stringify({ compileKey, config: input.config, assets: assetManifest })).slice("sha256:".length, 24);

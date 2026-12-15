@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { chmod, cp, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { readAssetRules, walkAssets } from "./assets";
-import { buildArtifact, emitGenerated, type BuildInput } from "./build";
+import { buildArtifact, emitGenerated, type BuildInput, type BuildOutput } from "./build";
 import { ASSETS_STORE_MIN_DATE } from "./cloud-deploy";
 import type { Bindings } from "./wrap";
 
@@ -23,7 +23,13 @@ export function isReleaseBuild(args: string[], env: Record<string, string | unde
   return value !== undefined && value !== "" && value !== "0" && value.toLowerCase() !== "false";
 }
 
-export type StandaloneBuildResult = { outPath: string; bytes: number };
+export type StandaloneBuildResult = {
+  outPath: string;
+  bytes: number;
+  compileCache: BuildOutput["compileCache"];
+  compileMs: number;
+  artifactDir: string;
+};
 
 /** Bindings a standalone binary cannot serve. A build error, not a runtime no-op: a binding that silently does nothing is
  * discovered in production, on a device someone has to reach physically. */
@@ -156,5 +162,11 @@ export async function buildStandalone(input: StandaloneBuildInput): Promise<Stan
   await mkdir(resolve(outPath, ".."), { recursive: true });
   await cp(resolve(artifact.artifactDir, "sprout"), outPath);
   await chmod(outPath, 0o755);
-  return { outPath, bytes: Bun.file(outPath).size };
+  return {
+    outPath,
+    bytes: Bun.file(outPath).size,
+    compileCache: artifact.compileCache,
+    compileMs: artifact.compileMs,
+    artifactDir: artifact.artifactDir,
+  };
 }

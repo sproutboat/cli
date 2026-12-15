@@ -92,7 +92,7 @@ test("init scaffolds a wrangler.jsonc with the current compatibility date, and t
       new Response(check.stderr).text(),
     ]);
     expect({ code, stderr: withoutNotice(stderr) }).toEqual({ code: 0, stderr: "" });
-    expect(stdout).toContain("check passed");
+    expect(stdout).toContain("✓ checked          hello");
     expect(stdout).not.toContain("deprecated");
   } finally {
     await rm(directory, { recursive: true, force: true });

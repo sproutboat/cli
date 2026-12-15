@@ -140,7 +140,7 @@ describe("sproutboat types", () => {
   test("writes worker-configuration.d.ts, and --check agrees until the config moves on", async () => {
     const first = await cli(["types"], root);
     expect(first.code).toBe(0);
-    expect(first.stdout).toContain("wrote worker-configuration.d.ts");
+    expect(first.stdout).toContain("✓ wrote            worker-configuration.d.ts");
     const file = await readFile(join(root, "worker-configuration.d.ts"), "utf8");
     expect(file).toContain('GREETING: "Hello";');
     expect(file).toContain('COUNTER: DurableObjectNamespaceAsync<import("./src/index").Counter>;');

@@ -41,7 +41,7 @@ test("init in a fresh directory writes package.json with the CLI as a devDepende
       scripts: { dev: "sproutboat dev", deploy: "sproutboat deploy", check: "sproutboat check" },
       devDependencies: { sproutboat: `^${CLI_VERSION}` },
     });
-    expect(stdout).toContain("Created hello/package.json");
+    expect(stdout).toContain("✓ created          hello/package.json");
     expect(stdout).toContain("Next: cd hello && npm install && npm run dev");
   }));
 
@@ -65,7 +65,7 @@ test("init merges into an existing package.json and keeps its indentation and fi
       check: "sproutboat check",
     });
     expect(pkg.devDependencies).toEqual({ sproutboat: `^${CLI_VERSION}`, vitest: "^3" });
-    expect(stdout).toContain("Updated hello/package.json");
+    expect(stdout).toContain("✓ updated          hello/package.json");
   }));
 
 test("init never overwrites a script that already exists, and says so", () =>
@@ -75,13 +75,14 @@ test("init never overwrites a script that already exists, and says so", () =>
       join(dir, "hello", "package.json"),
       JSON.stringify({ scripts: { deploy: "node ship.js", dev: "sproutboat dev" } }),
     );
-    const { code, stdout } = await init(dir, "hello");
+    const { code, stdout, stderr } = await init(dir, "hello");
     expect(code).toBe(0);
     const pkg = await Bun.file(join(dir, "hello", "package.json")).json();
     expect(pkg.scripts.deploy).toBe("node ship.js");
     expect(pkg.scripts.check).toBe("sproutboat check");
-    expect(stdout).toContain('"deploy" script');
-    expect(stdout).not.toContain('"dev" script');
+    expect(stderr).toContain('! package.json already has a "deploy" script');
+    expect(stdout).not.toContain('"deploy" script');
+    expect(stderr).not.toContain('"dev" script');
   }));
 
 test("init keeps an existing sproutboat range", () =>
