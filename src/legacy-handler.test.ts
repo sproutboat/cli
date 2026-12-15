@@ -193,7 +193,7 @@ describe("sproutboat check and deploy", () => {
       dirs.push(rename);
       const refused = await check(rename);
       expect(refused.code).toBe(1);
-      expect(refused.stdout).not.toContain("check passed");
+      expect(refused.stdout).not.toContain("✓ checked");
       expect(refused.stderr).toContain("src/index.js reads `env` as a global (env.LIVE)");
       expect(refused.stderr).toContain("wrangler.jsonc runs Workers semantics");
       expect(refused.stderr).toContain("take env as the handler's second argument");
@@ -228,7 +228,7 @@ describe("sproutboat check and deploy", () => {
       ]) {
         const allowed = await run(args);
         expect(allowed.code).toBe(0);
-        expect(allowed.stdout).toContain("check passed");
+        expect(allowed.stdout).toContain("✓ checked");
         expect(allowed.stderr).toContain("src/index.js reads `env` as a global (env.LIVE)");
         expect(allowed.stderr).not.toContain("Deploying it would fail");
       }

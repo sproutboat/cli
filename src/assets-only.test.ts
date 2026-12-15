@@ -82,7 +82,8 @@ describe("the CLI on an assets-only project", () => {
     const out = await run(["check"]);
     expect(withoutNotice(out.stderr)).toBe("");
     expect(out.code).toBe(0);
-    expect(out.stdout).toContain("static-demo (assets only, native-fetch)");
+    expect(out.stdout).toContain("✓ checked          static-demo");
+    expect(out.stdout).toContain("entry     assets only · native-fetch");
     expect(await readFile(join(project, ".sproutboat", "assets-only.js"), "utf8")).toBe(assetsOnlySource("ASSETS"));
   });
 

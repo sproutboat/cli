@@ -14,8 +14,9 @@ import { buildArtifact } from "./build";
 import { type Bindings } from "./broker";
 import { jsonObject, parseJsonValue } from "./json";
 import { resolveDevVars } from "./env-file";
-import { amber, dim, leaf, ok } from "./style";
+import { amber, colorEnabled } from "./style";
 import { writeErr } from "./output";
+import { createCommandOutput } from "./command-output";
 import { isBindingName, type SproutboatConfig } from "./config";
 
 export { tcpReady, type Running };
@@ -144,6 +145,10 @@ async function start(input: DevInput, port: number): Promise<Running> {
 export async function runDev(input: DevInput): Promise<void> {
   let current = input;
   const now = input.now ?? Date.now;
+  const io = createCommandOutput(
+    { verbosity: "normal", color: colorEnabled },
+    { out: (line) => void process.stdout.write(`${line}\n`), err: writeErr },
+  );
   const startCandidate = input.candidateFactory ?? start;
   const first = await startCandidate(current, candidatePort());
   try {
@@ -162,8 +167,10 @@ export async function runDev(input: DevInput): Promise<void> {
     hasAssets: () => Boolean(current.config.assets),
     log: printLog,
   });
-  console.log(ok(`${input.config.name} running on ${leaf(`http://${input.host ?? "127.0.0.1"}:${input.port}`)}`));
-  if (input.watch) console.log(dim("  watching for changes, ctrl-c to stop"));
+  io.step("ok", "running", `${input.config.name} on http://${input.host ?? "127.0.0.1"}:${input.port}`, {
+    final: true,
+  });
+  if (input.watch) io.note("  watching for changes, ctrl-c to stop");
 
   let watchers: FSWatcher[] = [];
   let shuttingDown = false;
@@ -215,7 +222,7 @@ export async function runDev(input: DevInput): Promise<void> {
             dirty = false;
             const editStartedAt = now();
             const next = await current.rebuild();
-            console.log(dim("  change detected, rebuilding…"));
+            io.step("wait", "rebuilding", current.config.name);
             const assetOnly = isAssetOnlyRefresh(current, next);
             const candidate = await startCandidate(
               { ...current, ...next, reuseSproutPath: assetOnly ? host.running.sproutPath : undefined },
@@ -247,15 +254,13 @@ export async function runDev(input: DevInput): Promise<void> {
             host.swap(candidate);
             resetWatchers();
             input.onReload?.({ editToReadyMs: switchedAt - editStartedAt, downtimeMs: now() - switchedAt });
-            console.log(ok(`  reloaded on http://127.0.0.1:${input.port}`));
+            io.step("ok", "reloaded", `http://127.0.0.1:${input.port}`);
           } catch (cause) {
             // Keep the last good build serving; a typo should not take the
             // server down mid-edit.
-            writeErr(
-              amber(
-                `  rebuild failed, still serving the previous build:\n  ${cause instanceof Error ? cause.message : String(cause)}`,
-              ),
-            );
+            io.step("warn", "rebuild failed", "still serving the previous build");
+            for (const line of String(cause instanceof Error ? cause.message : cause).split("\n"))
+              writeErr(`  ${line}`);
           } finally {
             rebuilding = false;
             if (dirty && !shuttingDown) onChange();

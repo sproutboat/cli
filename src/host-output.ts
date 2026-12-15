@@ -17,7 +17,7 @@ export type OutputStyle = {
 export type Step = { mark: Mark; step: string; value?: string; final?: boolean };
 
 /** The step names are padded to this width, so the values line up. */
-const STEP_WIDTH = 17;
+export const STEP_WIDTH = 17;
 
 const SYMBOLS = { ok: "✓", fail: "✗", undo: "↩", warn: "!", skip: "-", wait: "…" } satisfies Record<Mark, string>;
 const COLORS = { ok: "92", fail: "31", undo: "33", warn: "33", skip: "2", wait: "2" } satisfies Record<Mark, string>;

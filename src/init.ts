@@ -22,8 +22,13 @@ import {
   templateFiles,
   type TemplateFile,
 } from "./templates";
-import { amber, dim } from "./style";
+import { amber, colorEnabled, dim } from "./style";
+import { writeErr } from "./output";
+import { formatStep, type Mark } from "./host-output";
 import { parseTypesArgs, planTypes } from "./types-cmd";
+
+const stepLine = (mark: Mark, step: string, value?: string): string =>
+  formatStep({ mark, step, value }, { verbosity: "normal", color: colorEnabled });
 
 export type InitOptions = {
   name?: string;
@@ -181,20 +186,20 @@ async function scaffold(options: InitOptions, io: InitIo): Promise<void> {
     const path = join(directory, file.path);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, file.content, { flag: "wx" });
-    io.log(`Created ${shown}/${file.path}`);
+    io.log(stepLine("ok", "created", `${shown}/${file.path}`));
   }
   if (packagePlan) {
     if (!existsSync(join(directory, ".gitignore"))) {
       await writeFile(join(directory, ".gitignore"), gitignore, { flag: "wx" });
-      io.log(`Created ${shown}/.gitignore`);
+      io.log(stepLine("ok", "created", `${shown}/.gitignore`));
     }
     if (packagePlan.created || packagePlan.addedDependency || packagePlan.addedScripts.length > 0) {
       await writeFile(packagePath, packagePlan.text);
-      io.log(`${packagePlan.created ? "Created" : "Updated"} ${shown}/package.json`);
+      io.log(stepLine("ok", packagePlan.created ? "created" : "updated", `${shown}/package.json`));
     }
     for (const script of packagePlan.skippedScripts)
       io.warn(
-        `  ! package.json already has a "${script}" script; left it as is (sproutboat's would be "sproutboat ${script}")`,
+        `package.json already has a "${script}" script; left it as is (sproutboat's would be "sproutboat ${script}")`,
       );
   }
 
@@ -205,7 +210,7 @@ async function scaffold(options: InitOptions, io: InitIo): Promise<void> {
     if (!config.ok || "error" in args) throw new InitError(`could not write worker-configuration.d.ts for ${shown}`);
     const plan = await planTypes(args, config.value, directory, directory);
     await writeFile(plan.path, plan.text);
-    io.log(`Created ${shown}/${basename(plan.path)}`);
+    io.log(stepLine("ok", "created", `${shown}/${basename(plan.path)}`));
   }
 
   const manager = detectPackageManager(directory);
@@ -222,9 +227,10 @@ async function scaffold(options: InitOptions, io: InitIo): Promise<void> {
 
   let installed = false;
   if (install) {
-    io.log(`Installing dependencies with ${manager}...`);
+    io.log(stepLine("wait", "installing", `dependencies with ${manager}`));
     installed = (await io.run(manager, ["install"], directory)) === 0;
-    if (!installed) io.warn(`  ! ${installCommand(manager)} failed; run it yourself in ${shown}`);
+    if (installed) io.log(stepLine("ok", "installed", `dependencies with ${manager}`));
+    else io.warn(`${installCommand(manager)} failed; run it yourself in ${shown}`);
   }
   if (git) await initGit(directory, shown, io);
 
@@ -241,25 +247,29 @@ async function scaffold(options: InitOptions, io: InitIo): Promise<void> {
 
 async function initGit(directory: string, shown: string, io: InitIo): Promise<void> {
   if ((await io.capture("git", ["--version"], directory)).code !== 0) {
-    io.warn("  ! git is not installed; skipped git init");
+    io.warn("git is not installed; skipped git init");
     return;
   }
   // A project made inside someone's repository belongs to that repository: do not nest a second one in it.
   const inside = await io.capture("git", ["rev-parse", "--is-inside-work-tree"], directory);
   if (inside.code === 0 && inside.stdout.trim() === "true") {
-    io.log(`  git: ${shown} is already inside a git repository; not creating another`);
+    io.log(stepLine("ok", "git", `${shown} is already inside a git repository; not creating another`));
     return;
   }
   if ((await io.capture("git", ["init", "--quiet"], directory)).code !== 0) {
-    io.warn("  ! git init failed");
+    io.warn("git init failed");
     return;
   }
   await io.capture("git", ["add", "-A"], directory);
   const commit = await io.capture("git", ["commit", "--quiet", "-m", "Initial commit (by sproutboat init)"], directory);
   io.log(
-    commit.code === 0
-      ? `  git: initialized ${shown} with a first commit`
-      : `  git: initialized ${shown}; the first commit failed (is user.name set?)`,
+    stepLine(
+      "ok",
+      "git",
+      commit.code === 0
+        ? `initialized ${shown} with a first commit`
+        : `initialized ${shown}; the first commit failed (is user.name set?)`,
+    ),
   );
 }
 
@@ -282,7 +292,7 @@ export function terminalInitIo(cliVersion: string): InitIo {
     cliVersion,
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
     log: (line) => console.log(line),
-    warn: (line) => console.log(amber(line)),
+    warn: (line) => writeErr(`${amber("!")} ${line}`),
     ask: async (text, fallback) => (await question(`${text} (${fallback}) `)) || fallback,
     choose: async (text, choices, fallback) => {
       console.log(text);
