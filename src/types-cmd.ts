@@ -19,7 +19,7 @@ import {
 } from "./types-gen";
 
 export const TYPES_USAGE =
-  "types [path] [--env-interface <name>] [--no-strict-vars] [--no-include-runtime] [--no-include-env] [--check]";
+  "types [path] [--env-interface <name>] [--no-strict-vars] [--no-include-runtime] [--no-include-env] [--check] [--verbose | -q]";
 
 export type TypesArgs = {
   positional?: string;
