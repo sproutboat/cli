@@ -16,6 +16,7 @@ maintained going forward by the `release` skill.
 
 ### Changed
 
+- `deploy --host` and `rollback --host` print a port the daemon refused as a warning, `! port 8788 refused: held by app "api"; app "web" cannot have it`, and keep the deploy: they read `warnings` on the reload row, which sproutd after 2026.12.14 sends when the app's own listen port (`dev.port`) is below 1024, another app's or held by another program. The app is live by hostname. A real refusal of the module still rolls back, and a daemon that sends no `warnings` behaves as before.
 - `d1 migrations` orders files as Wrangler does (by leading number, so `2_` runs before `10_`), reads `migrations_pattern` and `migrations_table`, skips dotfiles and folders, and stops with `No migrations present at <folder>` when the folder is missing. `apply --yes` skips the confirmation. The tracking table name is quoted, as Wrangler does.
 
 ## [0.77.0] - 2026-12-16

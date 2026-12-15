@@ -274,6 +274,18 @@ function healthCheck(io: HostIo, verdict: Verdict & { kind: "ok" }): void {
   else io.step("ok", "health check", `${verdict.sent}/${verdict.sent} requests ok`);
 }
 
+/**
+ * What the daemon said about the deploy besides its verdict: `! port 8788 refused: held by app "a"; app "b" cannot have it`. A refused port
+ * is a warning, not a failure: the module is deployed and the app answers by hostname, so the run goes on and keeps the release.
+ */
+function warningLines(io: HostIo, row: ReloadRow): void {
+  for (const warning of row.warnings ?? []) {
+    if (warning.kind === "port" && warning.port !== undefined)
+      io.step("warn", `port ${warning.port} refused: ${warning.reason}`);
+    else io.step("warn", warning.kind, warning.reason);
+  }
+}
+
 /** The ✗ line of a verdict the daemon or the probes refused, with what the daemon said when `--verbose` is on. */
 function failedCheck(io: HostIo, row: ReloadRow, reason: string): void {
   if (row.result === "refused") {
@@ -590,6 +602,7 @@ async function finish(input: {
       exitCode: 1,
     };
   }
+  warningLines(io, row);
   if (verdict.kind === "failing") {
     failingLines(io, verdict);
     return {
@@ -680,6 +693,7 @@ export async function rollbackOnHost(
         exitCode: 1,
       };
     }
+    warningLines(io, row);
     if (verdict.kind === "failing") {
       failingLines(io, verdict);
       return {
