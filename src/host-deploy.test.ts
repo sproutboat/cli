@@ -15,7 +15,7 @@ import {
   type HostOutcome,
 } from "./host-deploy";
 import { createHostIo, type Verbosity } from "./host-output";
-import { FakeBox, fakeClock, GOOD_INFO, type FakeBuild } from "./host-fake";
+import { FakeBox, fakeClock, GOOD_INFO, PORT_WARNING, type FakeBuild } from "./host-fake";
 
 const SOURCE: UploadSource = {
   buildDir: "/tmp/dist",
@@ -352,6 +352,72 @@ describe("deploy", () => {
     expect(box.current).toBe(first.release);
     expect(box.releases.size).toBe(1);
     expect(box.openLocks).toBe(0);
+  });
+});
+
+describe("a port the daemon refused", () => {
+  const PORT_LINE = `! port 8788 refused: ${PORT_WARNING.reason}`;
+
+  test("a first deploy keeps the release: the port is a warning, the app is live by hostname", async () => {
+    const { box, deploy, lines } = setup();
+    const outcome = await deploy("port");
+    expect(outcome).toMatchObject({ status: "deployed", exitCode: 0 });
+    expect(box.current).toBe(outcome.release);
+    expect(box.serving).toBe(outcome.release);
+    expect(box.exists).toBe(true);
+    expect(box.calls).not.toContain("abandon");
+    expect(lines).toContain(PORT_LINE);
+    expect(lines.some((line) => line.startsWith("✗") || line.startsWith("↩"))).toBe(false);
+    expect(lines.at(-1)).toBe(`✓ live             ${outcome.release} · deployed now`);
+    expect(box.openLocks).toBe(0);
+  });
+
+  test("the warning comes before the health check, and a later deploy keeps the earlier release as the way back", async () => {
+    const { box, deploy, lines } = setup();
+    const first = await deploy();
+    const second = await deploy("port");
+    expect(second).toMatchObject({ status: "deployed", exitCode: 0 });
+    expect(box.current).toBe(second.release);
+    expect(box.releases.has(first.release!)).toBe(true);
+    expect(lines.slice(-3, -1)).toEqual([PORT_LINE, "✓ health check     5/5 requests ok"]);
+  });
+
+  test("it is said again when the same build is deployed and nothing changed: unchanged, still with the warning", async () => {
+    const { box, deploy, lines } = setup();
+    await deploy("port");
+    lines.length = 0;
+    box.serving = box.current;
+    const again = await deploy("port");
+    expect(again.exitCode).toBe(0);
+    expect(lines).toContain(PORT_LINE);
+  });
+
+  test("a module the daemon really refuses is still a failure, and a port warning on its row is not printed", async () => {
+    const { box, deploy, lines } = setup();
+    const first = await deploy();
+    const bad = await deploy("refused");
+    expect(bad).toMatchObject({ status: "rolled_back", exitCode: 1 });
+    expect(box.current).toBe(first.release);
+    expect(lines.some((line) => line.startsWith("! port"))).toBe(false);
+    expect(lines.at(-3)).toBe("✗ reload           the daemon refused the module");
+  });
+
+  test("-q keeps its rule: it hides the warnings and prints the last line of a deploy", async () => {
+    const quiet = setup("quiet");
+    await quiet.deploy("port");
+    expect(quiet.lines.some((line) => line.startsWith("! port"))).toBe(false);
+    expect(quiet.lines).toHaveLength(1);
+  });
+
+  test("the rollback of a release whose port is refused says so too", async () => {
+    const { box, deploy, rollback, lines } = setup();
+    const first = await deploy("port");
+    await deploy();
+    lines.length = 0;
+    const outcome = await rollback({ to: first.release });
+    expect(outcome).toMatchObject({ status: "deployed", exitCode: 0 });
+    expect(box.current).toBe(first.release);
+    expect(lines).toContain(PORT_LINE);
   });
 });
 

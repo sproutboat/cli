@@ -61,6 +61,13 @@ In this order:
 - It waits for the verdict. A new version that passes ends with `✓ live`. One that
   fails prints `✗ health check` and `↩ rolled back`, and exits 1 with `current`
   linked to the release that serves again.
+- A port the daemon refused is a warning, not a failure. If the app's `dev.port` is
+  below 1024, held by another app or by another program, the daemon deploys the app
+  all the same and serves it by hostname. The CLI prints `! port 8788 refused: held by app "api"; app "web" cannot have it`
+  and the deploy ends with `✓ live` (`-q` hides the line, like every warning). A
+  `dev.port` equal to the daemon's own port (Wrangler's 8787 on a default serve) is
+  no refusal and prints nothing here. An older daemon has no
+  per-app port, so it sends no `warnings` and nothing changes.
 - It keeps the last 5 releases.
 
 The daemon judges a new version by its first requests and rolls it back by itself

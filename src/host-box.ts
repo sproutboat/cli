@@ -84,11 +84,20 @@ export type AppState = {
 
 export type ReloadResult = "deployed" | "unchanged" | "refused" | "rolled_back";
 
+/**
+ * Something the deploy did not get that does not make it fail. The daemon (sproutd after 2026.12.14) sends `warnings` on a reload row;
+ * today one kind exists, `port`: the app's own listen port (`dev.port`) was refused, and the app serves by hostname without it.
+ * `reason` is the daemon's, without its lead: "held by app \"a\"; app \"b\" cannot have it".
+ */
+export type ReloadWarning = { kind: string; port?: number; reason: string };
+
 export type ReloadRow = {
   id: string;
   version?: string;
   result: ReloadResult;
   reason?: string;
+  /** Left out when the daemon sent none, and by a daemon that does not know the field. */
+  warnings?: ReloadWarning[];
 };
 
 export type AppRow = {
@@ -251,6 +260,21 @@ export function parseAppState(text: string): AppState {
 
 const optionalString = (value: JsonValue | undefined): string | undefined => (isString(value) ? value : undefined);
 
+/** The warnings of a reload row: the entries with a kind and a reason; anything else in the list is skipped. */
+function parseWarnings(value: JsonValue | undefined): ReloadWarning[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const warnings: ReloadWarning[] = [];
+  for (const entry of value) {
+    const object = jsonObject(entry);
+    const kind = optionalString(object?.kind);
+    const reason = optionalString(object?.reason);
+    if (kind === undefined || reason === undefined) continue;
+    const port = object?.port;
+    warnings.push(isSafeInteger(port) ? { kind, port, reason } : { kind, reason });
+  }
+  return warnings.length > 0 ? warnings : undefined;
+}
+
 export function parseReloadRow(text: string): ReloadRow {
   const found = keyValues(text);
   const body = json(found.get("body"));
@@ -262,6 +286,7 @@ export function parseReloadRow(text: string): ReloadRow {
       version: optionalString(row?.version),
       result,
       reason: optionalString(row?.reason),
+      warnings: parseWarnings(row?.warnings),
     };
   const code = found.get("code") ?? "";
   const why = optionalString(row?.error) ?? found.get("body") ?? "";

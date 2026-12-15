@@ -165,10 +165,45 @@ describe("what the box says about itself", () => {
       result: "rolled_back",
       reason: "3 failures",
     });
+    expect(row.warnings).toBeUndefined();
     expect(() => parseReloadRow('code=404\nbody={"ok":false,"error":"no app with this id"}')).toThrow(
       "HTTP 404): no app with this id",
     );
     expect(() => parseReloadRow("code=\nbody=")).toThrow(HostError);
+  });
+
+  test("the reload row's warnings: a refused port is read, a daemon that does not know them is unchanged", () => {
+    const refused = parseReloadRow(
+      'code=200\nbody={"ok":true,"id":"hello","version":"1a2b3c4d5e6f7a8b","result":"deployed","reason":null,"warnings":[{"kind":"port","port":8788,"reason":"held by app \\"api\\"; app \\"hello\\" cannot have it"}]}',
+    );
+    expect(refused).toEqual({
+      id: "hello",
+      version: "1a2b3c4d5e6f7a8b",
+      result: "deployed",
+      reason: undefined,
+      warnings: [{ kind: "port", port: 8788, reason: 'held by app "api"; app "hello" cannot have it' }],
+    });
+    expect(
+      parseReloadRow(
+        'code=200\nbody={"id":"h","result":"unchanged","reason":null,"warnings":[{"kind":"port","port":80,"reason":"below 1024"}]}',
+      ),
+    ).toMatchObject({ result: "unchanged", warnings: [{ kind: "port", port: 80, reason: "below 1024" }] });
+    // An empty list, a list that is not one and entries without a kind or a reason mean no warnings.
+    for (const warnings of ["[]", '"x"', "{}", '[{"port":1}]', '[{"kind":"port"}]', "[1,null]"])
+      expect(
+        parseReloadRow(`code=200\nbody={"id":"h","result":"deployed","warnings":${warnings}}`).warnings,
+      ).toBeUndefined();
+    // A kind this CLI does not know is kept, without a port.
+    expect(
+      parseReloadRow('code=200\nbody={"id":"h","result":"deployed","warnings":[{"kind":"later","reason":"x"}]}')
+        .warnings,
+    ).toEqual([{ kind: "later", reason: "x" }]);
+    // A real refusal is read as before; its warnings do not turn it into a success.
+    expect(
+      parseReloadRow(
+        'code=200\nbody={"id":"h","result":"refused","reason":"the module did not load","warnings":[{"kind":"port","port":9001,"reason":"y"}]}',
+      ),
+    ).toMatchObject({ result: "refused", reason: "the module did not load" });
   });
 
   test("the app list with the probation and rollback fields", () => {

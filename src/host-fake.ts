@@ -17,7 +17,15 @@ import {
 import type { HostClock } from "./host-deploy";
 import type { DeployStamp } from "./host-stamp";
 
-export type FakeBuild = "good" | "broken" | "refused" | "assets" | "services";
+/** `port`: a good build whose own listen port the daemon refused (a warning on the row, the module is deployed). */
+export type FakeBuild = "good" | "broken" | "refused" | "assets" | "services" | "port";
+
+/** The warning sproutd sends for `dev.port` held by another app. */
+export const PORT_WARNING = {
+  kind: "port",
+  port: 8788,
+  reason: 'held by app "api"; app "app" cannot have it',
+} as const;
 
 export const GOOD_INFO: BoxInfo = {
   system: "Linux x86_64",
@@ -184,11 +192,13 @@ export class FakeBox implements Box {
         reason:
           "/home/user/.local/share/sproutd/apps/app/current/wrangler.jsonc: `services` is only partly served (a service binding reaches an app on this daemon only): start `sproutd serve --experimental` to use it",
       };
+    const warnings = kind === "port" ? [PORT_WARNING] : undefined;
     if (this.serving === this.current)
       return {
         id: "app",
         version: this.version(this.current!),
         result: "unchanged",
+        warnings,
       };
     this.probation = this.serving !== undefined;
     this.serving = this.current;
@@ -199,6 +209,7 @@ export class FakeBox implements Box {
       id: "app",
       version: this.version(this.current!),
       result: "deployed",
+      warnings,
     };
   }
 
