@@ -14,9 +14,30 @@ them reads as machine-written.
 
 **Comments only say what the code cannot.** Make the code clear instead: a good name beats a comment. Keep a comment only for a non-obvious why (an outside constraint, a workaround, a security or privacy invariant, a choice someone would otherwise "fix", an issue reference), at most 3 lines. `sproutboat/max-comment-lines` (`.oxlint/sproutboat`) fails anything longer in `bun run lint`, except `SAFETY:` comments and tool directives.
 
-Files whose bytes feed a build or generation identity, are injected into compiled apps, are copied into user projects or must stay verbatim are exempt in `.oxlintrc.json`: a comment edit there changes an identity or someone's project. They are `src/build.ts`, `sqlite.ts` and `packages/dev/src/compile.ts`, `bearssl.ts` and `toolchain.ts` (hashed by `integrationIdentity()` into the compile key), `src/node-shims.ts` and `bundle.ts` (shims injected into the app bundle), `templates/**` (copied into projects, embedded in `src/templates-embedded.ts`), `examples/*/**`, `dogfood/**`, `bench/**`, `test/fixtures/*/src/**`, `test/fixtures/workers-verbatim/**` and `test/fixtures/runtime-comparison/**` (apps and benchmark inputs that are built and compared, or hashed into reports). `types/**`, `vendor/**` and `src/templates-embedded.ts` are not linted at all.
+Files whose bytes feed a build or generation identity, are injected into compiled apps, are copied into user projects or must stay verbatim are exempt in `oxlint.config.ts`: a comment edit there changes an identity or someone's project. They are `src/build.ts`, `sqlite.ts` and `packages/dev/src/compile.ts`, `bearssl.ts` and `toolchain.ts` (hashed by `integrationIdentity()` into the compile key), `src/node-shims.ts` and `bundle.ts` (shims injected into the app bundle), `templates/**` (copied into projects, embedded in `src/templates-embedded.ts`), `examples/*/**`, `dogfood/**`, `bench/**`, `test/fixtures/*/src/**`, `test/fixtures/workers-verbatim/**` and `test/fixtures/runtime-comparison/**` (apps and benchmark inputs that are built and compared, or hashed into reports). `types/**`, `vendor/**` and `src/templates-embedded.ts` are not linted at all.
 
 A comment-only change is checked with `bun run check:comments` (necessary, not sufficient: types are erased before the comparison, so `tsc --noEmit` must also pass and any type or declaration change needs a manual look): every MODIFIED source file (.ts/.tsx/.js/.mjs/.cjs) must transpile byte-identical to `origin/main`. It does not compare added files, and fails on deleted or renamed ones; review those by hand.
+
+## Tooling
+
+Pinned once here, so a bump is one decision (sproutboat/cloud#327). Every repo (cli, cloud, packages, ikada) uses the same
+oxlint, `@oxlint/plugins` and preset pins. They are exact versions in `package.json`, and CI installs from the lockfile, so
+CI and the pre-commit hook run the same versions.
+
+| Tool | Pin | Why |
+| --- | --- | --- |
+| oxlint | 1.97.0 | `@effect/tsgo` 0.78.0 supports only 1.96.0 or 1.97.0; the preset needs at least 1.94 |
+| `@oxlint/plugins` | 1.97.0 | anti-slop needs it at exactly the oxlint version |
+| `@cloudflare/oxlint-config` | 0.3.0 | shared lint baseline (owner decision 2026-12-14) |
+| tsrs | 7.1.0-rc.3 | type-aware backend for the preset; the newest build `@effect/tsgo` supports |
+| TypeScript | 7.0.2 | |
+| lefthook | 2.1.14 | pre-commit: oxfmt on staged files, then whole-tree `oxlint` |
+| oxfmt | 0.70.0 | this repo only for now; formatting is not rolled out elsewhere yet |
+
+Lint config is `oxlint.config.ts`: the Cloudflare preset, then this repo's rules. Rules the preset enables that the tree
+does not pass yet are listed in `baselineOff` with their finding counts. To adopt one, delete its line and fix what it
+reports; never add a line to hide a new finding. The anti-slop rules (`tools/oxlint/anti-slop`, see its `PROVENANCE.md`)
+stay at error.
 
 ## Before claiming something works
 
