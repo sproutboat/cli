@@ -1,0 +1,17 @@
+# semguard trial: the three project rules in .semguard/rules, checked on every turn and in CI.
+# The yaml pack supplies the workflow facts the write-all rule reads; its own rules are warnings.
+
+[project]
+id = "sproutboat-cli"
+
+[files]
+exclude = []
+
+[rules]
+# `semguard rules --packs` lists the built-in packs. The default `semguard init` on this repo
+# picks typescript, sql and structure; the trial uses only our three rules plus the yaml facts.
+packs = ["yaml"]
+dir = ".semguard/rules"
+warn = []
+deny = ["no-console-error", "no-dash-in-printed-text", "no-workflow-write-all"]
+off = []

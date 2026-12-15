@@ -1,0 +1,21 @@
+# semguard trial: checks the three project rules in .semguard/rules plus the yaml pack facts.
+# Runs on every pull request, drafts included, so a rule break is caught before review.
+name: semguard
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  semguard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - uses: leostera/semguard@1642979ffe2bc9f5bc244607484d9ffd071576f1 # v0.10

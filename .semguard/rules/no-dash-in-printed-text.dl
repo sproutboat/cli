@@ -1,0 +1,10 @@
+% No em dash or en dash in printed text.
+%
+% AGENTS.md, Writing: no em dashes. Printed text is a string literal or template literal in the
+% CLI source, whether or not a string expression interpolates; tests are left alone. Comments
+% are prosed elsewhere.
+dash(E, File, Line) :- ts:expr(E, _, string, Text, File, Line), matchesRegex(Text, "[—–]").
+dash(E, File, Line) :- ts:expr(E, _, template, _, File, Line), ts:template_part(E, _, Cooked, _), matchesRegex(Cooked, "[—–]").
+dash(E, File, Line),
+matchesRegex(File, "^src/.*[.]ts$"),
+notMatchesRegex(File, "(^|/)[^/]+[.]test[.]ts$|(^|/)(templates-embedded|host-fake)[.]ts$")

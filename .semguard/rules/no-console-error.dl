@@ -1,0 +1,13 @@
+% No console.error or console.warn in the CLI source.
+%
+% AGENTS.md, Command output: failures and warnings go to stderr through writeErr, the rest to
+% stdout. console.error and console.warn make Bun paint the whole line red on a terminal, so
+% src/output.test.ts already bans them. Tests and generated files are left alone.
+noisy(error). noisy(warn).
+ts:expr(Call, _, call, Method, File, Line),
+noisy(Method),
+ts:operand(Call, 0, Member),
+ts:operand(Member, 0, Console),
+ts:expr(Console, _, name, console, _, _),
+matchesRegex(File, "^src/.*[.]ts$"),
+notMatchesRegex(File, "(^|/)[^/]+[.]test[.]ts$|(^|/)(templates-embedded|host-fake)[.]ts$")
