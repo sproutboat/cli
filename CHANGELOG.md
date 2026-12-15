@@ -10,6 +10,10 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+## [0.77.1] - 2026-12-15
+
+A first `sproutboat build` on a new machine works again: 0.76.0 and 0.77.0 failed with `no uSockets.a` until another kind of build had run once. `@sproutboat/dev` is 0.1.4.
+
 ### Added
 
 - `d1 migrations list | apply --host user@box` applies a project's D1 migrations to an app on a sproutd server over ssh, with the same `d1_migrations` table as `--local` and `--remote`. `--sproutd-state <dir>` does it for a state folder on this machine. See `docs/deploy-host.md`.
@@ -23,7 +27,7 @@ maintained going forward by the `release` skill.
 
 - `sproutboat build` on a machine that had never built before failed with `no uSockets.a at ~/.cache/porffor/deps/uWebSockets-...-musl-sa-x86_64/...`: the default build linked against a uSockets folder that only a `--standalone` build creates. It now links the one it prepared. Affected 0.76.0 and 0.77.0.
 
-## [0.77.0] - 2026-12-16
+## [0.77.0] - 2026-12-15
 
 The platform packages no longer carry Zig, so an install is about 52-57 MB smaller; the first build that needs Zig downloads it once into the cache. The Intel macOS binary is now ad-hoc signed like the Apple Silicon one. `@sproutboat/dev` is 0.1.3.
 
@@ -2223,7 +2227,8 @@ its own package.
 - Renamed the package to `sproutboat` (was `@sproutboat/cli`); dropped the
   `sprout` bin alias in favour of a user-defined shell alias.
 
-[Unreleased]: https://github.com/sproutboat/cli/compare/v0.77.0...HEAD
+[Unreleased]: https://github.com/sproutboat/cli/compare/v0.77.1...HEAD
+[0.77.1]: https://github.com/sproutboat/cli/compare/v0.77.0...v0.77.1
 [0.77.0]: https://github.com/sproutboat/cli/compare/v0.76.0...v0.77.0
 [0.76.0]: https://github.com/sproutboat/cli/compare/v0.75.0...v0.76.0
 [0.75.0]: https://github.com/sproutboat/cli/compare/v0.74.1...v0.75.0
