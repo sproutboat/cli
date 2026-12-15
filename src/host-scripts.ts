@@ -285,3 +285,65 @@ export const CLEAN_BUILD = `
 rm -rf "$1/$2"
 echo cleaned
 `;
+
+/**
+ * SQL on one of an app's D1 files, beside the running app: WAL, 5 s busy timeout, one transaction. $1 state, $2 app, $3 binding,
+ * $4 the install's Bun, $5 write or read. Statements come as JSON on stdin; the answer is one JSON line. A capture database is
+ * refused, because a write from here would be missing from the capture.
+ */
+export const D1_RUN = `
+umask 077
+state=$1; name=$2; binding=$3; bun=$4; mode=$5
+data=$state/data/$name
+db=$data/d1/$binding.sqlite
+if [ -e "$db.ltx" ] || [ -e "$db.ltx.lock" ] || grep -qsE "^capture(-scope)? $name( |$)" "$state/data/.sproutd/apps"; then
+  echo '{"ok":false,"refused":"capture"}'
+  exit 0
+fi
+[ -x "$bun" ] || bun=$(command -v bun) || { echo '{"ok":false,"refused":"no-bun"}'; exit 0; }
+exec "$bun" -e '
+const fs = require("fs");
+const { Database } = require("bun:sqlite");
+const [file, mode] = process.argv.slice(1);
+const say = (value) => console.log(JSON.stringify(value));
+const input = JSON.parse(fs.readFileSync(0, "utf8"));
+const existed = fs.existsSync(file);
+if (!existed && mode !== "write") {
+  say({ ok: false, error: "no such table: the database file does not exist yet", statement: 0 });
+  process.exit(0);
+}
+let db;
+try {
+  if (!existed) fs.mkdirSync(require("path").dirname(file), { recursive: true });
+  db = new Database(file, { create: true });
+  if (!existed) db.run("PRAGMA journal_mode = WAL");
+  db.run("PRAGMA busy_timeout = 5000");
+} catch (error) {
+  say({ ok: false, refused: "open", error: String(error && error.message || error) });
+  process.exit(0);
+}
+const results = [];
+let at = 0;
+try {
+  db.run(mode === "write" ? "BEGIN IMMEDIATE" : "BEGIN");
+  for (const entry of input.statements) {
+    at = entry.at;
+    const started = performance.now();
+    const query = db.query(entry.sql);
+    const bound = (entry.params || []).map((param) => (typeof param === "boolean" ? Number(param) : param));
+    const rows = query.columnNames.length > 0 ? query.all(...bound) : [];
+    if (query.columnNames.length === 0) query.run(...bound);
+    results.push({ results: rows, success: true, meta: { duration: Math.round(performance.now() - started) } });
+  }
+  db.run("COMMIT");
+  say({ ok: true, results });
+} catch (error) {
+  try {
+    db.run("ROLLBACK");
+  } catch (_) {}
+  say({ ok: false, error: String(error && error.message || error), statement: at });
+} finally {
+  db.close();
+}
+' "$db" "$mode"
+`;

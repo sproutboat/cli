@@ -3,8 +3,8 @@
  * unless --remote, migrations are numbered .sql files recorded in `d1_migrations`, each with its tracking row in one transaction.
  * Both targets run the same `Runner`; the remote one posts to the Cloud's `POST /v1/apps/<app>/d1/<BINDING>/query`.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { posix, resolve } from "node:path";
 import type { SproutboatConfig } from "./config";
 import { CloudError } from "./cloud";
 import { isBoolean, isSafeInteger, isString, jsonObject, type JsonObject, type JsonValue } from "./json";
@@ -30,11 +30,6 @@ export class D1QueryError extends CloudError {
 export const D1_SQL_MAX_BYTES = 4 * 1024 * 1024;
 export const MIGRATIONS_TABLE = "d1_migrations";
 export const DEFAULT_MIGRATIONS_DIR = "migrations";
-const CREATE_MIGRATIONS_TABLE = `CREATE TABLE IF NOT EXISTS ${MIGRATIONS_TABLE} (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT UNIQUE,
-  applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-)`;
 
 export type D1Flags = {
   command?: string;
@@ -45,6 +40,13 @@ export type D1Flags = {
   persistTo?: string;
   yes: boolean;
   account?: string;
+  /** `d1 migrations list | apply` against the sproutd server at this ssh address. */
+  host?: string;
+  /** `d1 migrations list | apply` against a sproutd state folder on this machine. */
+  sproutdState?: string;
+  /** Output of `--host`: more detail, or errors and the last line only. */
+  verbose?: boolean;
+  quiet?: boolean;
 };
 
 export class D1UsageError extends Error {
@@ -104,6 +106,21 @@ export function parseD1Flags(args: readonly string[], usage: string, deferConfli
       case "--account":
         flags.account = value();
         break;
+      case "--host":
+        flags.host = value();
+        break;
+      case "--verbose":
+        noValue();
+        flags.verbose = true;
+        break;
+      case "--quiet":
+      case "-q":
+        noValue();
+        flags.quiet = true;
+        break;
+      case "--sproutd-state":
+        flags.sproutdState = value();
+        break;
       default:
         if (arg.startsWith("-")) throw new D1UsageError(unknownArguments([name]), usage);
         positional.push(arg);
@@ -113,6 +130,30 @@ export function parseD1Flags(args: readonly string[], usage: string, deferConfli
     throw new D1UsageError("Error: can't use --local and --remote at the same time", usage);
   if (flags.persistTo !== undefined && flags.remote)
     throw new D1UsageError("--persist-to is for the local database; drop --remote", usage);
+  if (flags.host !== undefined && flags.sproutdState !== undefined)
+    throw new D1UsageError("--host and --sproutd-state name two different servers: use one", usage);
+  if (flags.verbose && flags.quiet)
+    throw new D1UsageError("--verbose and -q cannot be used together: one adds detail, the other removes it", usage);
+  if ((flags.verbose || flags.quiet) && flags.host === undefined)
+    throw new D1UsageError("--verbose and -q are for --host: they set how much a server run says", usage);
+  const server = flags.host !== undefined ? "--host" : flags.sproutdState !== undefined ? "--sproutd-state" : undefined;
+  if (server !== undefined) {
+    const clash = [
+      flags.local ? "--local" : undefined,
+      flags.remote ? "--remote" : undefined,
+      flags.persistTo !== undefined ? "--persist-to" : undefined,
+      flags.account !== undefined ? "--account" : undefined,
+    ].filter((name): name is string => name !== undefined);
+    if (clash.length > 0)
+      throw new D1UsageError(
+        `${server} names a sproutd server, so it cannot be combined with ${clash.join(", ")}: ${
+          server === "--host"
+            ? "the database is on that box, not local or on a Cloud"
+            : "the state folder is the database"
+        }`,
+        usage,
+      );
+  }
   return { positional, flags };
 }
 
@@ -144,9 +185,9 @@ export function localDatabasePath(projectDir: string, binding: D1Binding, persis
     : resolve(state, "d1", `${binding.binding}.sqlite`);
 }
 
-export function localRunner(path: string): Runner {
+export function localRunner(path: string, label = `local database ${path}`): Runner {
   return {
-    label: `local database ${path}`,
+    label,
     async run(statements) {
       const { Database } = await import("bun:sqlite");
       mkdirSync(resolve(path, ".."), { recursive: true });
@@ -252,6 +293,8 @@ export type D1Io = {
   /** Whether stdout is a terminal: Wrangler shows a table there and JSON everywhere else. */
   tty: boolean;
   confirm(question: string): Promise<boolean>;
+  /** The lines of `d1 migrations list | apply`, where the caller has a style of its own. */
+  report?: MigrationReport;
 };
 
 export function formatTable(rows: JsonObject[]): string {
@@ -349,34 +392,107 @@ export async function executeSql(input: ExecuteInput): Promise<StatementResult[]
   return results;
 }
 
-export function migrationFiles(dir: string): string[] {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir)
-    .filter((name) => name.endsWith(".sql"))
-    .sort((a, b) => a.localeCompare(b));
+const normalizeRelative = (path: string) => {
+  const normalized = posix.normalize(path.replaceAll("\\", "/"));
+  return normalized.endsWith("/") ? normalized.slice(0, -1) : normalized;
+};
+
+const leadingNumber = (segment: string) => Number.parseInt(segment.split("_")[0]!, 10);
+
+/** Wrangler's order: by the leading number of each path segment (so 2_ before 10_), numbered names before the others, then by text. */
+export function compareMigrationPaths(a: string, b: string): number {
+  const left = a.split("/");
+  const right = b.split("/");
+  for (let at = 0; at < Math.min(left.length, right.length); at += 1) {
+    const x = left[at]!;
+    const y = right[at]!;
+    const [m, n] = [leadingNumber(x), leadingNumber(y)];
+    if (m !== n) {
+      if (Number.isFinite(m) && Number.isFinite(n)) return m - n;
+      if (Number.isFinite(m)) return -1;
+      if (Number.isFinite(n)) return 1;
+    }
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return left.length - right.length;
 }
 
-/** The next number: one past the highest `NNNN_` prefix in the folder, four digits (Wrangler starts at 0001). */
-export function nextMigrationNumber(dir: string): string {
-  const highest = migrationFiles(dir).reduce((max, name) => {
-    const match = /^(\d+)_/.exec(name);
-    return match ? Math.max(max, Number(match[1])) : max;
-  }, 0);
+/**
+ * The glob that picks the migration files, relative to the migrations folder: Wrangler's `migrations_pattern` without the folder
+ * prefix it has to start with, which needs `migrations_dir` set (`undefined`: every .sql file in the folder).
+ */
+export function migrationsGlob(
+  dirRaw: string | undefined,
+  patternRaw: string | undefined,
+  configFile: string,
+): string | undefined {
+  if (patternRaw === undefined) return undefined;
+  if (dirRaw === undefined)
+    throw new CloudError(
+      `You have set \`migrations_pattern: "${patternRaw}"\` in your ${configFile} file but have not set \`migrations_dir\` for this D1 binding.\n\nWhen \`migrations_pattern\` is set, \`migrations_dir\` must also be set, and \`migrations_pattern\` must start with \`\${migrations_dir}/\`. Add a \`migrations_dir\` entry to your ${configFile} file (for example, \`"migrations_dir": "migrations"\`).`,
+    );
+  const dir = normalizeRelative(dirRaw);
+  const pattern = normalizeRelative(patternRaw);
+  if (dir === ".") return pattern;
+  if (!pattern.startsWith(`${dir}/`))
+    throw new CloudError(
+      `The configured \`migrations_pattern: "${patternRaw}"\` in your ${configFile} file must start with \`${dir}/\` to match \`"migrations_dir": "${dir}"\`.\n\nEither change \`migrations_pattern\` so it starts with \`${dir}/\` (for example, \`"${dir}/*.sql"\`), or change \`migrations_dir\` to match the start of your pattern.`,
+    );
+  return pattern.slice(dir.length + 1);
+}
+
+/** The migration files under `dir` that `glob` matches (default `*.sql`), as names relative to it, in Wrangler's order. Dotfiles and folders do not match. */
+export function migrationFiles(dir: string, glob = "*.sql"): string[] {
+  if (!existsSync(dir)) return [];
+  return [...new Bun.Glob(glob).scanSync({ cwd: dir, onlyFiles: true, dot: false })]
+    .map((name) => name.replaceAll("\\", "/"))
+    .sort(compareMigrationPaths);
+}
+
+export type MigrationsOptions = {
+  /** Wrangler's `migrations_pattern`, from `migrationsGlob`. */
+  glob?: string;
+  /** Wrangler's `migrations_table`. */
+  table?: string;
+};
+
+/** Wrangler refuses a missing folder, so a typo in `migrations_dir` is not read as "nothing to apply". */
+export function requireMigrationsFolder(dir: string, configured: boolean, configFile: string): void {
+  if (existsSync(dir)) return;
+  throw new CloudError(
+    `No migrations present at ${dir}.${configured ? "" : ` Set \`migrations_dir\` in your ${configFile} file to choose a different path.`}`,
+  );
+}
+
+/** The next number: one past the highest leading number in the folder, four digits (Wrangler starts at 0001). */
+export function nextMigrationNumber(dir: string, glob?: string): string {
+  const highest = migrationFiles(dir, glob)
+    .map(leadingNumber)
+    .filter(Number.isFinite)
+    .reduce((max, value) => Math.max(max, value), 0);
   return String(highest + 1).padStart(4, "0");
 }
 
 export const CREATE_USAGE = "d1 migrations create <database> <name>";
-export const LIST_USAGE = "d1 migrations list <database> [--local | --remote] [--persist-to <dir>]";
-export const APPLY_USAGE = "d1 migrations apply <database> [--local | --remote] [--persist-to <dir>]";
+export const LIST_USAGE =
+  "d1 migrations list <database> [--local | --remote | --host <user@box> | --sproutd-state <dir>] [--persist-to <dir>]";
+export const APPLY_USAGE =
+  "d1 migrations apply <database> [--local | --remote | --host <user@box> | --sproutd-state <dir>] [--persist-to <dir>] [--yes]";
 
-export async function createMigration(dir: string, message: string, io: D1Io, now = new Date()): Promise<string> {
+export async function createMigration(
+  dir: string,
+  message: string,
+  io: D1Io,
+  now = new Date(),
+  glob?: string,
+): Promise<string> {
   if (message.trim() === "") throw new D1UsageError("the migration needs a name", CREATE_USAGE);
   if (!existsSync(dir)) {
     if (io.interactive && !(await io.confirm(`No migrations folder found. Ok to create ${dir}?`)))
       throw new CloudError("cancelled");
     mkdirSync(dir, { recursive: true });
   }
-  const number = nextMigrationNumber(dir);
+  const number = nextMigrationNumber(dir, glob);
   const name = `${number}_${message.trim().replace(/\s+/g, "_")}.sql`;
   const path = resolve(dir, name);
   if (existsSync(path)) throw new CloudError(`${name} already exists`);
@@ -386,9 +502,19 @@ export async function createMigration(dir: string, message: string, io: D1Io, no
   return name;
 }
 
-export async function appliedMigrations(runner: Runner): Promise<string[]> {
+const quoteIdentifier = (name: string) => `"${name.replaceAll('"', '""')}"`;
+
+export const createMigrationsTableSql = (
+  table = MIGRATIONS_TABLE,
+) => `CREATE TABLE IF NOT EXISTS ${quoteIdentifier(table)} (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT UNIQUE,
+  applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+)`;
+
+export async function appliedMigrations(runner: Runner, table = MIGRATIONS_TABLE): Promise<string[]> {
   try {
-    const [result] = await runner.run([{ sql: `SELECT name FROM ${MIGRATIONS_TABLE} ORDER BY id` }]);
+    const [result] = await runner.run([{ sql: `SELECT name FROM ${quoteIdentifier(table)} ORDER BY id` }]);
     return (result?.results ?? []).map((row) => String(row.name));
   } catch (error) {
     if (error instanceof D1QueryError && /no such table/i.test(error.message)) return [];
@@ -396,36 +522,75 @@ export async function appliedMigrations(runner: Runner): Promise<string[]> {
   }
 }
 
-export async function pendingMigrations(runner: Runner, dir: string): Promise<string[]> {
-  const applied = new Set(await appliedMigrations(runner));
-  return migrationFiles(dir).filter((name) => !applied.has(name));
+export async function pendingMigrations(
+  runner: Runner,
+  dir: string,
+  options: MigrationsOptions = {},
+): Promise<string[]> {
+  const applied = new Set(await appliedMigrations(runner, options.table));
+  return migrationFiles(dir, options.glob).filter((name) => !applied.has(name));
 }
 
 const nameTable = (rows: { name: string; status: string }[]) => formatTable(rows);
 
-export async function listMigrations(runner: Runner, dir: string, io: D1Io): Promise<string[]> {
-  const pending = await pendingMigrations(runner, dir);
-  if (pending.length === 0) io.log(ok("No migrations to apply"));
-  else {
-    io.log(`Migrations to be applied:`);
-    io.log(nameTable(pending.map((name) => ({ name, status: "pending" }))));
-  }
+/** What a migrations run says, one call per event: the lines of `list` and `apply`. `D1Io.report` swaps them for another style. */
+export type MigrationReport = {
+  nothing(): void;
+  pending(names: string[]): void;
+  applied(name: string): void;
+  failed(name: string, earlier: string[]): void;
+  finished(count: number, label: string): void;
+};
+
+export function plainReport(io: D1Io): MigrationReport {
+  return {
+    nothing: () => io.log(ok("No migrations to apply")),
+    pending: (names) => {
+      io.log(`Migrations to be applied:`);
+      io.log(nameTable(names.map((name) => ({ name, status: "pending" }))));
+    },
+    applied: (name) => io.log(`${ok(name)}`),
+    failed: (name, earlier) => {
+      if (earlier.length > 0) io.log(nameTable(earlier.map((applied) => ({ name: applied, status: "applied" }))));
+      io.log(`${rose("✗")} ${name} ${rose("failed and was rolled back")}`);
+    },
+    finished: (count, label) => io.log(ok(`${plural(count, "migration")} applied to ${label}`)),
+  };
+}
+
+export async function listMigrations(
+  runner: Runner,
+  dir: string,
+  io: D1Io,
+  options: MigrationsOptions = {},
+): Promise<string[]> {
+  const report = io.report ?? plainReport(io);
+  const pending = await pendingMigrations(runner, dir, options);
+  if (pending.length === 0) report.nothing();
+  else report.pending(pending);
   return pending;
 }
 
 /**
  * Apply the pending migrations in order. Each runs together with its tracking row in one transaction (so a failure leaves
  * the database as it was before that migration, and the earlier ones applied), and the first failure stops the run.
+ * Like Wrangler, a terminal is asked first; anywhere else, and with `--yes`, it goes ahead.
  */
-export async function applyMigrations(runner: Runner, dir: string, io: D1Io): Promise<string[]> {
-  await runner.run([{ sql: CREATE_MIGRATIONS_TABLE }]);
-  const pending = await pendingMigrations(runner, dir);
+export async function applyMigrations(
+  runner: Runner,
+  dir: string,
+  io: D1Io,
+  options: MigrationsOptions = {},
+): Promise<string[]> {
+  const report = io.report ?? plainReport(io);
+  const table = options.table ?? MIGRATIONS_TABLE;
+  await runner.run([{ sql: createMigrationsTableSql(table) }]);
+  const pending = await pendingMigrations(runner, dir, options);
   if (pending.length === 0) {
-    io.log(ok("No migrations to apply"));
+    report.nothing();
     return [];
   }
-  io.log(`Migrations to be applied:`);
-  io.log(nameTable(pending.map((name) => ({ name, status: "pending" }))));
+  report.pending(pending);
   if (
     io.interactive &&
     !(await io.confirm(`About to apply ${plural(pending.length, "migration")} to ${runner.label}. Continue?`))
@@ -439,11 +604,10 @@ export async function applyMigrations(runner: Runner, dir: string, io: D1Io): Pr
     try {
       await runner.run([
         { sql: `PRAGMA defer_foreign_keys = true;\n${sql}` },
-        { sql: `INSERT INTO ${MIGRATIONS_TABLE} (name) VALUES (?)`, params: [name] },
+        { sql: `INSERT INTO ${quoteIdentifier(table)} (name) VALUES (?)`, params: [name] },
       ]);
     } catch (error) {
-      if (done.length > 0) io.log(nameTable(done.map((applied) => ({ name: applied, status: "applied" }))));
-      io.log(`${rose("✗")} ${name} ${rose("failed and was rolled back")}`);
+      report.failed(name, done);
       throw error instanceof D1QueryError
         ? new CloudError(
             `${name}: ${error.message}${done.length ? `\n${plural(done.length, "earlier migration")} stay applied` : ""}`,
@@ -451,8 +615,8 @@ export async function applyMigrations(runner: Runner, dir: string, io: D1Io): Pr
         : error;
     }
     done.push(name);
-    io.log(`${ok(name)}`);
+    report.applied(name);
   }
-  io.log(ok(`${plural(done.length, "migration")} applied to ${runner.label}`));
+  report.finished(done.length, runner.label);
   return done;
 }

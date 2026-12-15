@@ -213,6 +213,8 @@ export type LoadedProject =
       account: string | undefined;
       migrationsDir: string | undefined;
       migrationsDirs: Record<string, string>;
+      migrationsPatterns: Record<string, string>;
+      migrationsTables: Record<string, string>;
       d1Names: Record<string, string>;
       workersDev: boolean | undefined;
       limits: Limits;
@@ -259,6 +261,8 @@ export function loadProjectText(
       account: configAccount(text),
       migrationsDir: configMigrationsDir(text),
       migrationsDirs: {},
+      migrationsPatterns: {},
+      migrationsTables: {},
       d1Names: {},
       workersDev: configWorkersDev(text),
       limits: {},
@@ -293,6 +297,8 @@ export function loadProjectText(
     account: settings.settings.account,
     migrationsDir: undefined,
     migrationsDirs: loaded.extras.migrationsDirs,
+    migrationsPatterns: loaded.extras.migrationsPatterns,
+    migrationsTables: loaded.extras.migrationsTables,
     d1Names: loaded.extras.d1Names,
     workersDev: loaded.extras.workersDev,
     limits,

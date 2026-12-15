@@ -135,8 +135,14 @@ export const COMMAND_OPTIONS = {
         flag: ["--json", "--local", "--remote", "--yes", "-y"],
       },
       "migrations create": {},
-      "migrations list": { value: ["--persist-to", "--account"], flag: ["--local", "--remote"] },
-      "migrations apply": { value: ["--persist-to", "--account"], flag: ["--local", "--remote"] },
+      "migrations list": {
+        value: ["--persist-to", "--account", "--host", "--sproutd-state"],
+        flag: ["--local", "--remote", "--verbose", "-q", "--quiet"],
+      },
+      "migrations apply": {
+        value: ["--persist-to", "--account", "--host", "--sproutd-state"],
+        flag: ["--local", "--remote", "--yes", "--verbose", "-q", "--quiet"],
+      },
     },
   },
   // The Wrangler flags that are not supported yet (--jurisdiction, -J, --storage-class, -s) are listed so the command

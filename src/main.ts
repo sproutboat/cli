@@ -137,13 +137,17 @@ import {
   LIST_USAGE,
   listMigrations,
   localDatabasePath,
+  migrationsGlob,
+  requireMigrationsFolder,
   localRunner,
   parseD1Flags,
   pickBinding,
   remoteRunner,
   type D1Io,
+  type MigrationsOptions,
   type Runner,
 } from "./d1-cli";
+import { migrateOverSsh, sproutdStateRunner } from "./host-d1";
 import {
   deleteCloudSecret,
   listCloudSecrets,
@@ -400,6 +404,8 @@ async function readProjectConfig(directory?: string) {
     account: loaded.account,
     migrationsDir: loaded.migrationsDir,
     migrationsDirs: loaded.migrationsDirs,
+    migrationsPatterns: loaded.migrationsPatterns,
+    migrationsTables: loaded.migrationsTables,
     d1Names: loaded.d1Names,
     workersDev: resolveWorkersDev(loaded.workersDev),
     configFile,
@@ -2215,13 +2221,31 @@ async function d1Contents(args: string[]) {
     );
   if (sub === "create" && (flags.local || flags.remote))
     usageError("d1 migrations create works on files only; drop --local and --remote", usage);
+  if ((flags.host !== undefined || flags.sproutdState !== undefined) && sub !== "list" && sub !== "apply")
+    usageError(
+      `d1 ${sub === "execute" ? sub : `migrations ${sub}`} does not take --host or --sproutd-state: d1 migrations list and apply do`,
+      usage,
+    );
+  if (flags.host !== undefined) {
+    const globals = globalFlags();
+    const clash = [
+      globals.apiUrl !== undefined ? "--api-url" : undefined,
+      globals.profile !== undefined ? "--profile" : undefined,
+      globals.env !== undefined ? "--env" : undefined,
+    ].filter((name): name is string => name !== undefined);
+    if (clash.length > 0)
+      usageError(
+        `--host works on your own server, so it cannot be combined with ${clash.join(", ")}: a control plane, a profile or an environment has no meaning there`,
+        usage,
+      );
+  }
 
   // Wrangler's location line comes first, and --json leaves it out.
   if (sub === "execute" && !flags.json) process.stdout.write(resourceLocation(flags.remote && !flags.local));
   const project = await readProjectConfig();
   const io: D1Io = {
     log: (line) => console.log(line),
-    interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY) && !(sub === "apply" && flags.yes),
     tty: Boolean(process.stdout.isTTY),
     confirm: confirmOnTerminal,
   };
@@ -2245,12 +2269,38 @@ async function d1Contents(args: string[]) {
 
   async function d1Run() {
     const binding = pickD1(project.config, database!, project.d1Names, sub, project.configFile);
-    const dir = resolve(
-      project.directory,
-      project.migrationsDirs[binding.binding] ?? project.migrationsDir ?? DEFAULT_MIGRATIONS_DIR,
+    const rawDir = project.migrationsDirs[binding.binding] ?? project.migrationsDir;
+    const dir = resolve(project.directory, rawDir ?? DEFAULT_MIGRATIONS_DIR);
+    const glob = migrationsGlob(
+      project.migrationsDirs[binding.binding],
+      project.migrationsPatterns[binding.binding],
+      project.configFile,
     );
+    const options: MigrationsOptions = { glob, table: project.migrationsTables[binding.binding] };
     if (sub === "create") {
-      await createMigration(dir, message!, io);
+      await createMigration(dir, message!, io, new Date(), glob);
+      return;
+    }
+    if (sub === "list" || sub === "apply") requireMigrationsFolder(dir, rawDir !== undefined, project.configFile);
+    if (flags.host !== undefined && (sub === "list" || sub === "apply")) {
+      const code = await migrateOverSsh(
+        {
+          command: sub,
+          host: flags.host,
+          name: project.config.name,
+          binding: binding.binding,
+          dir,
+          dirConfigured: rawDir !== undefined,
+          configFile: project.configFile,
+          options,
+          verbosity: flags.verbose ? "verbose" : flags.quiet ? "quiet" : "normal",
+          interactive: io.interactive,
+          confirm: confirmOnTerminal,
+        },
+        { verbosity: flags.verbose ? "verbose" : flags.quiet ? "quiet" : "normal", color: colorEnabled },
+        { out: (line) => console.log(line), err: (line) => console.error(line) },
+      );
+      if (code !== 0) process.exitCode = code;
       return;
     }
     if (sub === "execute" && flags.local && flags.remote && (flags.command || flags.file !== undefined))
@@ -2276,6 +2326,8 @@ async function d1Contents(args: string[]) {
           return { status: reply.status, body: reply.body, headers: reply.headers };
         },
       });
+    } else if (flags.sproutdState !== undefined) {
+      runner = sproutdStateRunner(resolve(flags.sproutdState), project.config.name, binding.binding);
     } else {
       runner = localRunner(localDatabasePath(project.directory, binding, flags.persistTo));
     }
@@ -2293,8 +2345,8 @@ async function d1Contents(args: string[]) {
         io,
         cwd: process.cwd(),
       });
-    } else if (sub === "list") await listMigrations(runner, dir, io);
-    else await applyMigrations(runner, dir, io);
+    } else if (sub === "list") await listMigrations(runner, dir, io, options);
+    else await applyMigrations(runner, dir, io, options);
   }
 }
 
