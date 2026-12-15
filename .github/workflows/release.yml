@@ -419,11 +419,13 @@ jobs:
           gh release upload "$RELEASE_TAG" SHA256SUMS --clobber
 
   # What a user types, against what npm serves now: `npx` fetches `sproutboat` and the platform package for this runner, and the
-  # executable prints the version. npm's CDN can lag a minute behind its registry, so it tries a few times.
+  # executable prints the version. Then a new user's first project: fresh HOME and toolchain cache, `init`, `npm install`, the
+  # default-target `build` and a request to the built server. npm's CDN can lag a minute behind its registry, so `--version` tries a
+  # few times.
   smoke:
     needs: [plan, github-release]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/setup-node@v7
         with:
@@ -446,6 +448,40 @@ jobs:
           done
           echo "::error::npx sproutboat@$VERSION --version did not print 'sproutboat $VERSION'"
           exit 1
+      - name: cold default-target build through npm
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          PUBLISH: ${{ needs.plan.outputs.publish }}
+        run: |
+          if [ "$PUBLISH" != "true" ] && ! npm view "sproutboat@$VERSION" version >/dev/null 2>&1; then
+            echo "dry run, and sproutboat@$VERSION is not on npm: nothing to run"
+            exit 0
+          fi
+          fail() { echo "::error::$1"; exit 1; }
+          work="$RUNNER_TEMP/cold-smoke"
+          export HOME="$work/home"
+          export SPROUTBOAT_TOOLCHAIN_CACHE="$work/toolchain"
+          mkdir -p "$HOME" "$SPROUTBOAT_TOOLCHAIN_CACHE"
+          cd "$work" || fail "could not enter $work"
+          npx --yes "sproutboat@$VERSION" init hello-app --template hello --no-git --yes </dev/null \
+            || fail "init hello-app failed"
+          cd hello-app || fail "hello-app was not created"
+          npm install || fail "npm install failed in hello-app"
+          npx --yes "sproutboat@$VERSION" build || fail "default-target build failed"
+          sprout="$(find .sproutboat/dist -type f -name sprout -print -quit)"
+          test -n "$sprout" && test -x "$sprout" \
+            || fail "default-target build produced no sprout executable under .sproutboat/dist"
+          PORT=8792 "$sprout" >"$RUNNER_TEMP/sprout.log" 2>&1 &
+          sprout_pid=$!
+          trap 'kill "$sprout_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..20}; do
+            if curl --fail --silent http://127.0.0.1:8792/ >/dev/null; then exit 0; fi
+            echo "attempt $attempt: server not ready"
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/sprout.log"
+          fail "built sprout server did not answer on port 8792 within 20 seconds"
 
   # Optional, and never blocks anything: runs the Linux-built darwin-arm64 executable on a real Mac. GitHub's macOS pools sometimes give a
   # job no runner for hours, and a queued job keeps the whole run open, so it only runs when the repository variable
