@@ -378,7 +378,8 @@ sproutboat build --standalone --target host            # this machine, to run it
 
 How it is built, so it is the same on every machine: the pinned Zig (see
 `sproutboat toolchain doctor`; the CLI downloads it on the first build, about 55 MB, and caches it under
-`~/.cache/sproutboat`) cross-compiles everything with `zig cc -target
+`~/.cache/sproutboat`; unpacking it needs `tar` with xz support, which on Linux means the `xz` tool,
+package `xz-utils` on Debian and Ubuntu) cross-compiles everything with `zig cc -target
 <arch>-linux-musl` and links it statically against musl. musl, not glibc,
 because a glibc binary is only static if you give up name resolution and
 `dlopen`, and the binary then needs the build machine's glibc version on the

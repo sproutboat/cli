@@ -10,10 +10,14 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+## [0.77.0] - 2026-12-16
+
+The platform packages no longer carry Zig, so an install is about 52-57 MB smaller; the first build that needs Zig downloads it once into the cache. The Intel macOS binary is now ad-hoc signed like the Apple Silicon one. `@sproutboat/dev` is 0.1.3.
+
 ### Changed
 
 - The Intel macOS binary is now ad-hoc signed, like the Apple Silicon one. Its signature used to be Bun's own Developer ID signature, which no longer matched the file.
-- The platform packages (`@sproutboat/cli-<os>-<arch>`) no longer carry Zig, so an install is about 52-57 MB smaller (darwin-arm64 147.8 MB unpacked becomes 95.6 MB; the packed download 97.9 MB becomes 45.6 MB). The first build that needs Zig downloads the pinned archive (0.16.0, about 55 MB, SHA-256 checked) into `~/.cache/sproutboat`, unpacks it there (about 455 MB), and prints `… first build      downloading the toolchain` once. A standalone `build`, a build for `linux-x86_64` and a host build with no C compiler need it; `build --target host` with `cc` on the machine and a Cloud deploy do not. The archive stays in the cache, so a damaged unpacked copy is repaired with no new download, and the sproutd compile kit (`deploy --host`, `build --target sproutd`) seeds its own Zig from the same file, so one download serves both; an archive the kit fetched first is reused by a standalone build.
+- The platform packages (`@sproutboat/cli-<os>-<arch>`) no longer carry Zig, so an install is about 52-57 MB smaller (darwin-arm64 147.8 MB unpacked becomes 95.6 MB; the packed download 97.9 MB becomes 45.6 MB). The first build that needs Zig downloads the pinned archive (0.16.0, about 55 MB, SHA-256 checked) into `~/.cache/sproutboat`, unpacks it there (about 455 MB), and prints `… first build      downloading the toolchain` once. Unpacking needs `tar` with xz support: on Linux that is the `xz` tool (`xz-utils` on Debian and Ubuntu); without it the build stops and says so. A standalone `build`, a build for `linux-x86_64` and a host build with no C compiler need it; `build --target host` with `cc` on the machine and a Cloud deploy do not. The archive stays in the cache, so a damaged unpacked copy is repaired with no new download, and the sproutd compile kit (`deploy --host`, `build --target sproutd`) seeds its own Zig from the same file, so one download serves both; an archive the kit fetched first is reused by a standalone build.
 - Offline or behind a block, the first build stops with what to do: retry with a network, put the archive at `~/.cache/sproutboat/zig-archive-0.16.0-<arch>-<os>.tar.xz`, point `SPROUTBOAT_ZIG_URL` at a `file://` URL or a mirror, or `SPROUTBOAT_ZIG` (`SPROUTD_ZIG` for the kit) at a Zig 0.16.0 binary. A download that does not match the pinned SHA-256 is refused and nothing is cached. A kit compile that failed because the kit could not fetch Zig names the same ways out. The "first compile downloads about 455 MB of Zig" line of `build --target sproutd` and `deploy --host` now prints only when the kit has no Zig to use, so it no longer shows up when the archive is already in the cache.
 - `@sproutboat/dev` 0.1.3: `ensureZig` no longer looks for a `zig.tar.xz` next to the executable, keeps the verified archive in the cache, takes an `onDownload` callback, and `ensureZigArchive` takes an options object (cache root, URL, expected hash, fetcher, `onDownload`) where it took the cache root. The Zig download notice is one log event with `toolchainDownload: true`; `setDefaultLog` sets where events go outside a `withLog` scope. The compile keys of standalone builds change once (the toolchain file is part of the integration identity), so each project recompiles once.
 
@@ -2206,7 +2210,8 @@ its own package.
 - Renamed the package to `sproutboat` (was `@sproutboat/cli`); dropped the
   `sprout` bin alias in favour of a user-defined shell alias.
 
-[Unreleased]: https://github.com/sproutboat/cli/compare/v0.76.0...HEAD
+[Unreleased]: https://github.com/sproutboat/cli/compare/v0.77.0...HEAD
+[0.77.0]: https://github.com/sproutboat/cli/compare/v0.76.0...v0.77.0
 [0.76.0]: https://github.com/sproutboat/cli/compare/v0.75.0...v0.76.0
 [0.75.0]: https://github.com/sproutboat/cli/compare/v0.74.1...v0.75.0
 [0.74.1]: https://github.com/sproutboat/cli/compare/v0.74.0...v0.74.1
