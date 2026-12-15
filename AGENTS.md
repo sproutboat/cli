@@ -75,7 +75,7 @@ A release is a "release: vX.Y.Z" PR (the version in `package.json`, `packages/de
 - `plan` checks the tag, every package version, the optional-dependency pins and the CHANGELOG section; `check` runs typecheck and tests; `build` makes the four platform executables (all on Linux; the two darwin ones are cross-built).
 - `verify-darwin` blocks the release unless each darwin executable has the right Mach-O architecture and an intact code signature: it parses, every page hash matches the file, and the signature ends the file (`tools/verify-darwin-binary.ts`). Both darwin builds must pass. It writes `SHA256SUMS`.
 - `publish-platform` publishes the four `@sproutboat/cli-<os>-<arch>` packages and `publish-dev` publishes `@sproutboat/dev` when its version is new. `wait-npm` then polls the registry until it serves every one of them (npm takes 6 to 20 minutes), because `sproutboat` pins them exactly.
-- `publish-cli` publishes `sproutboat`, `wait-cli` waits for it, `github-release` creates the release from the CHANGELOG section, marked Latest, with `SHA256SUMS` attached, and `smoke` runs `npx sproutboat@X.Y.Z --version`.
+- `publish-cli` publishes `sproutboat`, `wait-cli` waits for it, `github-release` creates the release from the CHANGELOG section, marked Latest, with `SHA256SUMS` attached, and `smoke` runs `npx sproutboat@X.Y.Z --version`, then a cold first build from `init` through `npm install` and the default target.
 
 Every publish skips a version that is already on npm, so after a failure (a leg, a timeout in a wait job) **re-run the failed jobs, or the whole run**; never cancel it and publish by hand. Run `bun tools/check-published-package.ts packages/dev` before tagging when `packages/dev` changed.
 
