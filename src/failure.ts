@@ -26,6 +26,24 @@ export function wrapLine(text: string, indent: string, prefix: string, width: nu
   return lines;
 }
 
+/** The shared three lines for a stored team key the Cloud refused: what, why, and the one command that fixes it. */
+export function refusedKey(team: string, host: string): Failure {
+  return {
+    what: `the key for team ${team} was refused by ${host}`,
+    why: "it was revoked or has expired",
+    next: `sproutboat login --account ${team}`,
+  };
+}
+
+/** The same for a key passed in the environment: it names the variable and where to make a new key. */
+export function refusedEnvKey(source: string, host: string): Failure {
+  return {
+    what: `${source} was refused by ${host}`,
+    why: "the key was revoked or has expired",
+    next: "create a new key under Settings, API keys, and update the variable",
+  };
+}
+
 /** `✗ what`, then `  why`, then `  next: command`; each sentence on its own line, under 100 columns. */
 export function formatFailure(failure: Failure, style: { color: boolean }): string[] {
   const mark = painter(style.color)("31")("✗");

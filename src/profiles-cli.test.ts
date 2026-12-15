@@ -89,7 +89,7 @@ test("whoami names the profile and the endpoint, and an old login is the default
   expect(result.code).toBe(0);
   expect(result.stdout).toContain("profile   default  (active profile)");
   expect(result.stdout).toContain(`endpoint  ${A}  (profile default)`);
-  expect(result.stdout).toContain("team      alice");
+  expect(result.stdout).toContain("✓ alice  CLI");
 });
 
 test("--profile picks another stored login, before or after the command", async () => {
@@ -101,21 +101,21 @@ test("--profile picks another stored login, before or after the command", async 
     const result = await cli(args);
     expect(result.stdout).toContain(`profile   ${BOB}  (--profile)`);
     expect(result.stdout).toContain(`endpoint  ${B}`);
-    expect(result.stdout).toContain("team      bob");
+    expect(result.stdout).toContain("✓ bob  CLI");
   }
 });
 
 test("SPROUTBOAT_PROFILE picks one, and --profile beats it", async () => {
-  expect((await cli(["whoami"], { SPROUTBOAT_PROFILE: BOB })).stdout).toContain("team      bob");
+  expect((await cli(["whoami"], { SPROUTBOAT_PROFILE: BOB })).stdout).toContain("✓ bob  CLI");
   const flag = await cli(["whoami", "--profile", "default"], { SPROUTBOAT_PROFILE: BOB });
-  expect(flag.stdout).toContain("team      alice");
+  expect(flag.stdout).toContain("✓ alice  CLI");
 });
 
 test("--api-url beats SPROUTBOAT_PROFILE and finds the stored login for that endpoint", async () => {
   const result = await cli(["whoami", "--api-url", B], { SPROUTBOAT_PROFILE: "default" });
   expect(result.stdout).toContain(`endpoint  ${B}  (--api-url)`);
   expect(result.stdout).toContain(`profile   ${BOB}  (the stored login for this endpoint)`);
-  expect(result.stdout).toContain("team      bob");
+  expect(result.stdout).toContain("✓ bob  CLI");
 });
 
 test("a profile and an endpoint that disagree fail instead of picking one", async () => {
@@ -146,7 +146,7 @@ test("profile list marks the default; profile use changes it for later commands"
   expect(listed.stdout).toContain(`* default`);
   expect(listed.stdout).toContain(`  ${BOB}`);
   expect((await cli(["profile", "use", BOB])).code).toBe(0);
-  expect((await cli(["whoami"])).stdout).toContain("team      bob");
+  expect((await cli(["whoami"])).stdout).toContain("✓ bob  CLI");
   expect((await cli(["profile", "use", "default"])).code).toBe(0);
   expect((await cli(["profile", "use", "nope"])).code).toBe(1);
 });
@@ -161,7 +161,7 @@ test("login --profile makes a new profile and leaves the default alone", async (
   const names = JSON.parse(await readFile(join(configDir, "sproutboat", "profiles.json"), "utf8"));
   expect(names.activeProfile).toBe("default");
   expect(names.profiles.ci.endpoint).toBe(B);
-  expect((await cli(["whoami", "--profile", "ci"])).stdout).toContain("team      bob");
+  expect((await cli(["whoami", "--profile", "ci"])).stdout).toContain("✓ bob  CLI");
   const out = await cli(["logout", "--profile", "ci"]);
   expect(out.stdout).toContain("logged out of bob");
 });
