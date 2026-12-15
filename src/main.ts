@@ -1169,6 +1169,7 @@ async function whoami(args: string[]) {
         [
           {
             team: who.slug,
+            name: who.name,
             role: "",
             keyName: who.keyName || who.keyId,
             state: "ok",
@@ -1176,6 +1177,7 @@ async function whoami(args: string[]) {
           },
         ],
         style,
+        { email: who.person?.email },
       ),
     );
     process.stdout.write(`  ${"source".padEnd(10)}${fromEnv.source} (the stored login is not used)\n`);
@@ -1185,7 +1187,7 @@ async function whoami(args: string[]) {
   if (!saved) return failWith({ what: "not logged in", next: "sproutboat login" });
   if (saved.kind !== "cloud") return fail(notCloudMessage(apiUrl));
 
-  type Entry = { slug: string; token: string; role: string; keyName: string; isDefault: boolean };
+  type Entry = { slug: string; name: string; token: string; role: string; keyName: string; isDefault: boolean };
   const entries: Entry[] = [];
   const storedTeams = Object.entries(saved.teams);
   if (storedTeams.length > 0) {
@@ -1194,6 +1196,7 @@ async function whoami(args: string[]) {
       if (wanted !== undefined && slug !== wanted) continue;
       entries.push({
         slug,
+        name: team.name,
         token: team.token,
         role: team.role,
         keyName: team.keyName,
@@ -1208,6 +1211,7 @@ async function whoami(args: string[]) {
   } else {
     entries.push({
       slug: wanted ?? saved.team ?? "",
+      name: "",
       token: saved.token,
       role: "",
       keyName: "",
@@ -1215,32 +1219,41 @@ async function whoami(args: string[]) {
     });
   }
 
-  const teams = await Promise.all(
-    entries.map(async (entry): Promise<WhoamiTeam> => {
+  const checked = await Promise.all(
+    entries.map(async (entry): Promise<{ team: WhoamiTeam; email?: string }> => {
       try {
         const who = await fetchWhoami(apiUrl, entry.token, false);
         return {
-          team: entry.slug || who.slug,
-          role: entry.role,
-          keyName: who.keyName || entry.keyName || who.keyId,
-          state: "ok",
-          isDefault: entry.isDefault,
+          team: {
+            team: entry.slug || who.slug,
+            name: who.name,
+            role: entry.role,
+            keyName: who.keyName || entry.keyName || who.keyId,
+            state: "ok",
+            isDefault: entry.isDefault,
+          },
+          email: who.person?.email,
         };
       } catch (error) {
         if (!(error instanceof CloudError)) throw error;
         return {
-          team: entry.slug || wanted || saved.team || "unknown team",
-          role: entry.role,
-          keyName: entry.keyName,
-          state: error instanceof KeyRefusedError ? "refused" : "unreachable",
-          isDefault: entry.isDefault,
+          team: {
+            team: entry.slug || wanted || saved.team || "unknown team",
+            name: entry.name,
+            role: entry.role,
+            keyName: entry.keyName,
+            state: error instanceof KeyRefusedError ? "refused" : "unreachable",
+            isDefault: entry.isDefault,
+          },
         };
       }
     }),
   );
+  const teams = checked.map((result) => result.team);
+  const firstOk = checked.find((result) => result.team.state === "ok");
 
   if (teams.length === 1 && teams[0]!.state === "refused") return failWith(refusedKey(teams[0]!.team, host));
-  writeLines(formatWhoami(teams, style));
+  writeLines(formatWhoami(teams, style, { email: firstOk?.email }));
   if (teams.some((team) => team.state !== "ok")) process.exitCode = 1;
 }
 

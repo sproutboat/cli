@@ -153,38 +153,72 @@ describe("formatWhoami", () => {
     expect(
       split(
         formatWhoami(
-          [team("acme", { isDefault: true }), team("side", { role: "admin", keyName: "CLI on side" })],
+          [
+            team("acme", { name: "Acme Inc", isDefault: true }),
+            team("side", { name: "Side Project", role: "admin", keyName: "CLI on side" }),
+          ],
           plain,
         ),
       ),
     ).toEqual({
-      out: ["✓ acme  developer · CLI on acme", "✓ side  admin · CLI on side", "  default   acme"],
+      out: [
+        "✓ acme (Acme Inc)      developer · CLI on acme",
+        "✓ side (Side Project)  admin · CLI on side",
+        "  default   acme",
+      ],
       err: [],
     });
   });
 
-  test("one refused: the ok team on stdout, the refused team and its next command on stderr", () => {
-    expect(split(formatWhoami([team("acme", { isDefault: true }), team("side", { state: "refused" })], plain))).toEqual(
-      {
-        out: ["✓ acme  developer · CLI on acme"],
-        err: ["✗ side  key refused: it was revoked or has expired", "  next: sproutboat login --account side"],
-      },
-    );
+  test("one refused: the ok team, default and email on stdout, the refused team and next command on stderr", () => {
+    expect(
+      split(
+        formatWhoami([team("acme", { isDefault: true }), team("side", { state: "refused" })], plain, {
+          email: "robin@example.test",
+        }),
+      ),
+    ).toEqual({
+      out: ["✓ acme  developer · CLI on acme", "  default   acme", "  email     robin@example.test"],
+      err: ["✗ side  key refused: it was revoked or has expired", "  next: sproutboat login --account side"],
+    });
   });
 
-  test("all refused: every team has its own refused line and next command on stderr", () => {
+  test("all refused: default on stdout, every team has its own refused line and next command on stderr", () => {
     expect(
       split(
         formatWhoami([team("acme", { state: "refused", isDefault: true }), team("side", { state: "refused" })], plain),
       ),
     ).toEqual({
-      out: [],
+      out: ["  default   acme"],
       err: [
         "✗ acme  key refused: it was revoked or has expired",
         "  next: sproutboat login --account acme",
         "✗ side  key refused: it was revoked or has expired",
         "  next: sproutboat login --account side",
       ],
+    });
+  });
+
+  test("team display names align in the team column and email prints after the team lines", () => {
+    expect(
+      split(
+        formatWhoami(
+          [
+            team("acme", { name: "Acme Inc", isDefault: true }),
+            team("side", { name: "Side Project", role: "admin", keyName: "CLI on side" }),
+          ],
+          plain,
+          { email: "robin@example.test" },
+        ),
+      ),
+    ).toEqual({
+      out: [
+        "✓ acme (Acme Inc)      developer · CLI on acme",
+        "✓ side (Side Project)  admin · CLI on side",
+        "  default   acme",
+        "  email     robin@example.test",
+      ],
+      err: [],
     });
   });
 
@@ -195,9 +229,18 @@ describe("formatWhoami", () => {
     });
   });
 
-  test("colour paints only the mark and the value, and resets right after", () => {
-    const okLines = formatWhoami([team("acme", { isDefault: true })], { color: true });
-    expect(okLines.map((line) => line.text)).toEqual(["\x1b[92m✓\x1b[0m acme  \x1b[2mdeveloper · CLI on acme\x1b[0m"]);
+  test("colour paints only the mark and the values, and resets right after", () => {
+    const okLines = formatWhoami(
+      [team("acme", { name: "Acme Inc", isDefault: true })],
+      { color: true },
+      {
+        email: "robin@example.test",
+      },
+    );
+    expect(okLines.map((line) => line.text)).toEqual([
+      "\x1b[92m✓\x1b[0m acme (Acme Inc)  \x1b[2mdeveloper · CLI on acme\x1b[0m",
+      "  email     \x1b[2mrobin@example.test\x1b[0m",
+    ]);
     const refusedLines = formatWhoami([team("acme", { state: "refused", isDefault: true })], { color: true });
     expect(refusedLines.map((line) => line.text)).toEqual([
       "\x1b[31m✗\x1b[0m acme  key refused: it was revoked or has expired",
@@ -259,7 +302,7 @@ describe("whoami end to end", () => {
       const run = await piped(configDir, project, ["whoami"]);
       expect(run).toEqual({
         code: 0,
-        stdout: `${header(cloud.url)}✓ acme  developer · CLI on testbox\n`,
+        stdout: `${header(cloud.url)}✓ acme (Acme Inc)  developer · CLI on testbox\n  email     robin@example.test\n`,
         stderr: "",
       });
       const terminal = await onTerminal(configDir, project, ["whoami"]);
@@ -269,7 +312,7 @@ describe("whoami end to end", () => {
     }
   });
 
-  test("on a terminal with colour: green mark only and dim value", async () => {
+  test("on a terminal with colour: green mark only and dim values", async () => {
     const cloud = startFakeCloud();
     try {
       const { configDir, project } = await scratch({
@@ -278,7 +321,8 @@ describe("whoami end to end", () => {
       });
       const terminal = await onTerminal(configDir, project, ["whoami"], { NO_COLOR: "" });
       expect(terminal.code).toBe(0);
-      expect(terminal.out).toContain("\x1b[92m✓\x1b[0m acme  \x1b[2mdeveloper · CLI on testbox\x1b[0m");
+      expect(terminal.out).toContain("\x1b[92m✓\x1b[0m acme (Acme Inc)  \x1b[2mdeveloper · CLI on testbox\x1b[0m");
+      expect(terminal.out).toContain("  email     \x1b[2mrobin@example.test\x1b[0m");
       expect(terminal.out).not.toContain("\x1b[31m");
     } finally {
       cloud.stop();
@@ -301,7 +345,13 @@ describe("whoami end to end", () => {
       const run = await piped(configDir, project, ["whoami"]);
       expect(run).toEqual({
         code: 0,
-        stdout: `${header(cloud.url)}✓ acme  developer · CLI on testbox\n✓ side  admin · CLI on side\n  default   acme\n`,
+        stdout: [
+          header(cloud.url) +
+            "✓ acme (Acme Inc)      developer · CLI on testbox\n✓ side (Side Project)  admin · CLI on side",
+          "  default   acme",
+          "  email     robin@example.test",
+          "",
+        ].join("\n"),
         stderr: "",
       });
       expect(cloud.calls.filter((call) => call.path === "/v1/whoami")).toHaveLength(2);
@@ -310,7 +360,7 @@ describe("whoami end to end", () => {
     }
   });
 
-  test("one refused: the ok line on stdout, the refused team and next command on stderr, exit 1", async () => {
+  test("one refused: the ok line, default and email on stdout, the refused team and next command on stderr, exit 1", async () => {
     const cloud = startFakeCloud();
     try {
       const { configDir, project } = await scratch({
@@ -324,15 +374,21 @@ describe("whoami end to end", () => {
       const run = await piped(configDir, project, ["whoami"]);
       expect(run).toEqual({
         code: 1,
-        stdout: `${header(cloud.url)}✓ acme  developer · CLI on testbox\n`,
-        stderr: "✗ side  key refused: it was revoked or has expired\n  next: sproutboat login --account side\n",
+        stdout: [
+          header(cloud.url) + "✓ acme (Acme Inc)      developer · CLI on testbox",
+          "  default   acme",
+          "  email     robin@example.test",
+          "",
+        ].join("\n"),
+        stderr:
+          "✗ side (Side Project)  key refused: it was revoked or has expired\n  next: sproutboat login --account side\n",
       });
     } finally {
       cloud.stop();
     }
   });
 
-  test("all refused: every team on stderr, exit 1", async () => {
+  test("all refused: default on stdout, every team on stderr, exit 1", async () => {
     const cloud = startFakeCloud();
     try {
       const { configDir, project } = await scratch({
@@ -346,11 +402,11 @@ describe("whoami end to end", () => {
       const run = await piped(configDir, project, ["whoami"]);
       expect(run).toEqual({
         code: 1,
-        stdout: header(cloud.url),
+        stdout: `${header(cloud.url)}  default   acme\n`,
         stderr: [
-          "✗ acme  key refused: it was revoked or has expired",
+          "✗ acme (Acme Inc)      key refused: it was revoked or has expired",
           "  next: sproutboat login --account acme",
-          "✗ side  key refused: it was revoked or has expired",
+          "✗ side (Side Project)  key refused: it was revoked or has expired",
           "  next: sproutboat login --account side",
           "",
         ].join("\n"),
@@ -397,7 +453,8 @@ describe("whoami end to end", () => {
         stdout: [
           "profile   -  (nothing stored for this endpoint; the credential comes from SPROUTBOAT_API_TOKEN)",
           `endpoint  ${cloud.url}  (SPROUTBOAT_API_URL)`,
-          "✓ acme  CLI on testbox",
+          "✓ acme (Acme Inc)  CLI on testbox",
+          "  email     robin@example.test",
           "  source    SPROUTBOAT_API_TOKEN (the stored login is not used)",
           "",
         ].join("\n"),
@@ -448,7 +505,7 @@ describe("whoami end to end", () => {
     expect(run).toEqual({
       code: 1,
       stdout: header(url),
-      stderr: "! acme  could not check the key: the Cloud was unreachable\n",
+      stderr: "! acme (Acme Inc)  could not check the key: the Cloud was unreachable\n",
     });
   });
 });

@@ -728,7 +728,7 @@ describe("the CLI end to end", () => {
       const who = await run(["whoami"], env);
       expect(who.code).toBe(0);
       expect(who.stdout).toContain("acme");
-      expect(who.stdout).toContain("✓ acme  CLI on testbox");
+      expect(who.stdout).toContain("✓ acme (Acme Inc)  CLI on testbox");
       expect(who.stdout).toContain("source    SPROUTBOAT_API_TOKEN (the stored login is not used)");
     } finally {
       cloud.stop();
@@ -1011,7 +1011,7 @@ describe("the CLI end to end", () => {
       expect(loggedIn.stdout).toContain("logged in to acme");
       expect(loggedIn.stdout + loggedIn.stderr).not.toContain(FAKE_KEY);
       const who = await run(["whoami"], env);
-      expect(who.stdout).toContain("✓ acme  developer · CLI on testbox");
+      expect(who.stdout).toContain("✓ acme (Acme Inc)  developer · CLI on testbox");
       const out = await run(["logout"], env);
       expect(out.stdout).toContain("revoked its key on the server");
       expect(cloud.revoked).toBe(true);
