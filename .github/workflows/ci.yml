@@ -42,7 +42,9 @@ jobs:
       - id: filter
         run: bun scripts/ci-classify.ts
 
-  check:
+  # The non-test half of the old `check` job. A light change (a version bump, see `changes`) still runs only the tests that read the files it
+  # changes, here; the full suite runs in the parallel `test` shards below, and the `check` job at the end aggregates both.
+  check-static:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
     runs-on: ubuntu-latest
@@ -81,8 +83,70 @@ jobs:
         if: needs.changes.outputs.light != 'true'
       - run: bun run examples:types
         if: needs.changes.outputs.light != 'true'
-      - run: bun test
-        if: needs.changes.outputs.light != 'true'
+
+  # The full `bun test` run, split over parallel shards by scripts/test-shard.ts. Before running its slice, each shard asserts that the shards
+  # together cover every test file exactly once. The job named `check` below is the required check and waits on this matrix.
+  test:
+    name: test (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.code == 'true' && needs.changes.outputs.light != 'true')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      # Test against a sproutboat-packages branch (a change that spans both repos): set the SPROUTBOAT_PACKAGES_REF
+      # repository variable to the branch. Unset, the packages are the versions bun.lock pins. The checkout is a
+      # hidden directory so `bun test` does not collect the packages' tests.
+      - uses: actions/checkout@v7
+        if: vars.SPROUTBOAT_PACKAGES_REF != ''
+        with:
+          repository: sproutboat/packages
+          ref: ${{ vars.SPROUTBOAT_PACKAGES_REF }}
+          path: .sproutboat-packages
+      - name: Link the packages from ${{ vars.SPROUTBOAT_PACKAGES_REF }}
+        if: vars.SPROUTBOAT_PACKAGES_REF != ''
+        shell: bash
+        run: |
+          (cd .sproutboat-packages && bun install --frozen-lockfile)
+          for name in runtime toolchain wire; do
+            rm -rf "node_modules/@sproutboat/$name"
+            ln -s "$PWD/.sproutboat-packages/packages/$name" "node_modules/@sproutboat/$name"
+            echo "@sproutboat/$name -> $(bun -e "console.log(Bun.resolveSync('@sproutboat/$name', process.cwd()))")"
+          done
+      - name: Verify the shards cover every test file once
+        run: bun scripts/test-shard.ts --verify --shards=${{ strategy.job-total }}
+      - run: bun scripts/test-shard.ts --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+  # A job whose `needs` did not succeed is skipped, and a skipped required check counts as passing. So this job runs even when they failed
+  # (`always()`) and checks each result itself: skipped and cancelled count as failed. The exception is a light change (a version bump, see
+  # `changes`), where the version tests ran in check-static and the test matrix is expected to be skipped. Docs-only and draft pull requests
+  # skip this job and the jobs it waits for exactly as before, with the same condition. The job keeps the ruleset-required name `check`.
+  check:
+    needs: [changes, check-static, test]
+    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Static checks and every test shard must have succeeded
+        shell: bash
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e '
+            if .changes.result == "success" and .changes.outputs.light == "true" then
+              .["check-static"].result == "success" and .test.result == "skipped"
+            else
+              .["check-static"].result == "success" and .test.result == "success"
+            end
+          ' > /dev/null
 
   # Every example under examples/ must run unchanged under workerd and typecheck against Cloudflare's types
   # (examples/workerd.ts). It is its own job so it runs beside `check` instead of inside `bun test`.
