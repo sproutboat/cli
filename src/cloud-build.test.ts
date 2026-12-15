@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import type { CloudIo } from "./cloud";
 import {
   buildAndDeploy,
@@ -459,7 +460,7 @@ describe("buildAndDeploy", () => {
     await withCloud({ build: { steps: true, logs: ["$ astro build\n", "built in 4.1 s\n"] } }, async (cloud) => {
       const { io, lines } = fakeIo();
       await buildAndDeploy(plan(cloud.url), io);
-      const plain = lines.map((l) => l.replace(/\u001b\[[0-9;]*m/g, ""));
+      const plain = lines.map((l) => stripVTControlCharacters(l));
       expect(
         plain
           .filter((l) => l.startsWith("▸") || l.startsWith("  | ") || l.startsWith("✓ ") || l.startsWith("✗ "))

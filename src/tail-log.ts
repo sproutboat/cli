@@ -193,6 +193,7 @@ export class LogFilter {
 }
 
 /** Newlines and tabs become spaces and other control characters "?", so a path or message cannot move the cursor or recolor the terminal. */
+// oxlint-disable-next-line no-control-regex -- the pattern exists to match control characters
 const printable = (text: string): string => text.replace(/[\n\t]/g, " ").replace(/[\u0000-\u001f\u007f-\u009f]/g, "?");
 
 const clock = (ms: number): string => {

@@ -15,7 +15,6 @@ import {
   servingText,
   withCommit,
   withStamp,
-  type DeployStamp,
   type GitInfo,
 } from "./host-stamp";
 
