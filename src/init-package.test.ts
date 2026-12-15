@@ -6,7 +6,7 @@ import { CLI_VERSION } from "./report";
 import { detectPackageManager, planPackageJson, runScriptCommand } from "./init-package";
 
 async function init(cwd: string, name: string, env: Record<string, string> = {}) {
-  const child = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), "init", name], {
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), "init", name, "--template", "hello"], {
     cwd,
     env: { ...process.env, SPROUTBOAT_NO_UPDATE_CHECK: "1", npm_config_user_agent: "", ...env },
     stdout: "pipe",

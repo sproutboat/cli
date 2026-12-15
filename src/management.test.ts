@@ -66,12 +66,15 @@ test("management commands work without application source or build artifacts", a
 test("init scaffolds a wrangler.jsonc with the current compatibility date, and the next check is clean", async () => {
   const directory = await mkdtemp(join(tmpdir(), "sb-init-"));
   try {
-    const child = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), "init", "hello"], {
-      cwd: directory,
-      env: { ...process.env, SPROUTBOAT_NO_UPDATE_CHECK: "1" },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    const child = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "main.ts"), "init", "hello", "--template", "hello"],
+      {
+        cwd: directory,
+        env: { ...process.env, SPROUTBOAT_NO_UPDATE_CHECK: "1" },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
     expect(await child.exited).toBe(0);
     // The deprecated sproutboat.jsonc is not written: `check` used to warn about the file `init` had just made.
     expect(await Bun.file(join(directory, "hello", "sproutboat.jsonc")).exists()).toBe(false);

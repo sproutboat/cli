@@ -1,7 +1,7 @@
 /** Sproutboat Cloud sessions: endpoint detection, the device-code login (RFC 8628), whoami, logout and the team a command
  * acts for. Nothing here exits the process or reads the terminal, so tests drive it with an injected `CloudIo`. */
 import type { CloudOutput } from "./cloud-output";
-import { refusedEnvKey, type Failure } from "./failure";
+import { refusedEnvKey, TEAM_CANCEL_WAYS, teamChoiceFailure, type Failure } from "./failure";
 import { isSafeInteger, isString, jsonObject, parseJsonValue, type JsonObject } from "./json";
 import { addressesTried, fetchMulti } from "./multi-fetch";
 import { requiredSecretsMessage } from "./required-secrets";
@@ -38,7 +38,7 @@ export type CloudIo = {
   interactive: boolean;
   openUrl(url: string): boolean;
   sleep(ms: number): Promise<void>;
-  choose(question: string, choices: string[]): Promise<string>;
+  choose(question: string, choices: string[], ways?: string): Promise<string>;
   /** Cloud deploy status lines and detail; absent in callers that only need `log`/`warn`. */
   report?: CloudOutput;
 };
@@ -352,11 +352,14 @@ export async function resolveSession(options: SessionOptions): Promise<CloudSess
       );
     slug = requested;
   } else if (slugs.length === 1) slug = slugs[0]!;
-  else if (io.interactive) slug = await io.choose("Which team should this deploy go to?", slugs);
-  else
+  else if (io.interactive) slug = await io.choose("Which team should this deploy go to?", slugs, TEAM_CANCEL_WAYS);
+  else {
+    const failure = teamChoiceFailure(slugs);
     throw new CloudError(
-      `you are logged in to ${slugs.length} teams (${slugs.join(", ")}); choose one with \`account\` in sproutboat.settings.jsonc (or sproutboat.jsonc), --account or SPROUTBOAT_ACCOUNT`,
+      `${failure.what}; choose one with --account <team>, account in sproutboat.settings.jsonc or SPROUTBOAT_ACCOUNT`,
+      failure,
     );
+  }
   const team = stored[slug]!;
   return { apiUrl, token: team.token, source: "stored login", slug, name: team.name || slug };
 }

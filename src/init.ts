@@ -24,6 +24,8 @@ import {
 } from "./templates";
 import { amber, colorEnabled, dim } from "./style";
 import { writeErr } from "./output";
+import { INIT_CANCEL_WAYS, initNeedsTemplate, type Failure } from "./failure";
+import { promptConfirm, promptList, promptText } from "./prompt";
 import { formatStep, type Mark } from "./host-output";
 import { createCommandOutput, type CommandOutput } from "./command-output";
 import { parseTypesArgs, planTypes } from "./types-cmd";
@@ -65,9 +67,9 @@ export type InitIo = {
   warn(line: string): void;
   /** Status-line output when run by the CLI; direct callers without it use `log` and `warn`. */
   output?: CommandOutput;
-  ask(question: string, fallback: string): Promise<string>;
-  choose(question: string, choices: readonly Choice[], fallback: string): Promise<string>;
-  confirm(question: string, fallback: boolean): Promise<boolean>;
+  ask(question: string, fallback: string, ways?: string): Promise<string>;
+  choose(question: string, choices: readonly Choice[], fallback: string, ways?: string): Promise<string>;
+  confirm(question: string, fallback: boolean, ways?: string): Promise<boolean>;
   run(command: string, args: readonly string[], cwd: string): Promise<number>;
   capture(command: string, args: readonly string[], cwd: string): Promise<{ code: number; stdout: string }>;
   close?(): void;
@@ -77,6 +79,7 @@ export class InitError extends Error {
   constructor(
     message: string,
     readonly next?: string,
+    readonly failure?: Failure,
   ) {
     super(message);
   }
@@ -150,19 +153,28 @@ async function scaffold(options: InitOptions, io: InitIo): Promise<void> {
   let template = options.template;
   if (template !== undefined && !isTemplate(template))
     throw new InitError(`unknown template "${template}"`, "sproutboat init --list-templates");
-  if (template === undefined)
-    template = asking
-      ? await io.choose(
-          "Which template would you like to use?",
-          listTemplates().map(({ name, description }) => ({ value: name, label: `${name}: ${description}` })),
-          DEFAULT_TEMPLATE,
-        )
-      : DEFAULT_TEMPLATE;
+  if (template === undefined) {
+    if (asking)
+      template = await io.choose(
+        "Which template would you like to use?",
+        listTemplates().map(({ name, description }) => ({ value: name, label: `${name}: ${description}` })),
+        DEFAULT_TEMPLATE,
+        INIT_CANCEL_WAYS,
+      );
+    else if (options.yes) template = DEFAULT_TEMPLATE;
+    else throw new InitError("init cannot ask for a template without a terminal", undefined, initNeedsTemplate());
+  }
 
   const fallbackName = template === DEFAULT_TEMPLATE ? "hello" : template;
   const given =
     options.name ??
-    (asking ? await io.ask("In which directory do you want to create your application?", fallbackName) : fallbackName);
+    (asking
+      ? await io.ask(
+          "In which directory do you want to create your application?",
+          fallbackName,
+          "pass a project name or --yes",
+        )
+      : fallbackName);
   // C3 takes a directory and names the app after it; so does this: `init apps/blog` makes ./apps/blog named "blog".
   const directory = resolve(io.cwd, given);
   const name = basename(directory);
@@ -240,11 +252,19 @@ async function scaffold(options: InitOptions, io: InitIo): Promise<void> {
     (options.yes
       ? true
       : asking
-        ? await io.confirm(`Do you want to install dependencies with ${manager}?`, true)
+        ? await io.confirm(
+            `Do you want to install dependencies with ${manager}?`,
+            true,
+            "--install, --no-install or --yes",
+          )
         : false);
   const git =
     options.git ??
-    (options.yes ? true : asking ? await io.confirm("Do you want to use git for version control?", true) : false);
+    (options.yes
+      ? true
+      : asking
+        ? await io.confirm("Do you want to use git for version control?", true, "--git, --no-git or --yes")
+        : false);
 
   let installed = false;
   if (install) {
@@ -300,11 +320,9 @@ export function terminalInitIo(
     { out: (line) => void process.stdout.write(`${line}\n`), err: writeErr },
   ),
 ): InitIo {
-  let lines: import("node:readline/promises").Interface | undefined;
-  const question = async (text: string): Promise<string> => {
-    const { createInterface } = await import("node:readline/promises");
-    lines ??= createInterface({ input: process.stdin, output: process.stdout });
-    return (await lines.question(text)).trim();
+  const unavailable: Failure = {
+    what: "init cannot ask without a terminal",
+    ways: [{ way: "--yes", what: "take the defaults without asking" }],
   };
   const spawn = (command: string, args: readonly string[], cwd: string) => {
     try {
@@ -320,21 +338,25 @@ export function terminalInitIo(
     log: (line) => console.log(line),
     warn: (line) => writeErr(`${amber("!")} ${line}`),
     output,
-    ask: async (text, fallback) => (await question(`${text} (${fallback}) `)) || fallback,
-    choose: async (text, choices, fallback) => {
-      console.log(text);
-      choices.forEach((choice, at) => console.log(`  ${at + 1}) ${choice.label}`));
-      for (;;) {
-        const answer = await question(`> (${choices.findIndex((choice) => choice.value === fallback) + 1}) `);
-        if (answer === "") return fallback;
-        const picked = choices[Number(answer) - 1] ?? choices.find((choice) => choice.value === answer);
-        if (picked) return picked.value;
-      }
+    ask: async (text, fallback, ways = "pass a project name or --yes") =>
+      promptText(text, fallback, { ways, unavailable }),
+    choose: async (text, choices, fallback, ways = INIT_CANCEL_WAYS) => {
+      const initial = Math.max(
+        choices.findIndex((choice) => choice.value === fallback),
+        0,
+      );
+      const picked = await promptList(
+        text,
+        choices.map((choice) => choice.label),
+        {
+          initial,
+          ways,
+          unavailable: initNeedsTemplate(),
+        },
+      );
+      return choices[picked]?.value ?? fallback;
     },
-    confirm: async (text, fallback) => {
-      const answer = (await question(`${text} ${fallback ? "[Y/n]" : "[y/N]"} `)).toLowerCase();
-      return answer === "" ? fallback : answer.startsWith("y");
-    },
+    confirm: async (text, fallback, ways = "--yes") => promptConfirm(text, fallback, { ways, unavailable }),
     run: async (command, args, cwd) => {
       try {
         const child = Bun.spawn([command, ...args], { cwd, stdin: "inherit", stdout: "inherit", stderr: "inherit" });
@@ -347,6 +369,5 @@ export function terminalInitIo(
       const result = spawn(command, args, cwd);
       return { code: result?.exitCode ?? 127, stdout: result?.stdout.toString() ?? "" };
     },
-    close: () => lines?.close(),
   };
 }
