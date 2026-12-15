@@ -163,7 +163,7 @@ test("login --profile makes a new profile and leaves the default alone", async (
   expect(names.profiles.ci.endpoint).toBe(B);
   expect((await cli(["whoami", "--profile", "ci"])).stdout).toContain("✓ bob  CLI");
   const out = await cli(["logout", "--profile", "ci"]);
-  expect(out.stdout).toContain("logged out of bob");
+  expect(out.stdout).toContain("✓ logged out       bob");
 });
 
 test("-v and --version print the bare version wherever they are", async () => {
