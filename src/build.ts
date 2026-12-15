@@ -184,7 +184,7 @@ async function prepareBuild(input: BuildInput) {
       .then((s) => s.isDirectory())
       .catch(() => false))
   ) {
-    throw new Error(`assets.directory "${input.config.assets?.directory}" not found — run your site build first`);
+    throw new Error(`assets.directory "${input.config.assets?.directory}" not found: run your site build first`);
   }
   let assetManifest: AssetManifest | undefined;
   if (assetDir && input.config.assets) {

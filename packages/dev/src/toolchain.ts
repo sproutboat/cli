@@ -68,7 +68,7 @@ function platformKey(): ZigPlatform {
   const os = process.platform === "linux" ? "linux" : process.platform === "darwin" ? "macos" : null;
   if (!arch || !os)
     throw new Error(
-      `no pinned Zig for ${process.platform}/${process.arch} — set SPROUTBOAT_ZIG to a zig ${ZIG_VERSION} binary`,
+      `no pinned Zig for ${process.platform}/${process.arch}: set SPROUTBOAT_ZIG to a zig ${ZIG_VERSION} binary`,
     );
   return `${arch}-${os}`;
 }

@@ -240,7 +240,7 @@ async function trustAnchorSource(tree: string): Promise<string> {
     });
 
     const count = /#define TAs_NUM\s+(\d+)/.exec(generated)?.[1];
-    if (!count) throw new Error("brssl ta produced no TAs_NUM — its output format changed");
+    if (!count) throw new Error("brssl ta produced no TAs_NUM: its output format changed");
     const linkable = generated
       .replace(/static const br_x509_trust_anchor TAs\[/, "const br_x509_trust_anchor sb_trust_anchors[")
       .replace(/#define TAs_NUM\s+\d+/, `const size_t sb_trust_anchor_count = ${count};`);

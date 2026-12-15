@@ -15,8 +15,7 @@ const scope = new AsyncLocalStorage<DevLog>();
 
 /** The CLI prints; a library caller of the engine routes every line through `createDevEngine`'s `log` instead. */
 export const consoleLog: DevLog = (event) => {
-  if (event.kind === "warn") console.warn(event.message);
-  else if (event.kind === "error") console.error(event.message);
+  if (event.kind === "warn" || event.kind === "error") process.stderr.write(`${event.message}\n`);
   else if (event.kind === "info") console.log(event.message);
 };
 

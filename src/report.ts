@@ -48,12 +48,12 @@ function bindingRows(config: SproutboatConfig): string[][] {
       rows.push([
         `env.${ref.binding}`,
         type,
-        ref.id ?? "deploy-scoped store (--no-provision) — drop the flag to auto-provision a persistent resource",
+        ref.id ?? "deploy-scoped store (--no-provision): drop the flag to auto-provision a persistent resource",
       ]);
     }
   };
   resourceList(config.kv_namespaces, "kv");
-  list(config.secrets, "secret", "value withheld — set with `sproutboat secrets`");
+  list(config.secrets, "secret", "value withheld: set with `sproutboat secrets`");
   resourceList(config.d1_databases, "d1");
   resourceList(config.r2_buckets, "r2");
   resourceList(config.queues, "queue");
@@ -101,7 +101,7 @@ export function printDeployReport(
   const rows = bindingRows(config);
   console.log(bold("Bindings the handler will see"));
   if (rows.length === 0) {
-    console.log(dim("  (none — add vars / kv_namespaces / secrets / … to wrangler.jsonc)"));
+    console.log(dim("  (none: add vars / kv_namespaces / secrets / … to wrangler.jsonc)"));
   } else {
     console.log(table(["Binding", "Type", "Detail"], rows));
   }

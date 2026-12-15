@@ -53,7 +53,7 @@ export type InitIo = {
 export class InitError extends Error {}
 
 const NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])?$/;
-const NAME_ERROR = "project name must be a 3–32 character lowercase slug";
+const NAME_ERROR = "project name must be a lowercase slug of 3 to 32 characters";
 
 export function parseInitArgs(args: readonly string[]): InitOptions | { error: string } {
   const options: InitOptions = { yes: false, list: false };

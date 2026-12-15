@@ -511,7 +511,7 @@ export const GLOBAL_FLAGS: readonly GlobalFlag[] = [
 export function helpText(): string {
   const invocations = COMMANDS.map((c) => `${c.name} ${c.brief ?? c.args}`.trim());
   const width = Math.max(...invocations.map((s) => s.length));
-  const lines: string[] = [`${bold(CLI_NAME)} — ${TAGLINE}`, "", leaf("USAGE"), `  ${CLI_NAME} <command> [options]`];
+  const lines: string[] = [`${bold(CLI_NAME)}: ${TAGLINE}`, "", leaf("USAGE"), `  ${CLI_NAME} <command> [options]`];
 
   for (const group of GROUP_ORDER) {
     lines.push("", leaf(group.toUpperCase()));
