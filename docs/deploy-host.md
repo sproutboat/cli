@@ -390,6 +390,51 @@ in `secrets.env` (names only, the CLI never prints a value) and stops with
 Wrangler, `--dry-run` only warns. A `sproutboat secret put --host` is not part of
 this release.
 
+## D1 migrations
+
+```sh
+sproutboat d1 migrations list DB --host me@box
+sproutboat d1 migrations apply DB --host me@box
+```
+
+`DB` is the binding (or the `database_name`) of a `d1_databases` entry, as for `--local` and `--remote`. The command
+reads the migration files from your project (`migrations_dir`, `migrations_pattern`, `migrations_table`, with Wrangler's
+rules for which files run and in what order) and applies the pending ones to the app's database on the box, over the same
+ssh connection as `deploy --host`. The app has to be deployed first. Applied files are recorded in the `d1_migrations` table
+by name, as Wrangler does, so a project's history carries over between Cloudflare, `--local`, `--remote` and a sproutd box.
+
+```
+tasks → me@box (sproutd 2026.12.14)
+✓ pending          2 migrations
+    0002_add_priority.sql
+    0003_tags.sql
+✓ 0002_add_priority.sql applied
+✓ 0003_tags.sql    applied
+✓ migrated         2 migrations on tasks
+```
+
+What it does on the box:
+
+- sproutd has no D1 endpoint, so the SQL runs in the install's own Bun against `<state>/data/<name>/d1/<BINDING>.sqlite`.
+  A serve-only install (`--no-bun`) has no Bun and is refused, with the way out. The app is not stopped or reloaded:
+  its worker keeps its connection, the database is in WAL mode and the migration waits up to 5 s for a write lock.
+- Each file runs in one transaction together with its row in `d1_migrations`. The first file that fails is rolled back,
+  the run stops, the files before it stay applied and the exit code is 1. A migration that holds the write lock for
+  longer than the app's 5 s busy timeout makes the app's writes fail meanwhile, so split a long one.
+- If the app has never used its database, the file is created (in WAL mode) by `apply`; `list` creates nothing.
+- A database with backup capture on is refused: a write from outside the worker would be missing from the capture.
+  Migrate through the app instead.
+- A migration and a deploy of the same app take turns (they share `<apps>/<name>/.deploy.lock`).
+- A sproutd that runs a user for each app (a root install) owns the data folders as that user, and this login cannot reach
+  them. That is not supported; the command says so.
+
+In a terminal `apply` asks first; with `--yes`, or when output is piped, it goes ahead (Wrangler does the same
+in a non-interactive context). `--verbose` adds the database path, and `-q` prints only errors and the last line.
+`--host` cannot be combined with `--local`, `--remote`, `--persist-to`, `--account`, `--api-url`, `--profile` or `--env`.
+
+For a server on the machine you are on, `--sproutd-state <dir>` (the folder holding `data/`, `~/.local/share/sproutd/state`
+for a service) does the same without ssh, in the plain output of `--local`.
+
 ## TLS and domains
 
 sproutd serves plain HTTP and routes by the `Host` header: add the hostname to the

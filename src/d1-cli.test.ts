@@ -401,7 +401,8 @@ describe("remote database on a Cloud endpoint", () => {
       ]);
       const migration = cloud.d1Requests.find(
         (body) =>
-          JSON.stringify(body).includes("0002_rows.sql") && JSON.stringify(body).includes("INSERT INTO d1_migrations"),
+          JSON.stringify(body).includes("0002_rows.sql") &&
+          JSON.stringify(body).includes('INSERT INTO \\"d1_migrations\\"'),
       );
       expect(migration).toMatchObject({
         transaction: true,

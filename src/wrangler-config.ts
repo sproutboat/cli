@@ -32,6 +32,9 @@ export type WranglerExtras = {
   cpuMs?: number;
   /** Per-database `migrations_dir`, by binding. */
   migrationsDirs: Record<string, string>;
+  /** Per-database `migrations_pattern` and `migrations_table`, by binding. */
+  migrationsPatterns: Record<string, string>;
+  migrationsTables: Record<string, string>;
   /** `database_name` of each d1_databases entry, to its binding: `d1 migrations apply <database_name>` works as it does in Wrangler. */
   d1Names: Record<string, string>;
   /** `dev.port` and `dev.ip`, the defaults of `sproutboat dev`. */
@@ -421,7 +424,7 @@ export function convertWrangler(raw: Rec, options: WranglerOptions = {}): Wrangl
   const file = options.file ?? "wrangler.jsonc";
   const ctx: Ctx = { file, errors: [], warnings: new Set(), at: "" };
   const { merged: cfg, envLabel } = resolveEnvironment(raw, options.env, ctx);
-  const extras: WranglerExtras = { migrationsDirs: {}, d1Names: {} };
+  const extras: WranglerExtras = { migrationsDirs: {}, migrationsPatterns: {}, migrationsTables: {}, d1Names: {} };
   if (envLabel !== undefined) extras.env = envLabel;
 
   const under = (path: string): string => {
@@ -603,6 +606,10 @@ export function convertWrangler(raw: Rec, options: WranglerOptions = {}): Wrangl
       if (isStr(entry[idKey]) && entry[idKey] !== "") idNotes.push(`${field}.${binding}`);
       if (field === "d1_databases" && isStr(entry.migrations_dir) && entry.migrations_dir !== "")
         extras.migrationsDirs[binding] = entry.migrations_dir;
+      if (field === "d1_databases" && isStr(entry.migrations_pattern) && entry.migrations_pattern !== "")
+        extras.migrationsPatterns[binding] = entry.migrations_pattern;
+      if (field === "d1_databases" && isStr(entry.migrations_table) && entry.migrations_table !== "")
+        extras.migrationsTables[binding] = entry.migrations_table;
       if (field === "d1_databases" && isStr(entry.database_name) && entry.database_name !== "")
         extras.d1Names[entry.database_name] = binding;
       out.push(binding);
@@ -615,9 +622,16 @@ export function convertWrangler(raw: Rec, options: WranglerOptions = {}): Wrangl
   const d1_databases = stores(
     "d1_databases",
     "database_id",
-    ["database_name", "preview_database_id", "migrations_dir", "migrations_table", "database_internal_env", "remote"],
+    [
+      "database_name",
+      "preview_database_id",
+      "migrations_dir",
+      "migrations_pattern",
+      "migrations_table",
+      "database_internal_env",
+      "remote",
+    ],
     {
-      migrations_pattern: "not supported (ignored)",
       jurisdiction: "not supported (ignored)",
       remote: "remote: true is not supported; the store is local to the Cloud app",
     },

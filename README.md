@@ -243,6 +243,8 @@ On Sproutboat Cloud an app's storage is created by `deploy` from the bindings in
 (`create`, `list`, `info`, `delete`), `kv export` and `kv key` / `kv bulk` with `--remote` answer that they are not
 available on Cloud yet, and what works instead, without calling anything. Like Wrangler 4, `kv key`, `kv bulk`, `r2 object` and
 `d1 execute` act on local dev storage unless `--remote`; `d1 migrations` and `r2 object --remote` work as before.
+`d1 migrations list | apply` also take `--host user@box` (a sproutd server over ssh, see `docs/deploy-host.md`) and
+`--sproutd-state <dir>` (a sproutd state folder on this machine).
 
 Run `sproutboat` with no arguments for the grouped list.
 

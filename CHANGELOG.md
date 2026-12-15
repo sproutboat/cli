@@ -10,6 +10,14 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+### Added
+
+- `d1 migrations list | apply --host user@box` applies a project's D1 migrations to an app on a sproutd server over ssh, with the same `d1_migrations` table as `--local` and `--remote`. `--sproutd-state <dir>` does it for a state folder on this machine. See `docs/deploy-host.md`.
+
+### Changed
+
+- `d1 migrations` orders files as Wrangler does (by leading number, so `2_` runs before `10_`), reads `migrations_pattern` and `migrations_table`, skips dotfiles and folders, and stops with `No migrations present at <folder>` when the folder is missing. `apply --yes` skips the confirmation. The tracking table name is quoted, as Wrangler does.
+
 ## [0.77.0] - 2026-12-16
 
 The platform packages no longer carry Zig, so an install is about 52-57 MB smaller; the first build that needs Zig downloads it once into the cache. The Intel macOS binary is now ad-hoc signed like the Apple Silicon one. `@sproutboat/dev` is 0.1.3.
