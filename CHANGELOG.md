@@ -10,6 +10,10 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+### Changed
+
+- The update notice is no longer red, and it no longer prints on every command. A slim version line, `sproutboat 0.78.0 (update available 0.79.0)` with only the new version in green and one dim `  update: <command for how this copy was installed>` line under it, opens `login`, `init`, the first question of a command that asks one, and bare `sproutboat` (or `help`). Commands that print a report show the same notice at most once a day per machine. `kv`, `d1`, `r2`, `queues`, `tail`, `run`, `dev`, `complete`, `--json`, `-q` and piped runs print nothing extra. It goes to stderr (top-level help: stdout) with `process.stderr.write`, so Bun no longer paints it red. `--version` prints this line on stderr when stderr is a terminal and `sproutboat 0.78.0` on stdout as before. The control-plane skew message ends with the same `update:` line instead of always saying `bun add -g`.
+
 ## [0.77.1] - 2026-12-15
 
 A first `sproutboat build` on a new machine works again: 0.76.0 and 0.77.0 failed with `no uSockets.a` until another kind of build had run once. `@sproutboat/dev` is 0.1.4.
