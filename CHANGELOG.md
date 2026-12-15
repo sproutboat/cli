@@ -17,6 +17,7 @@ maintained going forward by the `release` skill.
 ### Changed
 
 - `d1 migrations` orders files as Wrangler does (by leading number, so `2_` runs before `10_`), reads `migrations_pattern` and `migrations_table`, skips dotfiles and folders, and stops with `No migrations present at <folder>` when the folder is missing. `apply --yes` skips the confirmation. The tracking table name is quoted, as Wrangler does.
+- `sproutboat build` prints `… first build      downloading the toolchain` once when it downloads Zig on first use, hidden by `-q`, with the URL, size and cache path under `--verbose`; nothing is printed when the archive is already cached.
 
 ## [0.77.0] - 2026-12-16
 

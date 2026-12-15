@@ -17,8 +17,8 @@ describe("the first standalone build and its Zig", () => {
   });
   afterEach(() => rm(root, { recursive: true, force: true }));
 
-  const build = async (zigUrl: string) => {
-    const child = Bun.spawn([process.execPath, main, "build", "--standalone"], {
+  const build = async (zigUrl: string, extra: string[] = [], command = ["build", "--standalone"]) => {
+    const child = Bun.spawn([process.execPath, main, ...command, ...extra], {
       cwd: join(root, "app"),
       env: {
         ...process.env,
@@ -46,12 +46,45 @@ describe("the first standalone build and its Zig", () => {
     const run = await build("http://127.0.0.1:1/zig.tar.xz");
     expect(run.code).toBe(1);
     expect(run.stdout.split("… first build      downloading the toolchain")).toHaveLength(2);
+    expect(run.stdout).not.toContain("about 55 MB");
+    expect(run.stdout).not.toContain("http://127.0.0.1:1/zig.tar.xz");
+    expect(run.stdout).not.toContain(join(root, "cache"));
     expect(run.stderr).toContain("could not download pinned Zig");
     expect(run.stderr).toContain("Retry with a network connection");
     expect(run.stderr).toContain(join(root, "cache", `zig-archive-0.16.0-${hostKey}.tar.xz`));
     expect(run.stderr).toContain("SPROUTBOAT_ZIG_URL");
     expect(run.stderr).toContain("SPROUTBOAT_ZIG to a Zig 0.16.0 binary");
     expect(existsSync(join(root, "cache")) ? readdirSync(join(root, "cache")) : []).toEqual([]);
+  }, 30_000);
+
+  test("the default target prints the same first-build line once too", async () => {
+    const run = await build("http://127.0.0.1:1/zig.tar.xz", [], ["build"]);
+    expect(run.code).toBe(1);
+    expect(run.stdout.split("… first build      downloading the toolchain")).toHaveLength(2);
+  }, 30_000);
+
+  test("-q hides the first-build line, keeping the error", async () => {
+    const run = await build("http://127.0.0.1:1/zig.tar.xz", ["-q"]);
+    expect(run.code).toBe(1);
+    expect(run.stdout).not.toContain("first build");
+    expect(run.stdout).not.toContain("downloading the toolchain");
+    expect(run.stderr).toContain("could not download pinned Zig");
+  }, 30_000);
+
+  test("--verbose adds the URL, size and cache path under the first-build line", async () => {
+    const zigUrl = "http://127.0.0.1:1/zig.tar.xz";
+    const run = await build(zigUrl, ["--verbose"]);
+    expect(run.code).toBe(1);
+    expect(run.stdout.split("… first build      downloading the toolchain")).toHaveLength(2);
+    expect(run.stdout).toContain(zigUrl);
+    expect(run.stdout).toContain("about 55 MB");
+    expect(run.stdout).toContain(join(root, "cache"));
+  }, 30_000);
+
+  test("--verbose and -q cannot be used together", async () => {
+    const run = await build("http://127.0.0.1:1/zig.tar.xz", ["--verbose", "-q"]);
+    expect(run.code).toBe(2);
+    expect(run.stderr).toContain("--verbose and -q cannot be used together");
   }, 30_000);
 
   test("a download that does not match the pinned SHA-256 is refused", async () => {
