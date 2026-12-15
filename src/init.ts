@@ -50,7 +50,14 @@ export type InitIo = {
   close?(): void;
 };
 
-export class InitError extends Error {}
+export class InitError extends Error {
+  constructor(
+    message: string,
+    readonly next?: string,
+  ) {
+    super(message);
+  }
+}
 
 const NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])?$/;
 const NAME_ERROR = "project name must be a lowercase slug of 3 to 32 characters";
@@ -154,7 +161,8 @@ async function scaffold(options: InitOptions, io: InitIo): Promise<void> {
   // Check every target before writing any: `name` can collide with an unrelated existing directory, and a write
   // failing partway through would leave a half-scaffolded project behind.
   for (const file of files)
-    if (existsSync(join(directory, file.path))) throw new InitError(`${shown} already contains ${file.path}`);
+    if (existsSync(join(directory, file.path)))
+      throw new InitError(`${shown} already contains ${file.path}`, "sproutboat init <another-name>");
 
   // The hello starter merges into an existing package.json (and keeps an existing .gitignore); plan that before
   // writing anything, so an unreadable one stops init instead of half-scaffolding.

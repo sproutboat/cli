@@ -238,8 +238,10 @@ describe("versions and rollback on the Cloud", () => {
       ]) {
         const run = await cli(dir, args, env(cloud.url));
         expect(run.code, args.join(" ")).toBe(1);
-        expect(run.stderr).toContain(`${args[0]} is not available on Sproutboat Cloud yet`);
-        expect(run.stderr).toContain("sproutboat deployments list");
+        expect(run.stderr).toContain(`✗ ${args[0]} is not available on Sproutboat Cloud\n`);
+        expect(run.stderr).toContain(
+          args[0] === "rollback" ? "next: sproutboat deploy\n" : "next: sproutboat deployments list\n",
+        );
       }
       expect(cloud.calls.slice(before).filter((c) => /versions|rollback|activate|deployments/.test(c.path))).toEqual(
         [],
