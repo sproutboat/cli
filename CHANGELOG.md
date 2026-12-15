@@ -13,6 +13,8 @@ maintained going forward by the `release` skill.
 ### Changed
 
 - The update notice is no longer red, and it no longer prints on every command. A slim version line, `sproutboat 0.78.0 (update available 0.79.0)` with only the new version in green and one dim `  update: <command for how this copy was installed>` line under it, opens `login`, `init`, the first question of a command that asks one, and bare `sproutboat` (or `help`). Commands that print a report show the same notice at most once a day per machine. `kv`, `d1`, `r2`, `queues`, `tail`, `run`, `dev`, `complete`, `--json`, `-q` and piped runs print nothing extra. It goes to stderr (top-level help: stdout) with `process.stderr.write`, so Bun no longer paints it red. `--version` prints this line on stderr when stderr is a terminal and `sproutboat 0.78.0` on stdout as before. The control-plane skew message ends with the same `update:` line instead of always saying `bun add -g`.
+- No em or en dash is printed any more: `check passed: <name>`, `host build: runs here, not deployable`, `watching for changes, ctrl-c to stop`, the binding table, the command list title (`sproutboat: Build and deploy ...`), the project name error (`must be a lowercase slug of 3 to 32 characters`) and a few errors in `@sproutboat/dev` 0.1.5.
+- Warnings and errors are written to stderr with `process.stderr.write`, not `console.error`, so Bun no longer paints a whole line red on a terminal; only the `✗` mark is red.
 
 ## [0.77.1] - 2026-12-15
 

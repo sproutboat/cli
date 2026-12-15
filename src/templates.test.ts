@@ -288,7 +288,7 @@ describe("init --template", () => {
     const failure = await runInit(options({ name: "Bad_Name", template: "jobs" }), fakeIo(tmp())).catch(
       (error) => error,
     );
-    expect(failure.message).toBe("project name must be a 3–32 character lowercase slug");
+    expect(failure.message).toBe("project name must be a lowercase slug of 3 to 32 characters");
   });
 });
 

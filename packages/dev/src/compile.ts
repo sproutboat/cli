@@ -155,7 +155,7 @@ export async function loadPrelude(transport: Transport = "broker"): Promise<stri
     : await Promise.all([readFile(preludePath, "utf8"), readFile(transportPath(transport), "utf8")]);
   if (!core.includes(TRANSPORT_MARKER)) {
     throw new Error(
-      "prelude is missing its transport marker — @sproutboat/runtime/src/native-fetch-prelude.js changed shape",
+      "prelude is missing its transport marker: @sproutboat/runtime/src/native-fetch-prelude.js changed shape",
     );
   }
   return core.replace(TRANSPORT_MARKER, chosen);

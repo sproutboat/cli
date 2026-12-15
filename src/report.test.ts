@@ -67,6 +67,6 @@ test("deploy report: no bindings -> hint, not a table", () => {
   const out = capture(() =>
     printDeployReport({ name: "h", main: "s", compatibility_date: "2026-08-26" }, manifest, new Uint8Array(10), 10),
   );
-  expect(out).toContain("(none — add vars");
+  expect(out).toContain("(none: add vars");
   expect(out).not.toContain("env.");
 });

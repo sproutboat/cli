@@ -212,6 +212,7 @@ import {
 import { bannerLines, bannerPlan, createBanner, type Banner, type BannerPlan } from "./banner";
 import { markNoticeShown, noticeShownAt, outdatedVersion, updateHint } from "./update-check";
 import { amber, bold, colorEnabled, colorWanted, dim, leaf, ok, rose } from "./style";
+import { writeErr } from "./output";
 import { InitError, parseInitArgs, runInit, terminalInitIo } from "./init";
 import { pathToFileURL } from "node:url";
 import { constants as osConstants } from "node:os";
@@ -293,14 +294,14 @@ async function printTarget(target: Target): Promise<void> {
 }
 
 function fail(message: string): never {
-  console.error(`${rose("✗")} ${message}`);
+  writeErr(`${rose("✗")} ${message}`);
   process.exit(1);
 }
 
 /** The command was invoked wrong (missing or unknown arg). Exit 2, the getopt convention, so scripts can tell it from a
  * failure. `usage` is the grammar line without the `usage: ` prefix. */
 function usageError(what: string, usage: string, exitCode = 2): never {
-  console.error(`${rose("✗")} ${what}\n  ${dim(`usage: sproutboat ${usage}`)}`);
+  writeErr(`${rose("✗")} ${what}\n  ${dim(`usage: sproutboat ${usage}`)}`);
   process.exit(exitCode);
 }
 
@@ -375,7 +376,7 @@ async function readProjectConfig(directory?: string) {
     });
     if (!noticed.has("redirect")) {
       noticed.add("redirect");
-      console.warn(dim(`using ${redirect.display}, the config your build generated (.wrangler/deploy/config.json)`));
+      writeErr(dim(`using ${redirect.display}, the config your build generated (.wrangler/deploy/config.json)`));
     }
   }
   if (!loaded.ok) fail(loaded.errors.join("\n"));
@@ -387,7 +388,7 @@ async function readProjectConfig(directory?: string) {
   const say = (key: string, line: string) => {
     if (noticed.has(key)) return;
     noticed.add(key);
-    console.warn(amber(line));
+    writeErr(amber(line));
   };
   for (const warning of loaded.warnings) say(warning, `! ${warning}`);
   if (loaded.dialect === "legacy")
@@ -493,7 +494,7 @@ async function readProject(directory?: string) {
     if (legacy !== undefined) {
       if (legacyEnvPolicy === "refuse") fail(legacyHandlerRefusal(legacy, project.configFile).join("\n"));
       noticed.add("legacy-handler");
-      for (const line of legacyHandlerWarning(legacy, project.configFile)) console.warn(amber(line));
+      for (const line of legacyHandlerWarning(legacy, project.configFile)) writeErr(amber(line));
     }
   }
   return { ...project, sourcePath, source, bundle };
@@ -522,7 +523,7 @@ async function init(args: string[]) {
 async function check(args: string[]) {
   refuseLegacyEnv(args);
   const project = await readProject(args.find((arg) => !arg.startsWith("-")));
-  console.log(ok(`check passed — ${project.config.name} (${entryLabel(project.config)}, native-fetch)`));
+  console.log(ok(`check passed: ${project.config.name} (${entryLabel(project.config)}, native-fetch)`));
   for (const line of describeDate(project.declaredDate)) console.log(dim(line));
 }
 
@@ -543,7 +544,7 @@ async function types(args: string[]) {
       console.log(ok(`types at ${shown} are up to date`));
       return;
     }
-    console.error(
+    writeErr(
       `${rose("✗")} ${state === "missing" ? `${shown} does not exist` : `${shown} is out of date`}. Run \`sproutboat types\` to write it.`,
     );
     process.exit(1);
@@ -579,7 +580,7 @@ async function build(directory?: string, target: BuildTarget = "linux-x86_64") {
   console.log(ok(`built ${project.config.name}`));
   console.log(dim(`  compile  ${artifact.compileMs} ms · binary cache ${artifact.compileCache}`));
   if (target === "host")
-    console.log(dim("  host build — runs here, not deployable; drop --target host to build for a box"));
+    console.log(dim("  host build: runs here, not deployable; drop --target host to build for a box"));
   console.log(artifact.artifactDir);
   return { project, artifact };
 }
@@ -704,7 +705,7 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
   const stop = (code: 1 | 2, messages: string[], head = messages[0]!, details = messages.slice(1)): never => {
     if (sink?.callerPrints) throw new BuildFailed(head, details, code);
     if (code === 2) {
-      for (const message of messages) console.error(`${rose("✗")} ${message}`);
+      for (const message of messages) writeErr(`${rose("✗")} ${message}`);
       process.exit(2);
     }
     return fail(messages.join("\n"));
@@ -913,7 +914,7 @@ async function emitStandaloneUnit(
       { forCloud: true },
     );
     const warning = unit.assetBake && assetBakeWarning(unit.assetBake);
-    if (warning) console.warn(amber(`! ${warning}`));
+    if (warning) writeErr(amber(`! ${warning}`));
     return unit;
   } catch (error) {
     if (options.throwing === true) throw error;
@@ -1025,7 +1026,7 @@ async function run(args: string[]) {
       fail(error.message);
     throw error;
   }
-  for (const warning of plan.warnings) console.warn(amber(`! ${warning}`));
+  for (const warning of plan.warnings) writeErr(amber(`! ${warning}`));
   for (const line of plan.summary) console.log(dim(line));
   if (result.args.check) {
     console.log(ok(`ready to launch ${basename(plan.binary)} (not started: --check)`));
@@ -1070,7 +1071,7 @@ async function logout(args: string[]) {
   }
   console.log(ok(`forgot the credential for ${apiUrl}`));
   if (result.activeApiUrl === undefined)
-    console.log(dim("no active endpoint remains — the next command falls through to the default"));
+    console.log(dim("no active endpoint remains: the next command falls through to the default"));
 }
 
 async function profile(args: string[]) {
@@ -1286,7 +1287,7 @@ function openInBrowser(url: string): boolean {
 function terminalIo(): CloudIo {
   return {
     log: (line) => console.log(line),
-    warn: (line) => console.warn(amber(line)),
+    warn: (line) => writeErr(amber(line)),
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
     openUrl: openInBrowser,
     sleep: (ms) => Bun.sleep(ms),
@@ -1355,7 +1356,7 @@ async function prepareOut(args: string[], outDir: string) {
     cloudBindings = mapCloudBindings(cfg, services.length);
     checkDurableObjectExports(cfg, project.directory);
   });
-  for (const warning of cloudBindings.warnings) console.warn(amber(`! ${warning}`));
+  for (const warning of cloudBindings.warnings) writeErr(amber(`! ${warning}`));
   const assets = cfg.assets ? await guard(async () => buildAssetBundle(project.directory, cfg.assets!)) : undefined;
   const { generatedPath, assetBake } = await emitStandaloneUnit(directory);
   writePrepareOut({
@@ -1645,7 +1646,7 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
       await printResult(result);
     } catch (error) {
       if (error instanceof Interrupted) {
-        console.error(error.message);
+        writeErr(error.message);
         process.exit(130);
       }
       throw error;
@@ -1737,9 +1738,7 @@ async function deployments(args: string[]) {
         view = await tailBuild(credentials, id!, terminalIo(), controller.signal);
       } catch (error) {
         if (detached || error instanceof Interrupted) {
-          console.error(
-            `detached: the deployment keeps running; \`sproutboat deployments tail ${id}\` follows it again`,
-          );
+          writeErr(`detached: the deployment keeps running; \`sproutboat deployments tail ${id}\` follows it again`);
           process.exit(130);
         }
         throw error;
@@ -1782,7 +1781,7 @@ async function hostCommand(command: "deploy" | "rollback", args: string[]) {
   if (refusal) fail(refusal);
   const io = createHostIo(
     { verbosity: parsed.verbosity, color: colorEnabled },
-    { out: (line) => console.log(line), err: (line) => console.error(line) },
+    { out: (line) => console.log(line), err: (line) => writeErr(line) },
   );
   let transport: Awaited<ReturnType<typeof openSsh>> | undefined;
   try {
@@ -1790,7 +1789,7 @@ async function hostCommand(command: "deploy" | "rollback", args: string[]) {
     const box = sshBox(transport);
     const interrupted = async () => {
       await transport?.close();
-      console.error(
+      writeErr(
         `${rose("✗")} interrupted: a release that was already linked may be live; \`sproutboat rollback --host ${parsed.host}\` goes back`,
       );
       process.exit(130);
@@ -1968,7 +1967,7 @@ async function cloudTail(parsed: TailArgs, targetUrl: string) {
     const recent = await recentCloudLogs(credentials, app, parsed.linesSet ? parsed.lines : DEFAULT_RECENT_LINES);
     if (parsed.format === "json") console.log(JSON.stringify(recent));
     else if (recent.lines.length) console.log(withTimes(recent.lines, recent.times).join("\n"));
-    else console.error(dim("nothing: the host holds no output for this app"));
+    else writeErr(dim("nothing: the host holds no output for this app"));
     return;
   }
   // Ctrl-C (or a terminated pipe reader) ends the stream and exits 0.
@@ -2086,7 +2085,7 @@ async function bulkSecrets(positional: string[], flags: ReturnType<typeof takeFl
     plan = parseBulkSecrets(text, file ?? "stdin");
   });
   const bulk = plan!;
-  for (const warning of bulk.warnings) console.warn(amber(`! ${warning}`));
+  for (const warning of bulk.warnings) writeErr(amber(`! ${warning}`));
   const sets = Object.keys(bulk.set).length;
   const summary = `${sets} set, ${bulk.delete.length} deleted`;
   const { apiUrl: targetUrl } = await resolveApiUrl();
@@ -2095,9 +2094,9 @@ async function bulkSecrets(positional: string[], flags: ReturnType<typeof takeFl
   await requireCloud(targetUrl);
   await guard(async () => {
     const credentials = await cloudCredentials(targetUrl, flags["--account"] ?? project.account);
-    for (const warning of shortSecretWarnings(bulk.set)) console.warn(amber(`! ${warning}`));
+    for (const warning of shortSecretWarnings(bulk.set)) writeErr(amber(`! ${warning}`));
     const { generation, warnings } = await patchCloudSecrets(credentials, app, bulk);
-    for (const line of secretWarningLines(warnings)) console.warn(amber(`! ${line}`));
+    for (const line of secretWarningLines(warnings)) writeErr(amber(`! ${line}`));
     await finishCloudSecretChange({ credentials, app, generation, noDeploy, what: `${summary} on ${app}` });
   });
 }
@@ -2163,9 +2162,9 @@ async function cloudSecrets(
   }
   const value = inlineValue ?? (await Bun.stdin.text()).replace(/\r?\n$/, "");
   if (!value) fail("no value: pipe it on stdin, or pass --value <value>");
-  for (const warning of shortSecretWarnings({ [name!]: value })) console.warn(amber(`! ${warning}`));
+  for (const warning of shortSecretWarnings({ [name!]: value })) writeErr(amber(`! ${warning}`));
   const { generation, warnings } = await putCloudSecret(credentials, app, name!, value);
-  for (const line of secretWarningLines(warnings)) console.warn(amber(`! ${line}`));
+  for (const line of secretWarningLines(warnings)) writeErr(amber(`! ${line}`));
   await finishCloudSecretChange({ credentials, app, generation, noDeploy, what: `set ${name} on ${app}` });
 }
 
@@ -2311,7 +2310,7 @@ async function d1Contents(args: string[]) {
           confirm: confirmOnTerminal,
         },
         { verbosity: flags.verbose ? "verbose" : flags.quiet ? "quiet" : "normal", color: colorEnabled },
-        { out: (line) => console.log(line), err: (line) => console.error(line) },
+        { out: (line) => console.log(line), err: (line) => writeErr(line) },
       );
       if (code !== 0) process.exitCode = code;
       return;
@@ -2480,7 +2479,7 @@ async function kvContentsLocal(route: KvContents): Promise<void> {
   const io: KvIo = {
     write: (bytes) => void process.stdout.write(bytes),
     log: (line) => console.log(line),
-    warn: (line) => console.error(line),
+    warn: (line) => writeErr(line),
     readFile: (path) => readFile(resolve(path)),
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
     confirm: confirmOnTerminal,
@@ -2577,7 +2576,7 @@ async function help(): Promise<never> {
 }
 
 function usage(): never {
-  console.error(`${rose("✗")} unknown command "${command}"\n  ${dim("run `sproutboat` for the list of commands")}`);
+  writeErr(`${rose("✗")} unknown command "${command}"\n  ${dim("run `sproutboat` for the list of commands")}`);
   process.exit(2);
 }
 

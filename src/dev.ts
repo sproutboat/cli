@@ -15,13 +15,14 @@ import { type Bindings } from "./broker";
 import { jsonObject, parseJsonValue } from "./json";
 import { resolveDevVars } from "./env-file";
 import { amber, dim, leaf, ok } from "./style";
+import { writeErr } from "./output";
 import { isBindingName, type SproutboatConfig } from "./config";
 
 export { tcpReady, type Running };
 
 const printLog: DevLog = (event) => {
-  if (event.kind === "error") console.error(amber(event.message));
-  else if (event.kind === "warn") console.warn(event.message);
+  if (event.kind === "error") writeErr(amber(event.message));
+  else if (event.kind === "warn") writeErr(event.message);
   else if (event.kind === "info") console.log(event.message);
 };
 
@@ -73,7 +74,7 @@ export async function devSecrets(
     required: input.requiredSecrets,
     varNames: Object.keys(input.config.vars ?? {}),
   });
-  for (const warning of resolved.warnings) console.warn(amber(`! ${warning}`));
+  for (const warning of resolved.warnings) writeErr(amber(`! ${warning}`));
   return resolved.values;
 }
 
@@ -162,7 +163,7 @@ export async function runDev(input: DevInput): Promise<void> {
     log: printLog,
   });
   console.log(ok(`${input.config.name} running on ${leaf(`http://${input.host ?? "127.0.0.1"}:${input.port}`)}`));
-  if (input.watch) console.log(dim("  watching for changes — ctrl-c to stop"));
+  if (input.watch) console.log(dim("  watching for changes, ctrl-c to stop"));
 
   let watchers: FSWatcher[] = [];
   let shuttingDown = false;
@@ -250,7 +251,7 @@ export async function runDev(input: DevInput): Promise<void> {
           } catch (cause) {
             // Keep the last good build serving; a typo should not take the
             // server down mid-edit.
-            console.error(
+            writeErr(
               amber(
                 `  rebuild failed, still serving the previous build:\n  ${cause instanceof Error ? cause.message : String(cause)}`,
               ),

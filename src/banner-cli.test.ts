@@ -110,7 +110,7 @@ describe("bare sproutboat", () => {
 
   test("piped, the help is the same text without a version line", async () => {
     const { stdout, stderr } = await piped([]);
-    expect(stdout.startsWith("sproutboat — ")).toBe(true);
+    expect(stdout.startsWith("sproutboat: ")).toBe(true);
     expect(stderr).toBe("");
   });
 });
