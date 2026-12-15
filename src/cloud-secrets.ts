@@ -5,8 +5,9 @@
 import { BINDING_NAME } from "./config";
 import { EnvFileError, parseDotenv } from "./env-file";
 import { readFile } from "node:fs/promises";
-import { CloudError } from "./cloud";
+import { CloudError, KeyRefusedError } from "./cloud";
 import { makeCall, type CloudCredentials } from "./cloud-deploy";
+import { messageFailure, type Failure } from "./failure";
 import { isSafeInteger, isString, jsonObject, parseJsonValue, type JsonObject } from "./json";
 
 export const SECRET_NAME_RE = BINDING_NAME;
@@ -16,6 +17,26 @@ const PERMISSION = { list: "secret:list", write: "secret:write" } as const satis
 
 const notDeployed = (project: string) =>
   `${project} is not deployed yet, so it has nowhere to keep secrets: run \`sproutboat deploy\` first, or pass them on the first deploy with --secrets-file <file>`;
+
+export function secretsPermissionFailure(permission: string): Failure {
+  return {
+    what: `this key lacks the ${permission} permission`,
+    why: "ask a team Owner or Admin, or use a key that has it",
+    next: "sproutboat whoami",
+  };
+}
+
+export function secretsNotDeployedFailure(project: string): Failure {
+  return {
+    what: `${project} is not deployed yet, so it has nowhere to keep secrets`,
+    why: "to set them on the first deploy, pass --secrets-file <file>",
+    next: "sproutboat deploy",
+  };
+}
+
+export function secretNotFoundFailure(project: string, name: string): Failure {
+  return { what: `${project} has no secret named ${name}`, next: "sproutboat secrets list" };
+}
 
 async function secretCall(
   credentials: CloudCredentials,
@@ -28,12 +49,16 @@ async function secretCall(
   if (result.status === 403)
     throw new CloudError(
       `this key lacks the ${PERMISSION[action]} permission; ask a team Owner or Admin, or use a key that has it (see \`sproutboat whoami\` for this key's access)`,
+      secretsPermissionFailure(PERMISSION[action]),
     );
   if (result.status === 404) {
     const error = result.body?.error;
     if (missingSecret !== undefined && isString(error) && error !== "no such app")
-      throw new CloudError(`${project} has no secret named ${missingSecret}`);
-    throw new CloudError(notDeployed(project));
+      throw new CloudError(
+        `${project} has no secret named ${missingSecret}`,
+        secretNotFoundFailure(project, missingSecret),
+      );
+    throw new CloudError(notDeployed(project), secretsNotDeployedFailure(project));
   }
   return result;
 }
@@ -61,6 +86,7 @@ export async function storedSecretNames(
       exists: true,
     };
   } catch (error) {
+    if (error instanceof KeyRefusedError) throw error;
     return {
       names: [],
       warning: `could not list the app's stored secrets (${error instanceof Error ? error.message : String(error)}); only the declared ones are bound`,
@@ -172,26 +198,39 @@ export async function readSecretsFile(path: string): Promise<{ values: Record<st
   }
   if (json !== undefined) {
     const object = jsonObject(json);
-    if (!object)
-      throw new CloudError(`The contents of "${path}" is not valid. It should be a JSON object of string values.`);
+    if (!object) {
+      const message = `The contents of "${path}" is not valid. It should be a JSON object of string values.`;
+      throw new CloudError(message, messageFailure(message));
+    }
     for (const [key, value] of Object.entries(object)) {
       if (value === null) continue;
-      if (!isString(value))
-        throw new CloudError(`${path}: the value of ${key} is not a string (null leaves a name out)`);
+      if (!isString(value)) {
+        const message = `${path}: the value of ${key} is not a string (null leaves a name out)`;
+        const failure: Failure = {
+          what: `the value of ${key} is not a string (null leaves a name out), in ${path}`,
+        };
+        throw new CloudError(message, failure);
+      }
       entries.push({ key, value });
     }
   } else {
     const parsed = parseDotenv(text, path);
-    if (parsed.entries.length === 0) throw new CloudError(`The contents of "${path}" is not valid.`);
+    if (parsed.entries.length === 0) {
+      const message = `The contents of "${path}" is not valid.`;
+      throw new CloudError(message, messageFailure(message));
+    }
     warnings.push(...parsed.warnings);
     entries.push(...parsed.entries);
   }
   const values: Record<string, string> = {};
   const bad = entries.filter((entry) => !SECRET_NAME_RE.test(entry.key)).map((entry) => entry.key);
-  if (bad.length > 0)
-    throw new CloudError(
-      `${path}: secret names must be JavaScript identifiers (letters, digits, _); not valid: ${bad.join(", ")}`,
-    );
+  if (bad.length > 0) {
+    const message = `${path}: secret names must be JavaScript identifiers (letters, digits, _); not valid: ${bad.join(", ")}`;
+    const failure: Failure = {
+      what: `secret names must be JavaScript identifiers (letters, digits, _); not valid: ${bad.join(", ")}, in ${path}`,
+    };
+    throw new CloudError(message, failure);
+  }
   for (const entry of entries) values[entry.key] = entry.value;
   return { values, warnings };
 }

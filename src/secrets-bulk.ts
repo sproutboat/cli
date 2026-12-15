@@ -6,11 +6,14 @@
 import { CloudError } from "./cloud";
 import { SECRET_NAME_RE } from "./cloud-secrets";
 import { parseDotenv } from "./env-file";
+import { messageFailure } from "./failure";
 import { isString, jsonObject, parseJsonValue } from "./json";
 
 export const BULK_MAX = 100;
 
 export type BulkPlan = { set: Record<string, string>; delete: string[]; warnings: string[] };
+
+const bulkError = (message: string) => new CloudError(message, messageFailure(message));
 
 export function parseBulkSecrets(text: string, label: string): BulkPlan {
   const set: Record<string, string> = {};
@@ -22,14 +25,14 @@ export function parseBulkSecrets(text: string, label: string): BulkPlan {
     try {
       parsed = jsonObject(parseJsonValue(text));
     } catch {
-      throw new CloudError(`${label}: not valid JSON; expected {"NAME": "value", "OTHER": null}`);
+      throw bulkError(`${label}: not valid JSON; expected {"NAME": "value", "OTHER": null}`);
     }
-    if (!parsed) throw new CloudError(`${label}: expected a JSON object of NAME: value`);
+    if (!parsed) throw bulkError(`${label}: expected a JSON object of NAME: value`);
     for (const [name, value] of Object.entries(parsed)) {
       if (!SECRET_NAME_RE.test(name)) bad.push(name);
       else if (value === null) remove.push(name);
       else if (isString(value) && value !== "") set[name] = value;
-      else throw new CloudError(`${label}: the value of ${name} must be a non-empty string, or null to delete it`);
+      else throw bulkError(`${label}: the value of ${name} must be a non-empty string, or null to delete it`);
     }
   } else {
     const env = parseDotenv(text, label);
@@ -43,11 +46,11 @@ export function parseBulkSecrets(text: string, label: string): BulkPlan {
     if (empty.length > 0) warnings.push(`${label}: not sent, empty value: ${empty.join(", ")}`);
   }
   if (bad.length > 0)
-    throw new CloudError(
+    throw bulkError(
       `${label}: secret names must be JavaScript identifiers (letters, digits, _); not valid: ${bad.join(", ")}`,
     );
   const total = Object.keys(set).length + remove.length;
-  if (total === 0) throw new CloudError(`${label}: no secrets to set or delete`);
-  if (total > BULK_MAX) throw new CloudError(`${label}: ${total} entries; at most ${BULK_MAX} per command`);
+  if (total === 0) throw bulkError(`${label}: no secrets to set or delete`);
+  if (total > BULK_MAX) throw bulkError(`${label}: ${total} entries; at most ${BULK_MAX} per command`);
   return { set, delete: remove, warnings };
 }

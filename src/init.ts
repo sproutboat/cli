@@ -131,7 +131,7 @@ async function scaffold(options: InitOptions, io: InitIo): Promise<void> {
 
   let template = options.template;
   if (template !== undefined && !isTemplate(template))
-    throw new InitError(`unknown template "${template}". Templates:\n${templateListing()}`);
+    throw new InitError(`unknown template "${template}"`, "sproutboat init --list-templates");
   if (template === undefined)
     template = asking
       ? await io.choose(

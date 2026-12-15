@@ -1,6 +1,7 @@
 /** Sproutboat Cloud sessions: endpoint detection, the device-code login (RFC 8628), whoami, logout and the team a command
  * acts for. Nothing here exits the process or reads the terminal, so tests drive it with an injected `CloudIo`. */
 import type { CloudOutput } from "./cloud-output";
+import { refusedEnvKey, type Failure } from "./failure";
 import { isSafeInteger, isString, jsonObject, parseJsonValue, type JsonObject } from "./json";
 import { addressesTried, fetchMulti } from "./multi-fetch";
 import { requiredSecretsMessage } from "./required-secrets";
@@ -18,7 +19,15 @@ export const DEFAULT_API_URL = "https://dash.sproutboat.com";
 export const CLI_CLIENT_ID = "sproutboat-cli";
 const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 
-export class CloudError extends Error {}
+export class CloudError extends Error {
+  /** The shared failure shape for this error, when the command should print what, why and next instead of the message. */
+  readonly failure?: Failure;
+
+  constructor(message: string, failure?: Failure) {
+    super(message);
+    this.failure = failure;
+  }
+}
 
 /** The Cloud refused the key (401): revoked or expired. The caller can print the shared refusedKey failure. */
 export class KeyRefusedError extends CloudError {}
@@ -289,6 +298,14 @@ export type SessionOptions = {
 
 export type StoredLogin = { slug: string; team: StoredTeam };
 
+function endpointHost(apiUrl: string): string {
+  try {
+    return new URL(apiUrl).host;
+  } catch {
+    return apiUrl;
+  }
+}
+
 /**
  * The credential and team a Cloud command acts for. The environment key always wins (CI); its team is the key's
  * own. Otherwise the stored teams: the requested one, the only one, or a choice when there are several.
@@ -299,7 +316,14 @@ export async function resolveSession(options: SessionOptions): Promise<CloudSess
   const requested = options.account ?? (env.SPROUTBOAT_ACCOUNT || undefined);
   const fromEnv = envToken(env);
   if (fromEnv) {
-    const who = await fetchWhoami(apiUrl, fromEnv.token, true);
+    let who: Whoami;
+    try {
+      who = await fetchWhoami(apiUrl, fromEnv.token, true);
+    } catch (error) {
+      if (error instanceof KeyRefusedError)
+        throw new KeyRefusedError(error.message, refusedEnvKey(fromEnv.source, endpointHost(apiUrl)));
+      throw error;
+    }
     if (requested && requested !== who.slug)
       throw new CloudError(
         `${fromEnv.source} belongs to the team "${who.slug}", but the account is "${requested}"; use a key from that team`,
@@ -340,7 +364,18 @@ export async function resolveSession(options: SessionOptions): Promise<CloudSess
 /** A profile written by `login --token` before the team was known has no teams: ask the Cloud which one it is. */
 async function teamsOf(apiUrl: string, profile: Profile): Promise<Record<string, StoredTeam>> {
   if (Object.keys(profile.teams).length > 0) return profile.teams;
-  const who = await fetchWhoami(apiUrl, profile.token, false);
+  let who: Whoami;
+  try {
+    who = await fetchWhoami(apiUrl, profile.token, false);
+  } catch (error) {
+    if (error instanceof KeyRefusedError)
+      throw new KeyRefusedError(error.message, {
+        what: `the stored key was refused by ${endpointHost(apiUrl)}`,
+        why: "it was revoked or has expired",
+        next: "sproutboat login",
+      });
+    throw error;
+  }
   return {
     [who.slug]: {
       token: profile.token,

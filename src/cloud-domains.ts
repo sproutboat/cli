@@ -5,6 +5,7 @@
  */
 import { CloudError } from "./cloud";
 import { makeCall, type CloudCredentials } from "./cloud-deploy";
+import type { Failure } from "./failure";
 import { isSafeInteger, isString, jsonObject, type JsonObject, type JsonValue } from "./json";
 
 /** Names under this zone belong to the platform: `<project>.<team>.sproutboat.app` is every app's own route. */
@@ -16,7 +17,10 @@ export type CloudRoutes = { routes: CloudRoute[]; applied: boolean | undefined; 
 export async function listCloudRoutes(credentials: CloudCredentials, project: string): Promise<CloudRoutes> {
   const result = await makeCall(credentials)({ method: "GET", path: `/v1/apps/${project}`, ok: [404] });
   if (result.status === 404)
-    throw new CloudError(`${project} is not deployed yet, so it has no routes: run \`sproutboat deploy\` first`);
+    throw new CloudError(
+      `${project} is not deployed yet, so it has no routes: run \`sproutboat deploy\` first`,
+      routesNotDeployedFailure(project),
+    );
   const hosts = jsonObject(result.body?.spec ?? null)?.hosts;
   const routes = (Array.isArray(hosts) ? hosts.filter(isString) : []).map((route) => ({
     route,
@@ -97,9 +101,40 @@ export function describeClaims(claims: DomainClaim[]): string[] {
   return lines;
 }
 
+export function routesNotDeployedFailure(project: string): Failure {
+  return { what: `${project} is not deployed yet, so it has no routes`, next: "sproutboat deploy" };
+}
+
+export function domainRefusedFailure(body: JsonObject | undefined, status: number): Failure {
+  return { what: errorLine(body, status) };
+}
+
+export function domainNotAddedFailure(host: string): Failure {
+  return { what: `${host} is not added yet`, next: `sproutboat domains add ${host}` };
+}
+
+export function domainVerifyFailure(
+  host: string,
+  body: JsonObject | undefined,
+  status: number,
+  expected: { type: string; name: string; value: string } | undefined,
+): Failure {
+  const failure: Failure = { what: errorLine(body, status) };
+  if (expected !== undefined) {
+    failure.why = `Expected: ${expected.type}  ${expected.name}  "${expected.value}" · DNS can take a few minutes to spread`;
+    failure.next = `sproutboat domains verify ${host}`;
+  }
+  return failure;
+}
+
+export function domainNotOwnedFailure(host: string): Failure {
+  return { what: `${host} is not one of this team's domains`, next: "sproutboat domains list" };
+}
+
 export async function addCloudDomain(credentials: CloudCredentials, host: string): Promise<string[]> {
   const result = await makeCall(credentials)({ method: "POST", path: "/v1/domains", json: { host }, ok: [400, 429] });
-  if (result.status === 400 || result.status === 429) throw new CloudError(errorLine(result.body, result.status));
+  if (result.status === 400 || result.status === 429)
+    throw new CloudError(errorLine(result.body, result.status), domainRefusedFailure(result.body, result.status));
   const claim = parseClaim(result.body ?? undefined);
   if (!claim) throw new CloudError("the Cloud answered with something that is not a domain claim");
   if (claim.state === "verified") return [`${claim.host} is already verified for this team`];
@@ -117,14 +152,23 @@ export async function verifyCloudDomain(credentials: CloudCredentials, host: str
     ok: [400, 404, 409, 429],
   });
   if (result.status === 404)
-    throw new CloudError(`${host} is not added yet: run \`sproutboat domains add ${host}\` first`);
+    throw new CloudError(
+      `${host} is not added yet: run \`sproutboat domains add ${host}\` first`,
+      domainNotAddedFailure(host),
+    );
   if (result.status === 400 || result.status === 409 || result.status === 429) {
     const expected = jsonObject(result.body?.expected ?? null);
-    const record =
+    const expectedRecord =
       expected && isString(expected.type) && isString(expected.name) && isString(expected.value)
-        ? `\nExpected: ${expected.type}  ${expected.name}  "${expected.value}"\nDNS can take a few minutes to spread; run the command again shortly.`
-        : "";
-    throw new CloudError(errorLine(result.body, result.status) + record);
+        ? { type: expected.type, name: expected.name, value: expected.value }
+        : undefined;
+    const record = expectedRecord
+      ? `\nExpected: ${expectedRecord.type}  ${expectedRecord.name}  "${expectedRecord.value}"\nDNS can take a few minutes to spread; run the command again shortly.`
+      : "";
+    throw new CloudError(
+      errorLine(result.body, result.status) + record,
+      domainVerifyFailure(host, result.body, result.status, expectedRecord),
+    );
   }
   const claim = parseClaim(result.body ?? undefined);
   if (!claim) throw new CloudError("the Cloud answered with something that is not a domain claim");
@@ -140,8 +184,10 @@ export async function deleteCloudDomain(credentials: CloudCredentials, host: str
     path: `/v1/domains/${encodeURIComponent(host)}`,
     ok: [404, 409],
   });
-  if (result.status === 404) throw new CloudError(`${host} is not one of this team's domains`);
-  if (result.status === 409) throw new CloudError(errorLine(result.body, result.status));
+  if (result.status === 404)
+    throw new CloudError(`${host} is not one of this team's domains`, domainNotOwnedFailure(host));
+  if (result.status === 409)
+    throw new CloudError(errorLine(result.body, result.status), domainRefusedFailure(result.body, result.status));
   return [`removed ${host}`];
 }
 

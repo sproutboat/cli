@@ -44,11 +44,73 @@ export function refusedEnvKey(source: string, host: string): Failure {
   };
 }
 
+/** A key given to `login --token` that the Cloud refused: it says the key was refused, not that this machine is logged out. */
+export function refusedGivenKey(host: string): Failure {
+  return {
+    what: `the key you gave was refused by ${host}`,
+    why: "it was revoked or has expired",
+    next: "sproutboat login",
+  };
+}
+
+/** No project config in a directory or its parents. */
+export function missingConfig(directory: string): Failure {
+  return {
+    what: `no wrangler.jsonc found in ${directory}`,
+    why: "looked for wrangler.json, wrangler.jsonc, wrangler.toml and sproutboat.jsonc here and in the parent directories",
+    next: "sproutboat init",
+  };
+}
+
+/** A `--config` path that does not exist. */
+export function missingConfigFile(path: string): Failure {
+  return { what: `no config file at ${path}`, next: "sproutboat init" };
+}
+
+/** A multiline error message as a failure: the first line is what happened, the rest the why. */
+export function messageFailure(message: string, next?: string): Failure {
+  const lines = message
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const failure: Failure = { what: (lines[0] ?? "the command failed").replace(/:$/, "") };
+  const why = lines.slice(1).join(" ").trim();
+  if (why.length > 0) failure.why = why;
+  if (next !== undefined) failure.next = next;
+  return failure;
+}
+
+/** `delete` with no terminal to ask, so it needs the confirmation flag. */
+export function deleteNeedsConfirmation(app: string, next = "sproutboat delete --force"): Failure {
+  return {
+    what: `this permanently deletes "${app}", its routes and its data`,
+    why: "re-run with --force (or -y) to confirm",
+    next,
+  };
+}
+
 /** `✗ what`, then `  why`, then `  next: command`; each sentence on its own line, under 100 columns. */
 export function formatFailure(failure: Failure, style: { color: boolean }): string[] {
   const mark = painter(style.color)("31")("✗");
   const lines = wrapLine(failure.what, "  ", `${mark} `, 2);
   if (failure.why !== undefined) lines.push(...wrapLine(failure.why, "  ", "  ", 2));
   if (failure.next !== undefined) lines.push(`  next: ${failure.next}`);
+  return lines;
+}
+
+const USAGE_PREFIX = "  usage: sproutboat ";
+const USAGE_INDENT = " ".repeat("  usage: ".length);
+
+/** The usage mistake in the same shape: the wrapped `✗ what`, then the dim usage on its own indented lines, under 100 columns. */
+export function formatUsageError(what: string, usage: string | readonly string[], style: { color: boolean }): string[] {
+  const paint = painter(style.color);
+  const lines = wrapLine(what, "  ", `${paint("31")("✗")} `, 2);
+  const segments = Array.isArray(usage) ? usage : [usage];
+  let first = true;
+  for (const segment of segments) {
+    const prefix = first ? USAGE_PREFIX : USAGE_INDENT;
+    for (const line of wrapLine(segment, USAGE_INDENT, prefix, prefix.length)) lines.push(paint("2")(line));
+    first = false;
+  }
   return lines;
 }
