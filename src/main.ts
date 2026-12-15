@@ -230,7 +230,14 @@ import {
 } from "./failure";
 import { formatWhoami, type WhoamiTeam } from "./whoami-output";
 import { createCloudOutput } from "./cloud-output";
-import { createCommandOutput, formatCompiledValue, startLongStep, type LongStep } from "./command-output";
+import {
+  createCommandOutput,
+  formatCompiledValue,
+  parseOutputFlags,
+  startLongStep,
+  type CommandOutput,
+  type LongStep,
+} from "./command-output";
 import { launchFailure } from "./run";
 import { InitError, parseInitArgs, runInit, terminalInitIo } from "./init";
 import { pathToFileURL } from "node:url";
@@ -544,28 +551,29 @@ async function refuseLegacyHandlerEarly(directory?: string): Promise<void> {
   if (legacy !== undefined) fail(legacyHandlerRefusal(legacy, project.configFile).join("\n"));
 }
 
-async function init(args: string[]) {
+async function init(args: string[], verbosity: Verbosity = "normal") {
   const parsed = parseInitArgs(args);
   if ("error" in parsed) usageError(parsed.error, usageOf("init"));
   try {
-    await runInit(parsed, terminalInitIo(CLI_VERSION));
+    await runInit(parsed, terminalInitIo(CLI_VERSION, commandOutput(verbosity)));
   } catch (cause) {
     if (cause instanceof InitError) failWith({ what: cause.message, next: cause.next });
     throw cause;
   }
 }
 
-async function check(args: string[]) {
+async function check(args: string[], verbosity: Verbosity = "normal") {
   refuseLegacyEnv(args);
   const project = await readProject(args.find((arg) => !arg.startsWith("-")));
-  const io = commandOutput();
+  const io = commandOutput(verbosity);
   io.step("ok", "checked", project.config.name, { final: true });
   io.info("entry", `${entryLabel(project.config)} · native-fetch`, { always: true });
   for (const line of describeDate(project.declaredDate))
     io.info("compat", line.replace(/^compat\s+/, ""), { always: true });
+  io.info("project", resolve(project.directory, project.configFile));
 }
 
-async function types(args: string[]) {
+async function types(args: string[], verbosity: Verbosity = "normal") {
   const parsed = parseTypesArgs(args);
   if ("error" in parsed) usageError(parsed.error, TYPES_USAGE);
   // A positional that is a directory is the project directory, as it was before the positional became the output file.
@@ -576,10 +584,12 @@ async function types(args: string[]) {
   );
   const plan = await planTypes(parsed, project.config, project.directory);
   const shown = relative(process.cwd(), plan.path) || TYPES_FILE;
+  const io = commandOutput(verbosity);
   if (parsed.check) {
     const state = await checkTypes(plan);
     if (state === "current") {
-      commandOutput().step("ok", "types", `${shown} is up to date`, { final: true });
+      io.step("ok", "types", `${shown} is up to date`, { final: true });
+      io.info("file", plan.path);
       return;
     }
     writeErr(
@@ -589,15 +599,19 @@ async function types(args: string[]) {
   }
   await mkdir(dirname(plan.path), { recursive: true });
   await writeFile(plan.path, plan.text);
-  const io = commandOutput();
   io.step("ok", "wrote", shown, { final: true });
+  io.info("file", plan.path);
   if (await removeLegacyTypes(project.directory)) io.note(`  removed ${LEGACY_TYPES_FILE}, which this file replaces`);
   io.note('  Commit it, and add it to the "include" of your tsconfig. Rerun after changing the config.');
 }
 
-async function refreshProjectTypes(projectDir: string, config: SproutboatConfig): Promise<void> {
+async function refreshProjectTypes(
+  projectDir: string,
+  config: SproutboatConfig,
+  verbosity: Verbosity = "normal",
+): Promise<void> {
   const { wrote, removedLegacy } = await refreshTypes(projectDir, config);
-  const io = commandOutput();
+  const io = commandOutput(verbosity);
   if (wrote) io.step("ok", "types", `${TYPES_FILE} refreshed from the config`);
   if (removedLegacy) io.note(`  removed ${LEGACY_TYPES_FILE}, which it replaces`);
 }
@@ -704,22 +718,20 @@ function printSproutdBuild(
   built: SproutdBuild,
   configFile: string,
   hasAssets: boolean,
-  sink: BuildSink = { log: (line) => console.log(line), runIt: true },
+  io: CommandOutput,
+  runIt: boolean,
 ) {
   const { info } = built;
-  const log = sink.log;
-  log(ok(`built ${info.name} for sproutd`));
-  log(dim(`  folder   ${built.dir}: ${built.files.join(", ")}${built.changed ? "" : " (module unchanged)"}`));
-  log(dim(`  module   ${(built.moduleBytes / 1024).toFixed(0)} KiB, sha256 ${built.moduleSha.slice(0, 16)}`));
+  io.info("folder", `${built.dir}: ${built.files.join(", ")}${built.changed ? "" : " (module unchanged)"}`);
+  io.info("module", `${(built.moduleBytes / 1024).toFixed(0)} KiB, sha256 ${built.moduleSha.slice(0, 16)}`);
   if (info.vars.env.length > 0)
-    log(
-      dim(
-        `  vars     ${info.vars.env.join(", ")}: read from ${configFile} when sproutd serve starts (change one, no rebuild)`,
-      ),
+    io.info(
+      "vars",
+      `${info.vars.env.join(", ")}: read from ${configFile} when sproutd serve starts (change one, no rebuild)`,
     );
   const baked = Object.keys(info.vars.baked);
   if (baked.length > 0)
-    log(dim(`  baked    ${baked.join(", ")}: not strings, so they are compiled in (a new value needs a new build)`));
+    io.info("baked", `${baked.join(", ")}: not strings, so they are compiled in (a new value needs a new build)`);
   const kinds: Array<[string, string[]]> = [
     ["kv", info.bindings.kv],
     ["d1", info.bindings.d1],
@@ -730,34 +742,32 @@ function printSproutdBuild(
   ];
   const bound = kinds.filter(([, names]) => names.length > 0);
   if (bound.length > 0)
-    log(
-      dim(
-        `  bindings ${bound.map(([kind, names]) => `${kind}: ${names.join(", ")}`).join(" · ")} (compiled in; adding one needs a new build)`,
-      ),
+    io.info(
+      "bindings",
+      `${bound.map(([kind, names]) => `${kind}: ${names.join(", ")}`).join(" · ")} (compiled in; adding one needs a new build)`,
     );
   if (info.bindings.secrets.length > 0)
-    log(dim(`  secrets  ${info.bindings.secrets.join(", ")}: put them in .dev.vars or secrets.env beside module.so`));
+    io.info("secrets", `${info.bindings.secrets.join(", ")}: put them in .dev.vars or secrets.env beside module.so`);
   if (hasAssets)
-    log(
-      amber(
-        "! assets: sproutd serve has no edge program to serve static files yet; only what the worker reads through env.ASSETS is in the module",
-      ),
+    io.step(
+      "warn",
+      "assets",
+      "sproutd serve has no edge program to serve static files yet; only what the worker reads through env.ASSETS is in the module",
     );
-  if (!sink.runIt) return;
+  io.step("ok", "built", `${info.name} for sproutd`, { final: true });
+  if (!runIt) return;
   const shown = relative(process.cwd(), built.dir);
-  log(dim(`  run it:  sproutd serve ${shown === "" ? "." : shown.startsWith("..") ? built.dir : shown}`));
+  io.note(`  run it: sproutd serve ${shown === "" ? "." : shown.startsWith("..") ? built.dir : shown}`);
 }
 
 /** Where `build --target sproutd` sends its report, for a caller that wants it elsewhere (`deploy --host --verbose`) or not at all. */
 type BuildSink = {
-  log(line: string): void;
+  io: CommandOutput;
   runIt: boolean;
   /** The caller catches BuildFailed and prints its own ✗ line (deploy --host); otherwise the build prints and exits here. */
   callerPrints?: true;
   /** Called once, before the kit or the Zig it compiles with is downloaded: the caller says so, so a long wait does not look stuck. */
   downloading?: () => void;
-  /** Detail lines (sizes, URLs, cache paths): shown with --verbose only. Defaults to log, which deploy --host already sets to its detail writer. */
-  detail?: (line: string) => void;
 };
 
 /**
@@ -766,8 +776,7 @@ type BuildSink = {
  * project's wrangler file and build.json (src/sproutd-layout.ts).
  */
 async function buildSproutd(directory: string | undefined, args: string[], sink?: BuildSink) {
-  const out = sink?.log ?? ((line: string) => console.log(line));
-  const detail = sink?.detail ?? out;
+  const io = sink?.io ?? commandOutput();
   /** A failure of the compile: printed and exited here, or handed to the caller as a BuildFailed when it prints its own lines. */
   const stop = (code: 1 | 2, messages: string[], head = messages[0]!, details = messages.slice(1)): never => {
     if (sink?.callerPrints) throw new BuildFailed(head, details, code);
@@ -812,7 +821,7 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
   if (kitSpec !== undefined) {
     try {
       kit = await resolveSproutdKit(kitSpec, {
-        log: (line) => detail(dim(`  ${line}`)),
+        log: (line) => io.detail(`  ${line}`),
         onDownload: () => sink?.downloading?.(),
       });
     } catch (error) {
@@ -827,29 +836,24 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
   const outDir = resolve(value("--out") ?? resolve(project.directory, "dist"));
   let built: SproutdBuild;
   if (kit !== undefined) {
-    out(dim(`Compiling ${name} for sproutd with the ${kit.manifest.version} kit (${kit.dir})…`));
+    io.info("target", `sproutd (kit ${kit.manifest.version})`);
     const wrangler = resolve(project.directory, project.configFile);
     // The kit compiles the project itself, so its wrangler file is an input beside the emitted unit (see kitInputDigest).
     const digest = await kitInputDigest(directory, name, kit, wrangler);
     if (digest !== undefined && reusableModule(outDir, digest) !== undefined) {
       built = await readKitBuild(outDir).catch((error: Error) => stop(1, [error.message], "no build report"));
-      out(
-        dim(
-          `  compile  inputs unchanged since the last build: reused module.so from ${built.dir} (delete it to rebuild)`,
-        ),
-      );
+      io.step("ok", "compiled", "inputs unchanged · module.so reused");
+      io.detail(`reused module.so from ${built.dir}; delete it to rebuild`);
     } else {
       if (needsZigDownload(kit.manifest.version)) {
-        detail(
-          dim(
-            "  the first compile downloads about 455 MB of Zig and can take a few minutes; later builds reuse the kit's cache",
-          ),
+        io.detail(
+          "  the first compile downloads about 455 MB of Zig and can take a few minutes; later builds reuse the kit's cache",
         );
         sink?.downloading?.();
       }
       const started = Date.now();
       const result = runKitCompile(kit, { wrangler, out: outDir });
-      const seconds = ((Date.now() - started) / 1000).toFixed(1);
+      const elapsedMs = Date.now() - started;
       if (result.code === 2) {
         const refusals = parseKitRefusals(result.stderr);
         const lines =
@@ -872,8 +876,7 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
           tail.join("") === "" ? [] : tail,
         );
       }
-      for (const note of kitCompatNotes(result.stderr)) out(dim(`  ${note}`));
-      out(dim(`  compiled in ${seconds} s`));
+      const compatNotes = kitCompatNotes(result.stderr);
       built = await readKitBuild(outDir, result.stdout).catch((error: Error) =>
         stop(1, [error.message], "no build report"),
       );
@@ -886,11 +889,14 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
           { path: resolve(outDir, MODULE_FILE), sha256: built.moduleSha, bytes: built.moduleBytes },
           CLI_VERSION,
         );
+      io.step("ok", "compiled", formatSeconds(elapsedMs));
+      for (const note of compatNotes) io.info("compat", note.replace(/^compat:\s*/i, ""), { always: true });
     }
   } else {
     const info = sproutdBuildInfo(project.config);
     const compiled = resolve(tmpdir(), `sproutboat-${name}-${process.pid}.so`);
-    console.log(dim(`Compiling ${name} for sproutd (module.so against ${resolve(generation!)})…`));
+    io.info("target", `sproutd (module.so against ${resolve(generation!)})`);
+    const started = Date.now();
     try {
       const result = await compileModule({
         project: name,
@@ -912,12 +918,12 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
         wranglerName: project.configFile,
         info,
       });
-      if (result.reused)
-        console.log(
-          dim(
-            `  compile  inputs unchanged since the last build: reused module.so from ${written.dir} (delete it to rebuild)`,
-          ),
-        );
+      if (result.reused) {
+        io.step("ok", "compiled", "inputs unchanged · module.so reused");
+        io.detail(`reused module.so from ${written.dir}; delete it to rebuild`);
+      } else {
+        io.step("ok", "compiled", formatSeconds(Date.now() - started));
+      }
       built = { ...written, info };
     } catch (error) {
       if (error instanceof CloudError) fail(error.message);
@@ -926,7 +932,7 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
       await rm(compiled, { force: true });
     }
   }
-  printSproutdBuild(built, project.configFile, project.config.assets !== undefined, sink);
+  printSproutdBuild(built, project.configFile, project.config.assets !== undefined, io, sink?.runIt ?? true);
 }
 
 const SPROUTD_BUILD_USAGE =
@@ -1030,9 +1036,9 @@ async function kitInputDigest(
 }
 
 const DEV_USAGE =
-  "dev [project-dir] [--port <n>] [--ip <address>] [--no-watch] [-e, --env <name>] [--env-file <file>]...";
+  "dev [project-dir] [--port <n>] [--ip <address>] [--no-watch] [-e, --env <name>] [--env-file <file>]... [--verbose | -q]";
 
-async function dev(args: string[]) {
+async function dev(args: string[], verbosity: Verbosity = "normal") {
   let directory: string | undefined;
   let portArg: string | undefined;
   let host: string | undefined;
@@ -1062,8 +1068,8 @@ async function dev(args: string[]) {
     usageError("--env takes a name (letters, digits, - and _)", DEV_USAGE);
   for (const file of envFiles) if (!existsSync(file)) fail(`env file not found: ${file}`);
   const project = await readProject(directory);
-  await refreshProjectTypes(project.directory, project.config);
-  commandOutput().step("wait", "building", project.config.name);
+  await refreshProjectTypes(project.directory, project.config, verbosity);
+  commandOutput(verbosity).step("wait", "building", project.config.name);
   try {
     await runDev({
       projectDir: project.directory,
@@ -1076,11 +1082,12 @@ async function dev(args: string[]) {
       envName,
       requiredSecrets: project.dialect === "wrangler" && project.config.secrets !== undefined,
       watch: !args.includes("--no-watch"),
+      verbosity,
       // Re-read from disk on every rebuild: the point of watching is that the
       // files changed, so the bundle captured at startup is stale by definition.
       rebuild: async () => {
         const next = await readProject(directory);
-        await refreshProjectTypes(next.directory, next.config);
+        await refreshProjectTypes(next.directory, next.config, verbosity);
         return { config: next.config, sourcePath: next.sourcePath, source: next.bundle.code };
       },
     });
@@ -2087,8 +2094,12 @@ async function runHost(
         // deploy is not run by hand.
         // The kit or its Zig is fetched on a first build, minutes of silence: one status line says so (once), the sizes stay in --verbose.
         let said = false;
+        const sinkIo = createCommandOutput(
+          { verbosity: "verbose", color: false },
+          { out: (line) => hostIo.detail(line), err: (line) => hostIo.detail(line) },
+        );
         await buildSproutd(parsed.directory, ["--kit", kit, "--out", outDir], {
-          log: (line) => hostIo.detail(line),
+          io: sinkIo,
           runIt: false,
           callerPrints: true,
           downloading: () => {
@@ -2956,34 +2967,25 @@ setDefaultLog((event) => {
   consoleLog(event);
 });
 
-/** `-q`/`--quiet` and `--verbose` for build, as deploy --host: one adds detail, the other removes it. */
-function buildVerbosity(args: string[]): Verbosity {
-  const loud = args.includes("--verbose");
-  const hushed = args.includes("-q") || args.includes("--quiet");
-  if (loud && hushed)
-    usageError(
-      "build: --verbose and -q cannot be used together: one adds detail, the other removes it",
-      usageOf("build"),
-    );
-  return loud ? "verbose" : hushed ? "quiet" : "normal";
+/** `-q`/`--quiet` and `--verbose` for the local commands, as deploy --host: one adds detail, the other removes it. */
+function takeOutputFlags(command: string, args: string[], usage: string) {
+  const parsed = parseOutputFlags(args);
+  if (parsed.conflict)
+    usageError(`${command}: --verbose and -q cannot be used together: one adds detail, the other removes it`, usage);
+  return { verbosity: parsed.verbosity, args: parsed.args };
 }
 
 /** The build's output for `build --target sproutd` when it runs directly, not through deploy --host's sink. */
 function buildSink(verbosity: Verbosity): BuildSink {
+  const io = commandOutput(verbosity);
   let said = false;
   return {
-    log: (line) => {
-      if (verbosity === "quiet" && !line.includes("✓")) return;
-      console.log(line);
-    },
+    io,
     runIt: true,
-    detail: (line) => {
-      if (verbosity === "verbose") console.log(line);
-    },
     downloading: () => {
-      if (said || verbosity === "quiet") return;
+      if (said) return;
       said = true;
-      console.log(toolchainDownloadLine({ verbosity, color: colorEnabled }));
+      io.step("wait", "first build", "downloading the toolchain");
     },
   };
 }
@@ -3030,25 +3032,37 @@ banner = terminalBanner(bannerPlan(command, args, terminalSurface()), "stderr");
 await banner.open();
 
 switch (resolveCommand(command)) {
-  case "init":
-    await init(args);
+  case "init": {
+    const parsed = takeOutputFlags("init", args, usageOf("init"));
+    logVerbosity = parsed.verbosity;
+    await init(parsed.args, parsed.verbosity);
     break;
-  case "check":
-    await check(args);
+  }
+  case "check": {
+    const parsed = takeOutputFlags("check", args, usageOf("check"));
+    logVerbosity = parsed.verbosity;
+    await check(parsed.args, parsed.verbosity);
     break;
-  case "types":
-    await types(args);
+  }
+  case "types": {
+    const parsed = takeOutputFlags("types", args, TYPES_USAGE);
+    logVerbosity = parsed.verbosity;
+    await types(parsed.args, parsed.verbosity);
     break;
-  case "dev":
-    await dev(args);
+  }
+  case "dev": {
+    const parsed = takeOutputFlags("dev", args, DEV_USAGE);
+    logVerbosity = parsed.verbosity;
+    await dev(parsed.args, parsed.verbosity);
     break;
+  }
   case "run":
     await run(args);
     break;
   case "build": {
-    const verbosity = buildVerbosity(args);
-    const outputFlags = new Set(["--verbose", "-q", "--quiet"]);
-    args.splice(0, args.length, ...args.filter((arg) => !outputFlags.has(arg)));
+    const parsed = takeOutputFlags("build", args, usageOf("build"));
+    const verbosity = parsed.verbosity;
+    args.splice(0, args.length, ...parsed.args);
     logVerbosity = verbosity;
     const targetAt = args.indexOf("--target");
     const targetArg = targetAt >= 0 ? args[targetAt + 1] : undefined;

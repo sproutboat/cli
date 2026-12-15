@@ -7,7 +7,7 @@ import { existsSync, watch, type FSWatcher } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { readFile, rm } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { launchCandidate, prepareStateDir } from "@sproutboat/dev/candidate";
+import { launchCandidate, prepareStateDir, type SproutOutput } from "@sproutboat/dev/candidate";
 import { candidatePort, DevHost, stopCandidate, tcpReady, waitUntilReady, type Running } from "@sproutboat/dev/host";
 import type { DevLog } from "@sproutboat/dev/log";
 import { buildArtifact } from "./build";
@@ -16,7 +16,8 @@ import { jsonObject, parseJsonValue } from "./json";
 import { resolveDevVars } from "./env-file";
 import { amber, colorEnabled } from "./style";
 import { writeErr } from "./output";
-import { createCommandOutput } from "./command-output";
+import { createCommandOutput, type CommandOutput } from "./command-output";
+import type { Verbosity } from "./host-output";
 import { isBindingName, type SproutboatConfig } from "./config";
 import { messageFailure, type Failure } from "./failure";
 
@@ -27,6 +28,37 @@ const printLog: DevLog = (event) => {
   else if (event.kind === "warn") writeErr(event.message);
   else if (event.kind === "info") console.log(event.message);
 };
+
+const RUNTIME_LISTEN_PREFIX = "Porffor native fetch server listening on ";
+
+export const isRuntimeListenLine = (line: string): boolean => line.startsWith(RUNTIME_LISTEN_PREFIX);
+
+/** The candidate's own stdout and stderr line by line: the runtime's listen line is hidden by default and shown dim under --verbose. */
+export function candidateOutput(
+  io: CommandOutput,
+  verbosity: Verbosity,
+  worker: string,
+  write: { out(line: string): void; err(line: string): void } = {
+    out: (line) => void process.stdout.write(`${line}\n`),
+    err: writeErr,
+  },
+): SproutOutput {
+  return {
+    worker,
+    log: (event) => {
+      if (event.kind !== "output") {
+        printLog(event);
+        return;
+      }
+      if (isRuntimeListenLine(event.line)) {
+        if (verbosity === "verbose") io.detail(event.line);
+        return;
+      }
+      if (event.stream === "stderr") write.err(event.line);
+      else write.out(event.line);
+    },
+  };
+}
 
 const RESTART_DEBOUNCE_MS = 120;
 const DEV_COMPILE_SESSION = randomUUID();
@@ -54,6 +86,8 @@ export type DevInput = {
   port: number;
   host?: string;
   watch: boolean;
+  /** `-q` and `--verbose` for the CLI's own lines; app output keeps its streams. */
+  verbosity?: Verbosity;
   /** #275: `--env-file` paths (absolute), in order. Default: `.dev.vars`, else the `.env` files. */
   envFiles?: string[];
   envName?: string;
@@ -104,7 +138,7 @@ async function readBindings(artifactDir: string): Promise<Partial<Bindings> | un
   return record as Partial<Bindings> | undefined;
 }
 
-async function start(input: DevInput, port: number): Promise<Running> {
+async function start(input: DevInput, port: number, io: CommandOutput): Promise<Running> {
   const candidateDir = resolve(
     input.projectDir,
     ".sproutboat/dev-build",
@@ -150,7 +184,7 @@ async function start(input: DevInput, port: number): Promise<Running> {
       secrets,
       port,
       token: "sproutboat-dev",
-      output: "inherit",
+      output: candidateOutput(io, input.verbosity ?? "normal", input.config.name),
     });
   } catch (error) {
     await rm(candidateDir, { recursive: true, force: true });
@@ -162,10 +196,12 @@ export async function runDev(input: DevInput): Promise<void> {
   let current = input;
   const now = input.now ?? Date.now;
   const io = createCommandOutput(
-    { verbosity: "normal", color: colorEnabled },
+    { verbosity: input.verbosity ?? "normal", color: colorEnabled },
     { out: (line) => void process.stdout.write(`${line}\n`), err: writeErr },
   );
-  const startCandidate = input.candidateFactory ?? start;
+  const startCandidate = input.candidateFactory ?? ((candidate: DevInput, port: number) => start(candidate, port, io));
+  io.info("project", current.projectDir);
+  io.info("source", current.sourcePath);
   const first = await startCandidate(current, candidatePort());
   try {
     await waitUntilReady(first);

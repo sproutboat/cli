@@ -2,7 +2,16 @@ import { expect, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isAssetOnlyRefresh, runDev, tcpReady, type DevInput, type Running } from "./dev";
+import {
+  candidateOutput,
+  isAssetOnlyRefresh,
+  isRuntimeListenLine,
+  runDev,
+  tcpReady,
+  type DevInput,
+  type Running,
+} from "./dev";
+import type { CommandOutput } from "./command-output";
 
 // SAFETY: this fixture supplies every required parsed configuration field.
 const config = {
@@ -40,6 +49,40 @@ test("dev: asset-only refresh reuses the native sprout, source/config changes do
     isAssetOnlyRefresh(current, { ...current, source: "export default { fetch() { return new Response() } }" }),
   ).toBe(false);
   expect(isAssetOnlyRefresh(current, { ...current, config: { ...config, vars: { VERSION: "2" } } })).toBe(false);
+});
+
+test("dev: the runtime listen line is hidden by default and shown under --verbose, while app output keeps its streams", () => {
+  const listen = "Porffor native fetch server listening on http://127.0.0.1:4567";
+  expect(isRuntimeListenLine(listen)).toBe(true);
+  expect(isRuntimeListenLine("hello from the app")).toBe(false);
+  const details: string[] = [];
+  const io: CommandOutput = {
+    step() {},
+    info() {},
+    detail: (line) => details.push(line),
+    note() {},
+    warn() {},
+  };
+  const run = (verbosity: "quiet" | "normal" | "verbose") => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const output = candidateOutput(io, verbosity, "hello", {
+      out: (line) => out.push(line),
+      err: (line) => err.push(line),
+    });
+    if (output === "inherit") throw new Error("expected piped output");
+    output.log({ kind: "output", stream: "stderr", worker: "hello", line: listen });
+    output.log({ kind: "output", stream: "stdout", worker: "hello", line: "app says hi" });
+    output.log({ kind: "output", stream: "stderr", worker: "hello", line: "app warning" });
+    return { out, err };
+  };
+  details.length = 0;
+  expect(run("normal")).toEqual({ out: ["app says hi"], err: ["app warning"] });
+  expect(details).toEqual([]);
+  expect(run("quiet")).toEqual({ out: ["app says hi"], err: ["app warning"] });
+  expect(details).toEqual([]);
+  expect(run("verbose")).toEqual({ out: ["app says hi"], err: ["app warning"] });
+  expect(details).toEqual([listen]);
 });
 
 test("dev: TCP readiness probes a socket without invoking an application route", async () => {

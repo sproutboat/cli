@@ -39,15 +39,27 @@ export const COMMAND_OPTIONS = {
   // after scaffolding, -y takes every default. --list-templates prints the starters and exits.
   init: {
     value: ["--template"],
-    flag: ["--list-templates", "--git", "--no-git", "--install", "--no-install", "--yes", "-y", "--accept-defaults"],
+    flag: [
+      "--list-templates",
+      "--git",
+      "--no-git",
+      "--install",
+      "--no-install",
+      "--yes",
+      "-y",
+      "--accept-defaults",
+      "--verbose",
+      "-q",
+      "--quiet",
+    ],
   },
-  check: { flag: ["--allow-legacy-env"] },
+  check: { flag: ["--allow-legacy-env", "--verbose", "-q", "--quiet"] },
   // The booleans take `--strict-vars=false` as in Wrangler (types-cmd.ts reads the pair); `--no-...` is the short way.
   types: {
     value: ["--env-interface", "--strict-vars", "--include-runtime", "--include-env"],
-    flag: ["--check", "--no-strict-vars", "--no-include-runtime", "--no-include-env"],
+    flag: ["--check", "--no-strict-vars", "--no-include-runtime", "--no-include-env", "--verbose", "-q", "--quiet"],
   },
-  dev: { value: ["--port", "--ip"], flag: ["--no-watch"] },
+  dev: { value: ["--port", "--ip"], flag: ["--no-watch", "--verbose", "-q", "--quiet"] },
   run: { value: ["--binary", "--port", "--data-dir", "--require"], flag: ["--check"] },
   build: {
     value: ["--target", "--out", "--sproutd", "--generation", "--kit"],

@@ -390,7 +390,7 @@ describe("the commands, as a user runs them", () => {
     expect(hushed.stdout).not.toContain("first build");
     const loud = await cli(["deploy", "--host", "me@box", "--kit", kit, "--verbose"]);
     expect(loud.code).toBe(2);
-    expect(loud.stdout).toContain("Compiling shop for sproutd");
+    expect(loud.stdout).toContain("sproutd (kit 2026.12.22)");
     expect(loud.stdout).toContain("… first build      downloading the toolchain");
     expect(loud.stdout).toContain("the first compile downloads about 455 MB of Zig");
   }, 30_000);

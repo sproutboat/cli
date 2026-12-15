@@ -216,8 +216,70 @@ console.log(JSON.stringify({ status: "admitted", out }));
     const info = JSON.parse(readFileSync(join(out, "build.json"), "utf8"));
     expect(info.vars).toEqual({ env: ["GREETING"], baked: { COUNT: 3 } });
     expect(info.bindings.kv).toEqual(["KV"]);
-    expect(r.out).toContain("sproutd serve");
-    expect(r.out).toContain("GREETING");
+    expect(r.out).toMatch(/✓ compiled\s+(<0\.1 s|\d+\.\d s)/);
+    expect(r.out).toContain("✓ built            demo-app for sproutd");
+    expect(r.out).toContain("  run it: sproutd serve");
+    expect(r.out).not.toContain("GREETING");
+  }, 60_000);
+
+  test("--verbose adds the target, folder, module, vars and bindings; -q keeps only the final built line", async () => {
+    const out = join(root, "flags-out");
+    const verbose = await run([
+      "build",
+      project,
+      "--target",
+      "sproutd",
+      "--out",
+      out,
+      "--sproutd",
+      sproutd,
+      "--generation",
+      generation,
+      "--verbose",
+    ]);
+    expect(verbose.code, verbose.err + verbose.out).toBe(0);
+    expect(verbose.err).toContain("kv_namespaces.KV");
+    expect(verbose.out).toContain(`target    sproutd (module.so against ${generation})`);
+    expect(verbose.out).toMatch(/folder    .*flags-out: module\.so, wrangler\.jsonc, build\.json/);
+    expect(verbose.out).toContain("module    ");
+    expect(verbose.out).toContain("vars      GREETING: read from wrangler.jsonc");
+    expect(verbose.out).toContain("baked     COUNT: not strings");
+    expect(verbose.out).toContain("bindings  kv: KV");
+    expect(verbose.out).toContain("✓ built            demo-app for sproutd");
+    expect(verbose.out).toContain("  run it: sproutd serve");
+
+    const quiet = await run([
+      "build",
+      project,
+      "--target",
+      "sproutd",
+      "--out",
+      out,
+      "--sproutd",
+      sproutd,
+      "--generation",
+      generation,
+      "-q",
+    ]);
+    expect(quiet.code).toBe(0);
+    expect(quiet.out).toBe("✓ built            demo-app for sproutd\n");
+    expect(quiet.err).toContain("kv_namespaces.KV");
+    const conflict = await run([
+      "build",
+      project,
+      "--target",
+      "sproutd",
+      "--out",
+      out,
+      "--sproutd",
+      sproutd,
+      "--generation",
+      generation,
+      "--verbose",
+      "-q",
+    ]);
+    expect(conflict.code).toBe(2);
+    expect(conflict.err).toContain("build: --verbose and -q cannot be used together");
   }, 60_000);
 
   test("the folder defaults to dist beside the project", async () => {

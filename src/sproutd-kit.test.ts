@@ -486,14 +486,30 @@ describe("sproutboat build --target sproutd --kit", () => {
     expect(existsSync(join(out, "wrangler.jsonc"))).toBe(true);
     const info = JSON.parse(readFileSync(join(out, "build.json"), "utf8"));
     expect(info).toMatchObject({ schema: 1, name: "demo-app", vars: { env: ["GREETING"] } });
-    expect(r.stdout).toContain("with the 2026.12.22 kit");
+    expect(r.stdout).toContain("✓ built            demo-app for sproutd");
+    expect(r.stdout).toMatch(/✓ compiled\s+(<0\.1 s|\d+\.\d s)/);
+    expect(r.stdout).toContain("  run it: sproutd serve");
+    expect(r.stdout).not.toContain("with the 2026.12.22 kit");
     expect(r.stdout).not.toContain("455 MB");
     expect(r.stdout).not.toContain("can take a few minutes");
-    expect(r.stdout).toMatch(/compiled in \d+(\.\d+)? s/);
-    expect(r.stdout).toContain("built demo-app for sproutd");
-    expect(r.stdout).toContain("GREETING");
-    expect(r.stdout).toContain("sproutd serve");
+    expect(r.stdout).not.toContain("GREETING");
     expect(existsSync(join(toolchainCache(), "sproutd-kit", `compile-${VERSION}`, "argv.json"))).toBe(true);
+
+    const verbose = await cli([
+      "build",
+      app("demo-app"),
+      "--target",
+      "sproutd",
+      "--kit",
+      kitDir,
+      "--out",
+      out,
+      "--verbose",
+    ]);
+    expect(verbose.code, verbose.stderr + verbose.stdout).toBe(0);
+    expect(verbose.stdout).toContain("target    sproutd (kit 2026.12.22)");
+    expect(verbose.stdout).toContain("vars      GREETING: read from wrangler.jsonc");
+    expect(verbose.stdout).toContain("inputs unchanged");
   }, 60_000);
 
   test("reuses the module when nothing changed, and compiles when the kit or the wrangler file changes", async () => {
@@ -508,7 +524,7 @@ describe("sproutboat build --target sproutd --kit", () => {
     rmSync(compiled, { force: true });
     const second = await cli(["build", dir, "--target", "sproutd", "--kit", kitDir, "--out", out]);
     expect(second.code, second.stderr + second.stdout).toBe(0);
-    expect(second.stdout).toContain("inputs unchanged since the last build");
+    expect(second.stdout).toContain("inputs unchanged");
     expect(existsSync(compiled)).toBe(false);
 
     // A rebuilt kit of the same version is a new compiler, so it compiles.
@@ -540,7 +556,7 @@ describe("sproutboat build --target sproutd --kit", () => {
     rmSync(compiled, { force: true });
     const same = await cli(["build", dir, "--target", "sproutd", "--kit", kitDir, "--out", out], target);
     expect(same.code, same.stderr + same.stdout).toBe(0);
-    expect(same.stdout).toContain("inputs unchanged since the last build");
+    expect(same.stdout).toContain("inputs unchanged");
     expect(existsSync(compiled)).toBe(false);
 
     // The link target of every app changes with it, so the module does too.
@@ -556,7 +572,7 @@ describe("sproutboat build --target sproutd --kit", () => {
       SPROUTD_LINK_JOBS: "3",
     });
     expect(jobs.code, jobs.stderr + jobs.stdout).toBe(0);
-    expect(jobs.stdout).toContain("inputs unchanged since the last build");
+    expect(jobs.stdout).toContain("inputs unchanged");
     expect(existsSync(compiled)).toBe(false);
   }, 120_000);
 
@@ -629,8 +645,8 @@ describe("sproutboat build --target sproutd --kit", () => {
   test("the kit's compatibility-date note reaches the user on success", async () => {
     const r = await cli(["build", app("compat-app"), "--target", "sproutd", "--kit", kitDir]);
     expect(r.code, r.stderr + r.stdout).toBe(0);
-    expect(r.stdout).toContain("compat: 2026-11-17 is Cloudflare's date");
-    expect(r.stdout).toMatch(/compiled in \d+(\.\d+)? s/);
+    expect(r.stdout).toContain("compat    2026-11-17 is Cloudflare's date");
+    expect(r.stdout).toMatch(/✓ compiled\s+(<0\.1 s|\d+\.\d s)/);
   }, 60_000);
 
   test("SPROUTBOAT_SPROUTD_KIT is the same flag", async () => {
