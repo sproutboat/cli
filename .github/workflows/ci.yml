@@ -421,6 +421,9 @@ jobs:
           cli="platform-packages/$TARGET_DIR/bin/sproutboat"
           test -x "$cli"
           "$cli" --version
+          mkdir -p "$RUNNER_TEMP/smoke-init"
+          (cd "$RUNNER_TEMP/smoke-init" && HOME="$RUNNER_TEMP/sproutboat-home" "$OLDPWD/$cli" init smoke-app --no-git --no-install </dev/null)
+          HOME="$RUNNER_TEMP/sproutboat-home" "$cli" check "$RUNNER_TEMP/smoke-init/smoke-app"
           HOME="$RUNNER_TEMP/sproutboat-home" \
           SPROUTBOAT_TOOLCHAIN_CACHE="$RUNNER_TEMP/sproutboat-toolchain" \
           "$cli" build --target host examples/hello
