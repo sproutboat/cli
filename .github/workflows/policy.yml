@@ -1,0 +1,9 @@
+name: policy
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+jobs:
+  policy:
+    uses: sproutboat/.github/.github/workflows/policy.yml@36503bedafef22c66513b1c8c2e2d4d31d047f45
