@@ -1,25 +1,33 @@
-/** "update available" notice, wrangler-style: checks npm at most once a day, never fails or blocks the command for more than
- * a second. Silent when up to date, offline, in CI, or when SPROUTBOAT_NO_UPDATE_CHECK is set. */
+/** The newer-version check: asks npm at most once a day, never fails or blocks the command for more than a second.
+ * Silent when up to date, offline, in CI, or when SPROUTBOAT_NO_UPDATE_CHECK is set. */
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { configDirectory } from "./credentials";
 import { isSafeInteger, isString, jsonObject, parseJsonValue } from "./json";
-import { dim } from "./style";
 
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const REGISTRY = "https://registry.npmjs.org/sproutboat/latest";
 
-type Cache = { checkedAt: number; latest: string };
+type Cache = { checkedAt: number; latest: string; notifiedAt?: number };
 
 function parseCache(source: string): Cache | undefined {
   const record = jsonObject(parseJsonValue(source));
-  return record && isSafeInteger(record.checkedAt) && isString(record.latest)
-    ? { checkedAt: record.checkedAt, latest: record.latest }
-    : undefined;
+  if (!record || !isSafeInteger(record.checkedAt) || !isString(record.latest)) return undefined;
+  const cache: Cache = { checkedAt: record.checkedAt, latest: record.latest };
+  if (isSafeInteger(record.notifiedAt)) cache.notifiedAt = record.notifiedAt;
+  return cache;
 }
 
 function cachePath(): string {
   return resolve(configDirectory(), "update-check.json");
+}
+
+async function readCache(): Promise<Cache | undefined> {
+  try {
+    return parseCache(await readFile(cachePath(), "utf8"));
+  } catch {
+    return undefined;
+  }
 }
 
 /** Numeric x.y.z compare; a trailing `-tag` (prerelease) sorts before its release. */
@@ -37,12 +45,8 @@ export function isNewer(latest: string, current: string): boolean {
 }
 
 async function latestVersion(): Promise<string | undefined> {
-  try {
-    const cached = parseCache(await readFile(cachePath(), "utf8"));
-    if (cached && Date.now() - cached.checkedAt < CACHE_TTL_MS) return cached.latest;
-  } catch {
-    /* no cache yet, or unreadable — fetch below */
-  }
+  const cached = await readCache();
+  if (cached && Date.now() - cached.checkedAt < CACHE_TTL_MS) return cached.latest;
 
   try {
     const response = await fetch(REGISTRY, {
@@ -52,22 +56,60 @@ async function latestVersion(): Promise<string | undefined> {
     if (!response.ok) return undefined;
     const latest = jsonObject(parseJsonValue(await response.text()))?.version;
     if (!isString(latest)) return undefined;
-    await writeFile(cachePath(), JSON.stringify({ checkedAt: Date.now(), latest } satisfies Cache)).catch(() => {});
+    const next: Cache = { checkedAt: Date.now(), latest };
+    if (cached?.notifiedAt !== undefined) next.notifiedAt = cached.notifiedAt;
+    await writeFile(cachePath(), JSON.stringify(next)).catch(() => {});
     return latest;
   } catch {
-    /* offline / slow / DNS — skip silently */
+    /* offline / slow / DNS: skip silently */
   }
   return undefined;
 }
 
-export async function notifyIfOutdated(current: string): Promise<void> {
-  if (process.env.SPROUTBOAT_NO_UPDATE_CHECK || process.env.CI) return;
-  const latest = await latestVersion();
-  if (latest && isNewer(latest, current)) {
-    console.error(
-      dim(
-        `  update available: sproutboat ${current} → ${latest}  ·  bump the dependency or run \`bunx sproutboat@latest\``,
-      ),
-    );
-  }
+let outdated: Promise<string | undefined> | undefined;
+
+/** The newer version on npm, or undefined when current, offline, in CI or opted out. Asked once per process. */
+export function outdatedVersion(current: string): Promise<string | undefined> {
+  outdated ??= (async () => {
+    if (process.env.SPROUTBOAT_NO_UPDATE_CHECK || process.env.CI) return undefined;
+    const latest = await latestVersion();
+    return latest && isNewer(latest, current) ? latest : undefined;
+  })();
+  return outdated;
+}
+
+/** When the update notice was last shown on this machine. */
+export async function noticeShownAt(): Promise<number | undefined> {
+  return (await readCache())?.notifiedAt;
+}
+
+export async function markNoticeShown(at: number): Promise<void> {
+  const cached = await readCache();
+  if (cached) await writeFile(cachePath(), JSON.stringify({ ...cached, notifiedAt: at })).catch(() => {});
+}
+
+const EPHEMERAL_RUNNERS: ReadonlyArray<readonly [string, string]> = [
+  ["/_npx/", "npx"],
+  ["/bunx-", "bunx"],
+  ["/pnpm/dlx/", "pnpm dlx"],
+  ["/dlx-", "yarn dlx"],
+];
+
+const GLOBAL_INSTALLS: ReadonlyArray<readonly [string, string]> = [
+  ["/lib/node_modules/sproutboat/", "npm i -g sproutboat@latest"],
+  ["/.bun/install/global/", "bun add -g sproutboat@latest"],
+  ["/pnpm/global/", "pnpm add -g sproutboat@latest"],
+  ["/yarn/global/", "yarn global add sproutboat@latest"],
+];
+
+/**
+ * What to run to update, from where the native binary lives. The path says where it came from: npm_config_user_agent is
+ * also set under `npm run`, and the node_modules/.bin launcher is gone once the launcher has spawned the binary.
+ */
+export function updateHint(executable: string): string {
+  const path = executable.replaceAll("\\", "/");
+  for (const [marker, runner] of EPHEMERAL_RUNNERS) if (path.includes(marker)) return `${runner} sproutboat@latest`;
+  for (const [marker, command] of GLOBAL_INSTALLS) if (path.includes(marker)) return command;
+  if (path.includes("/node_modules/")) return "bump the sproutboat dependency";
+  return "install the latest the way you installed it";
 }

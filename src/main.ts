@@ -209,8 +209,9 @@ import {
   type KvContents,
   type StorageName,
 } from "./storage-cli";
-import { notifyIfOutdated } from "./update-check";
-import { amber, bold, colorEnabled, dim, leaf, ok, rose } from "./style";
+import { bannerLines, bannerPlan, createBanner, type Banner, type BannerPlan } from "./banner";
+import { markNoticeShown, noticeShownAt, outdatedVersion, updateHint } from "./update-check";
+import { amber, bold, colorEnabled, colorWanted, dim, leaf, ok, rose } from "./style";
 import { InitError, parseInitArgs, runInit, terminalInitIo } from "./init";
 import { pathToFileURL } from "node:url";
 import { constants as osConstants } from "node:os";
@@ -1290,6 +1291,7 @@ function terminalIo(): CloudIo {
     openUrl: openInBrowser,
     sleep: (ms) => Bun.sleep(ms),
     choose: async (question, choices) => {
+      await banner?.beforePrompt();
       const { createInterface } = await import("node:readline/promises");
       const rl = createInterface({ input: process.stdin, output: process.stdout });
       try {
@@ -2168,6 +2170,7 @@ async function cloudSecrets(
 }
 
 async function confirmOnTerminal(question: string): Promise<boolean> {
+  await banner?.beforePrompt();
   const { createInterface } = await import("node:readline/promises");
   const rl = createInterface({ input: process.stdin, output: process.stderr });
   try {
@@ -2507,6 +2510,7 @@ async function kvContentsLocal(route: KvContents): Promise<void> {
 
 /** A yes/no that defaults to no (Wrangler's delete asks the same way); anything but y or yes is a no. */
 async function confirmDefaultNo(question: string): Promise<boolean> {
+  await banner?.beforePrompt();
   const { createInterface } = await import("node:readline/promises");
   const rl = createInterface({ input: process.stdin, output: process.stderr });
   try {
@@ -2565,7 +2569,9 @@ async function deleteProject(args: string[]) {
   });
 }
 
-function help(): never {
+async function help(): Promise<never> {
+  const plan = bannerPlan("help", [], terminalSurface()) === "none" ? "none" : "line";
+  await terminalBanner(plan, "stdout").open();
   console.log(helpText());
   process.exit(0);
 }
@@ -2642,10 +2648,38 @@ const ENV_FREE_COMMANDS = new Set(["init", "toolchain", "login", "logout", "whoa
 
 const GLOBAL_USAGE =
   "<command> [-c, --config <file>] [--cwd <dir>] [-e, --env <name>] [--env-file <file>]... [--profile <name>] [--api-url <url>] [-v, --version]";
+let banner: Banner | undefined;
+
+function terminalSurface() {
+  return { stdoutIsTty: Boolean(process.stdout.isTTY), stderrIsTty: Boolean(process.stderr.isTTY), env: process.env };
+}
+
+/** The version line goes to stderr, where a command's own warnings go, so it never reaches a pipe; the top-level help is stdout. */
+function terminalBanner(plan: BannerPlan, stream: "stdout" | "stderr"): Banner {
+  const target = stream === "stdout" ? process.stdout : process.stderr;
+  return createBanner({
+    version: CLI_VERSION,
+    plan,
+    style: { color: colorWanted(Boolean(target.isTTY), process.env) },
+    hint: updateHint(process.execPath),
+    write: (line) => void target.write(`${line}\n`),
+    latest: () => outdatedVersion(CLI_VERSION),
+    notifiedAt: noticeShownAt,
+    markNotified: markNoticeShown,
+    now: Date.now,
+  });
+}
+
 const parsedArgv = extractGlobalFlags(process.argv.slice(2));
 if ("error" in parsedArgv) usageError(parsedArgv.error, GLOBAL_USAGE);
 const globals = parsedArgv.flags;
 if (globals.version) {
+  const quiet = process.argv.slice(2).some((arg) => arg === "-q" || arg === "--quiet");
+  if (process.stderr.isTTY && !process.env.CI && !quiet) {
+    const style = { color: colorWanted(true, process.env) };
+    const lines = bannerLines(CLI_VERSION, await outdatedVersion(CLI_VERSION), updateHint(process.execPath), style);
+    for (const line of lines) process.stderr.write(`${line}\n`);
+  }
   console.log(`sproutboat ${CLI_VERSION}`);
   process.exit(0);
 }
@@ -2697,7 +2731,7 @@ function buildSink(verbosity: Verbosity): BuildSink {
   };
 }
 const [command, ...args] = parsedArgv.rest;
-if (command === undefined || command === "help" || command === "-h" || command === "--help") help();
+if (command === undefined || command === "help" || command === "-h" || command === "--help") await help();
 if (args.includes("-h") || args.includes("--help")) commandHelp(command);
 
 // A flag a command cannot honour is an error, not a quiet no-op: `deploy --env staging` must not deploy.
@@ -2735,9 +2769,8 @@ if ("error" in checked) {
 }
 args.splice(0, args.length, ...checked.args);
 
-// A local log needs no network: skip the version check for it (#268).
-if (!(command === "tail" && args.some((arg) => arg === "--file" || arg.startsWith("--file="))))
-  await notifyIfOutdated(CLI_VERSION);
+banner = terminalBanner(bannerPlan(command, args, terminalSurface()), "stderr");
+await banner.open();
 
 switch (resolveCommand(command)) {
   case "init":

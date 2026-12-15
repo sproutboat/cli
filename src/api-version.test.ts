@@ -22,9 +22,19 @@ test("an older CLI is told what to do, and by whom", () => {
   expect(warning).toContain("0.8.0");
   expect(warning).toContain("0.6.1");
   expect(warning).toContain("(0.3.0)");
-  expect(warning).toContain("upgrade");
+  expect(warning).toContain("update: ");
 });
 
 test("the control version is optional in the message", () => {
   expect(controlVersionWarning(reply({ [MIN_CLI_HEADER]: "0.8.0" }), "0.6.1")).toContain("needs sproutboat 0.8.0");
+});
+
+test("the update line names the command for how this copy was installed, in the same words as the notice", () => {
+  const response = reply({ [MIN_CLI_HEADER]: "0.8.0", [CONTROL_VERSION_HEADER]: "0.3.0" });
+  expect(controlVersionWarning(response, "0.6.1", "/usr/local/lib/node_modules/sproutboat/bin/sproutboat")).toBe(
+    "this control plane (0.3.0) needs sproutboat 0.8.0 or newer, and you are on 0.6.1\n  update: npm i -g sproutboat@latest",
+  );
+  expect(controlVersionWarning(response, "0.6.1", "/work/app/node_modules/.bin/sproutboat")).toContain(
+    "update: bump the sproutboat dependency",
+  );
 });
