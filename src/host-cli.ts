@@ -51,7 +51,7 @@ export function hasHostFlag(args: readonly string[]): boolean {
 }
 
 const ONLY_WITH_HOST = new Map([
-  ["deploy", ["--kit", "--build", "--probe-path", "--force", ...OUTPUT_FLAGS]],
+  ["deploy", ["--kit", "--build", "--probe-path", "--force"]],
   ["rollback", ["--to", "--list", "--force", "--probe-path", "--no-wait", ...OUTPUT_FLAGS]],
 ]);
 

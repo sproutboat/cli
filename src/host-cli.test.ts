@@ -133,7 +133,8 @@ describe("the flags of deploy --host and rollback --host", () => {
     expect(hostOnlyFlag("deploy", ["--kit", "x"])).toBe("--kit");
     expect(hostOnlyFlag("deploy", ["--dry-run"])).toBeUndefined();
     expect(hostOnlyFlag("rollback", ["--list"])).toBe("--list");
-    expect(hostOnlyFlag("deploy", ["-q"])).toBe("-q");
+    expect(hostOnlyFlag("deploy", ["-q"])).toBeUndefined();
+    expect(hostOnlyFlag("deploy", ["--verbose"])).toBeUndefined();
     expect(hostOnlyFlag("rollback", ["--verbose"])).toBe("--verbose");
   });
 
@@ -230,8 +231,6 @@ describe("the commands, as a user runs them", () => {
       ["deploy", "--force"],
       ["rollback", "--list"],
       ["rollback", "--to", "x"],
-      ["deploy", "-q"],
-      ["deploy", "--verbose"],
       ["rollback", "--quiet"],
     ]) {
       const run = await cli(args);

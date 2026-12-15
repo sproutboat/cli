@@ -49,7 +49,8 @@ test("deploy report: files table, sizes, and every binding kind", () => {
       512,
     ),
   );
-  expect(out).toContain("🌱 sproutboat");
+  expect(out).toContain("sproutboat");
+  expect(out).not.toMatch(/\p{Extended_Pictographic}|\u2014|\u2013/u);
   expect(out).toContain("Porffor alpha-10 (08ac7ee)");
   expect(out).toContain("2.00 KiB"); // sprout size
   expect(out).toContain("512 B"); // manifest size

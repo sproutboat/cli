@@ -1,5 +1,6 @@
 /** Sproutboat Cloud sessions: endpoint detection, the device-code login (RFC 8628), whoami, logout and the team a command
  * acts for. Nothing here exits the process or reads the terminal, so tests drive it with an injected `CloudIo`. */
+import type { CloudOutput } from "./cloud-output";
 import { isSafeInteger, isString, jsonObject, parseJsonValue, type JsonObject } from "./json";
 import { addressesTried, fetchMulti } from "./multi-fetch";
 import { requiredSecretsMessage } from "./required-secrets";
@@ -29,6 +30,8 @@ export type CloudIo = {
   openUrl(url: string): boolean;
   sleep(ms: number): Promise<void>;
   choose(question: string, choices: string[]): Promise<string>;
+  /** Cloud deploy status lines and detail; absent in callers that only need `log`/`warn`. */
+  report?: CloudOutput;
 };
 
 export function parseBody(text: string): JsonObject | undefined {

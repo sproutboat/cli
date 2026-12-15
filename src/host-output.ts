@@ -33,7 +33,8 @@ export function formatStep(event: Step, style: OutputStyle): string {
   const coloured = paint(COLORS[event.mark])(SYMBOLS[event.mark]);
   if (event.value === undefined || event.value === "") return `${coloured} ${event.step}`;
   const padded = event.step.length >= STEP_WIDTH ? `${event.step} ` : event.step.padEnd(STEP_WIDTH);
-  return `${coloured} ${padded}${event.mark === "ok" ? paint("2")(event.value) : event.value}`;
+  const dimmed = event.mark === "ok" || event.mark === "wait" || event.mark === "skip";
+  return `${coloured} ${padded}${dimmed ? paint("2")(event.value) : event.value}`;
 }
 
 /** The one line a first build prints while the toolchain downloads: `… first build      downloading the toolchain`. */

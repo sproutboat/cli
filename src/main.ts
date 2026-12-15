@@ -113,6 +113,7 @@ import {
   deleteCloudApp,
   deployToCloud,
   formatKiB,
+  formatSeconds,
   hostFor,
   Interrupted,
   linkSplitKb,
@@ -213,10 +214,11 @@ import {
 } from "./storage-cli";
 import { bannerLines, bannerPlan, createBanner, type Banner, type BannerPlan } from "./banner";
 import { markNoticeShown, noticeShownAt, outdatedVersion, updateHint } from "./update-check";
-import { amber, bold, colorEnabled, colorWanted, dim, leaf, ok, rose } from "./style";
+import { amber, bold, colorEnabled, colorWanted, dim, ok, rose } from "./style";
 import { writeErr } from "./output";
 import { formatFailure, refusedEnvKey, refusedKey, type Failure } from "./failure";
 import { formatWhoami, type WhoamiTeam } from "./whoami-output";
+import { createCloudOutput } from "./cloud-output";
 import { launchFailure } from "./run";
 import { InitError, parseInitArgs, runInit, terminalInitIo } from "./init";
 import { pathToFileURL } from "node:url";
@@ -281,7 +283,11 @@ async function resolveApiUrl(
   return { apiUrl: target.apiUrl, source: target.source, target };
 }
 
-async function printTarget(target: Target): Promise<void> {
+/** The profile and endpoint lines: omitted for the default profile and endpoint, and under `-q`; true when printed. */
+async function printTarget(target: Target, options: { verbosity?: Verbosity } = {}): Promise<boolean> {
+  if (options.verbosity === "quiet") return false;
+  if (target.apiUrl === DEFAULT_API_URL && (target.profile === undefined || target.profile.name === DEFAULT_PROFILE))
+    return false;
   const profile = target.profile;
   const name = profile?.name ?? (await savedProfileName(target.apiUrl));
   const why = profile
@@ -290,12 +296,12 @@ async function printTarget(target: Target): Promise<void> {
       ? "the stored login for this endpoint"
       : "nothing stored for this endpoint";
   const credential = envToken();
-  console.log(
-    `profile   ${name ?? "-"}  ${dim(`(${why}${credential ? `; the credential comes from ${credential.source}` : ""})`)}`,
-  );
+  const profileValue = `${name ?? "-"}  (${why}${credential ? `; the credential comes from ${credential.source}` : ""})`;
+  process.stdout.write(`${"profile".padEnd(10)}${dim(profileValue)}\n`);
   const sourceLabel =
     target.source === "profile" ? `profile ${profile?.name}` : target.source === "default" ? "default" : target.source;
-  console.log(`endpoint  ${target.apiUrl}  ${dim(`(${sourceLabel})`)}`);
+  process.stdout.write(`${"endpoint".padEnd(10)}${dim(`${target.apiUrl}  (${sourceLabel})`)}\n`);
+  return true;
 }
 
 function failWith(failure: Failure): never {
@@ -1136,9 +1142,7 @@ async function whoami(args: string[]) {
   const { apiUrl, target, account: wanted } = await parseLoginArgs(args);
   const fromEnv = envToken();
   const saved = await savedProfile(apiUrl);
-  const defaultPlace =
-    target.apiUrl === DEFAULT_API_URL && (target.profile === undefined || target.profile.name === DEFAULT_PROFILE);
-  if (!defaultPlace) await printTarget(target);
+  await printTarget(target);
   const host = endpointHost(apiUrl);
   const style = { color: colorEnabled };
   const writeLines = (lines: ReturnType<typeof formatWhoami>) => {
@@ -1257,11 +1261,25 @@ async function whoami(args: string[]) {
   if (teams.some((team) => team.state !== "ok")) process.exitCode = 1;
 }
 
+function deployVerbosity(args: string[]): Verbosity {
+  const loud = args.includes("--verbose");
+  const hushed = args.includes("-q") || args.includes("--quiet");
+  if (loud && hushed)
+    usageError(
+      "deploy: --verbose and -q cannot be used together: one adds detail, the other removes it",
+      usageOf("deploy"),
+    );
+  return loud ? "verbose" : hushed ? "quiet" : "normal";
+}
+
 async function deploy(args: string[]) {
   if (hasHostFlag(args)) return hostCommand("deploy", args);
   const stray = hostOnlyFlag("deploy", args);
   if (stray !== undefined)
     usageError(`${stray} belongs to --host, which deploys to your own server`, usageOf("deploy"));
+  const verbosity = deployVerbosity(args);
+  const outputFlags = new Set(["--verbose", "-q", "--quiet"]);
+  args.splice(0, args.length, ...args.filter((arg) => !outputFlags.has(arg)));
   const flags = takeFlags(args, DEPLOY_FLAGS);
   refuseLegacyEnv(args);
   await refuseWhileLegacyDiffers(args.find((arg) => !arg.startsWith("--")));
@@ -1269,9 +1287,9 @@ async function deploy(args: string[]) {
   if (flags["--prepare-out"] !== undefined) return prepareOut(args, resolve(flags["--prepare-out"]));
   const dryRun = args.includes("--dry-run");
   const { apiUrl: targetUrl, target } = await resolveApiUrl(flags["--api-url"]);
-  await printTarget(target);
+  const headerShown = await printTarget(target, { verbosity });
   await requireCloud(targetUrl, dryRun);
-  await guard(() => deployCloud(args, targetUrl, flags));
+  await guard(() => deployCloud(args, targetUrl, flags, { verbosity, headerShown }));
 }
 
 async function parseLoginArgs(args: string[], options: { allowNewProfile?: boolean } = {}) {
@@ -1394,6 +1412,22 @@ function openInBrowser(url: string): boolean {
   }
 }
 
+function deployIo(verbosity: Verbosity): CloudIo {
+  const report = createCloudOutput(
+    { verbosity, color: colorEnabled },
+    { out: (line) => process.stdout.write(`${line}\n`), err: (line) => writeErr(line) },
+  );
+  return {
+    log: (line) => console.log(line),
+    warn: (line) => report.warn(line),
+    interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    openUrl: openInBrowser,
+    sleep: (ms) => Bun.sleep(ms),
+    choose: terminalIo().choose,
+    report,
+  };
+}
+
 function terminalIo(): CloudIo {
   return {
     log: (line) => console.log(line),
@@ -1489,9 +1523,16 @@ async function prepareOut(args: string[], outDir: string) {
   );
 }
 
-async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typeof takeFlags<DeployFlag>>) {
+async function deployCloud(
+  args: string[],
+  apiUrl: string,
+  flags: ReturnType<typeof takeFlags<DeployFlag>>,
+  options: { verbosity: Verbosity; headerShown: boolean },
+) {
+  const { verbosity, headerShown } = options;
   const dryRun = args.includes("--dry-run");
-  const io = terminalIo();
+  const io = deployIo(verbosity);
+  const report = io.report!;
   const directory = args.find((arg) => !arg.startsWith("--"));
   const project = await readProjectConfig(directory);
   const name = project.config.name;
@@ -1515,7 +1556,7 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
     });
   } catch (error) {
     if (!dryRun || !(error instanceof CloudError)) throw error;
-    io.warn(`! ${error.message}; the plan below uses a placeholder team`);
+    report.warn(`${error.message}; the plan below uses a placeholder team`);
   }
   const team = session?.slug ?? account ?? "<team>";
   const platformName = hostFor(name, team);
@@ -1528,7 +1569,7 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
   const secretsFile = flags["--secrets-file"];
   if (secretsFile !== undefined) {
     const read = await readSecretsFileOrFail(resolve(secretsFile));
-    for (const warning of read.warnings) io.warn(`! ${warning}`);
+    for (const warning of read.warnings) report.warn(warning);
     secretValues = read.values;
   }
   // Every stored secret is bound, declared in the config or not (Cloudflare binds them all): the names the app holds now, and the ones this deploy sets.
@@ -1536,7 +1577,7 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
   const stored = session
     ? await storedSecretNames({ apiUrl, token: session.token, tokenFromEnv: session.source !== "stored login" }, name)
     : { names: [], warning: undefined };
-  if (stored.warning) io.warn(`! ${stored.warning}`);
+  if (stored.warning) report.warn(stored.warning);
   // Wrangler's secrets.required (wrangler.jsonc, wrangler.toml): a deploy that would leave one unset is refused, before anything is built or uploaded, with Wrangler's words.
   // The Cloud refuses the same deploy on its own (a Git push and the API never pass here), so with no listing (no login for a --dry-run, no secret:list) the deploy goes up and the answer comes from it.
   // The legacy sproutboat.jsonc keeps its list of declared secrets as a warning: there "secrets" says what to bind, not what the app cannot run without.
@@ -1547,7 +1588,7 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
     // --dry-run never fails on it (Wrangler's dry run skips the Worker lookup and adds the inherit bindings without checking them): it only warns.
     if (project.dialect === "wrangler" && unset.length > 0 && !dryRun)
       fail(requiredSecretsMessage(unset, stored.exists === false));
-    for (const warning of unsetSecretWarnings(unset)) io.warn(`! ${warning}`);
+    for (const warning of unsetSecretWarnings(unset)) report.warn(warning);
   }
   // The legacy upload sets --secrets-file values only after the build, and the Cloud checks secrets.required when the build is accepted: a name held only by the file would be refused.
   // Only when the app's secrets are actually known: with no listing (no login, no secret:list) a name the app may already hold would be refused wrongly, so the Cloud answers.
@@ -1571,7 +1612,7 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
     cloudBindings = mapCloudBindings(cfg, services.length);
     checkDurableObjectExports(cfg, project.directory);
   });
-  for (const warning of cloudBindings.warnings) io.warn(`! ${warning}`);
+  for (const warning of cloudBindings.warnings) report.warn(warning);
 
   const assets = project.config.assets ? buildAssetBundle(project.directory, project.config.assets) : undefined;
   // Regular deploys build in the Cloud from the bundled source. --module (a prebuilt module) and --sproutd with
@@ -1590,7 +1631,7 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
   const fromSource = modulePath === undefined && !compiled;
   if (compiled) {
     modulePath = resolve(tmpdir(), `sproutboat-${name}-${process.pid}.so`);
-    console.log(dim("Compiling the module (sproutd)…"));
+    report.step("wait", "compiling", "module (sproutd)");
     await compileModule({
       project: name,
       emit: async () => {
@@ -1617,33 +1658,33 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
     }
   }
 
-  console.log(`app       ${bold(name)}`);
-  console.log(`team      ${team}${session ? "" : dim("  (not resolved)")}`);
-  console.log(`endpoint  ${apiUrl}`);
-  console.log(`route     ${describePlatformName(workersDev, project.configFile, platformName)}`);
-  for (const line of describeDate(project.declaredDate)) console.log(line);
-  for (const line of describeLimits(project.limits, project.limitSources)) console.log(line);
+  report.head(name, team);
+  const planInfo = (label: string, value: string) => report.info(label, value, { always: dryRun });
+  if (!headerShown) planInfo("endpoint", apiUrl);
+  planInfo("route", describePlatformName(workersDev, project.configFile, platformName));
+  for (const line of describeDate(project.declaredDate)) planInfo("compat", line.replace(/^compat\s+/, ""));
+  for (const line of describeLimits(project.limits, project.limitSources))
+    planInfo("limits", line.replace(/^limits\s+/, ""));
   if (assets)
-    console.log(
-      `assets    ${assets.files} files, ${assetBake ? describeAssetBake(assetBake) : bundleUpload ? "served by the edge, and read from the Cloud's asset store by a worker that asks for them" : "served by the edge (a prebuilt module carries its own)"}`,
+    planInfo(
+      "assets",
+      `${assets.files} files · ${assetBake ? describeAssetBake(assetBake) : bundleUpload ? "served by the edge, and read from the Cloud's asset store by a worker that asks for them" : "served by the edge (a prebuilt module carries its own)"}`,
     );
-  for (const line of describeCloudBindings(cloudBindings)) console.log(`binding   ${line}`);
+  for (const line of describeCloudBindings(cloudBindings)) planInfo("binding", line);
   if (undeclared.length > 0)
-    console.log(
-      `secrets   ${undeclared.join(", ")} bound although the config does not declare them (stored on the app)`,
-    );
+    planInfo("secrets", `${undeclared.join(", ")} bound although the config does not declare them (stored on the app)`);
   if (services.length > 0)
-    console.log(`services  ${services.map((entry) => `${entry.binding} -> ${entry.service}`).join(", ")}`);
-  if (secretValues) console.log(`secrets   ${Object.keys(secretValues).length} from ${secretsFile} (set, others kept)`);
+    planInfo("services", services.map((entry) => `${entry.binding} -> ${entry.service}`).join(", "));
+  if (secretValues) planInfo("secrets", `${Object.keys(secretValues).length} from ${secretsFile} (set, others kept)`);
   if (fromSource)
-    console.log(
+    planInfo(
+      "build",
       bundleUpload
-        ? `build     in the Cloud: your bundle and its metadata go up as they are, the Cloud emits and compiles them`
-        : `build     in the Cloud, from your bundled source${legacyWhy ? dim(`  (the legacy upload: ${legacyWhy})`) : ""}`,
+        ? "in the Cloud: your bundle and its metadata go up as they are, the Cloud emits and compiles them"
+        : `in the Cloud, from your bundled source${legacyWhy ? ` (the legacy upload: ${legacyWhy})` : ""}`,
     );
   if (dryRun) {
-    console.log("\n--dry-run: not uploading.");
-    if (fromSource) console.log(dim("  A real deploy bundles your source, uploads it and has the Cloud build it."));
+    report.step("ok", "dry run", "nothing built or uploaded", { final: true });
     if (compiled) rmSync(modulePath!, { force: true });
     return;
   }
@@ -1659,57 +1700,55 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
     certificate?: CertOutcome;
   }) => {
     if (result.generation === undefined) {
-      console.log(`\n${leaf("🌱")} ${bold(leaf(`Build queued for ${name}`))}`);
-      console.log(dim(`  status  ${apiUrl}/v1/builds/${result.buildId}`));
+      report.step("ok", "queued", `${apiUrl}/v1/builds/${result.buildId}`, { final: true });
       return;
     }
-    const cert = result.certificate && result.certificate.state !== "ready" ? result.certificate : undefined;
-    if (cert) {
-      // The app is live, but its address fails the TLS handshake until the team certificate is installed: never present it as ready.
-      console.log(
-        `\n${amber(`! ${result.created ? "Created" : "Updated"} ${name}, but its address is not ready yet`)}`,
-      );
-      console.log(`  ${dim(result.url ?? cert.host)}`);
-      console.log(
-        cert.state === "pending"
-          ? `  ${amber(`The HTTPS certificate for ${cert.host.split(".").slice(1).join(".")} is still being issued (a new team's first one takes about 3 minutes; this deploy waited ${Math.round(cert.waitedMs / 1000)} s). Try the address again in a minute or two.`)}`
-          : cert.state === "unchecked"
-            ? `  ${amber(`The deploy succeeded, but its HTTPS certificate could not be checked (${cert.error}). If the address fails the TLS handshake, try again in a few minutes.`)}`
-            : `  ${amber(`The HTTPS certificate for ${cert.host.split(".").slice(1).join(".")} could not be issued${cert.error ? `: ${cert.error}` : ""}. The Cloud retries on its own; if the address still fails in 15 minutes, tell the Sproutboat team.`)}`,
-      );
-    } else {
-      console.log(`\n${leaf("🌱")} ${bold(leaf(`${result.created ? "Created" : "Updated"} ${name}`))}`);
-    }
-    if (cert) {
-      // the address is in the warning above
-    } else if (result.url) {
-      console.log(`  ${bold(result.url)}`);
-    } else {
-      // The routes the deploy read before it started can be stale by now (a build takes minutes), so ask the Cloud again.
-      const routes = await listCloudRoutes({ apiUrl, token: session!.token, tokenFromEnv }, name).then(
-        (live) => live.routes.map((entry) => entry.route),
-        () => result.routes,
-      );
-      if (routes.length === 0)
-        console.log(
-          dim(
-            `  no public address: workers_dev is false and the app has no other route (set it to true, or add a route in the dashboard)`,
-          ),
-        );
-      else console.log(dim(`  not on ${platformName}; routed on ${routes.join(", ")}`));
-    }
-    console.log(dim(`  generation ${result.generation}  ·  team ${team}`));
     if (result.applied === false) {
       fail(
         `generation ${result.generation} is saved but no host has applied it after 120 s; it applies when a host is available (check with: sproutboat whoami, or the dashboard)`,
       );
+    }
+    const cert = result.certificate && result.certificate.state !== "ready" ? result.certificate : undefined;
+    const generation = result.generation;
+    if (cert) {
+      // The app is live, but its address fails the TLS handshake until the team certificate is installed: never present it as ready.
+      const zone = cert.host.split(".").slice(1).join(".");
+      const why =
+        cert.state === "pending"
+          ? `the HTTPS certificate for *.${zone} is still being issued (a new team's first one takes about 3 minutes; this deploy waited ${formatSeconds(cert.waitedMs)}); try the address again in a minute or two`
+          : cert.state === "unchecked"
+            ? `the HTTPS certificate could not be checked (${cert.error}); if the address fails the TLS handshake, try again in a few minutes`
+            : `the HTTPS certificate for *.${zone} could not be issued${cert.error ? `: ${cert.error}` : ""}; the Cloud retries on its own`;
+      report.step(
+        "warn",
+        "live",
+        `${result.url ?? cert.host} · generation ${generation} · address not ready yet · ${why}`,
+        { final: true },
+      );
+      return;
+    }
+    if (result.url) {
+      report.step("ok", "live", `${result.url} · generation ${generation}`, { final: true });
+      return;
+    }
+    // The routes the deploy read before it started can be stale by now (a build takes minutes), so ask the Cloud again.
+    const routes = await listCloudRoutes({ apiUrl, token: session!.token, tokenFromEnv }, name).then(
+      (live) => live.routes.map((entry) => entry.route),
+      () => result.routes,
+    );
+    if (routes.length === 0) {
+      report.step("warn", "live", `no public address · generation ${generation}`, { final: true });
+    } else {
+      report.step("ok", "live", `${routes.map((route) => `https://${route}`).join(", ")} · generation ${generation}`, {
+        final: true,
+      });
     }
   };
   if (fromSource) {
     const bundledBytes = bundleUpload
       ? Buffer.byteLength(bundleUpload.modules[0]!.content, "utf8")
       : Bun.file(sourceUnit!).size;
-    console.log(`  Bundling   ${entryLabel(cfg)} (${formatKiB(bundledBytes)})`);
+    report.step("ok", "bundled", `${entryLabel(cfg)} · ${formatKiB(bundledBytes)}`);
     const controller = new AbortController();
     const interrupt = () => controller.abort();
     process.once("SIGINT", interrupt);
@@ -1744,13 +1783,13 @@ async function deployCloud(args: string[], apiUrl: string, flags: ReturnType<typ
       } catch (error) {
         if (!(error instanceof BundleKindUnavailable) || bundleUpload === undefined) throw error;
         // An older Cloud, or one with no bundle builder yet: nothing was accepted, so the legacy upload goes ahead.
-        io.warn(
-          `! this Cloud does not take a bundle upload (${error.message}); uploading the legacy generated source instead`,
+        report.warn(
+          `this Cloud does not take a bundle upload (${error.message}); uploading the legacy generated source instead`,
         );
         refuseLateRequired(`this Cloud does not take a bundle upload: ${error.message}`);
         const unit = await emitStandaloneUnit(directory, undeclared);
         const warning = unit.assetBake && assetBakeWarning(unit.assetBake);
-        if (warning) io.warn(`! ${warning}`);
+        if (warning) report.warn(warning);
         result = await send({ sourcePath: unit.generatedPath });
       }
       await printResult(result);

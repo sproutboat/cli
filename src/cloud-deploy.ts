@@ -13,6 +13,16 @@ import type { SproutboatConfig } from "./config";
 import { MAX_BINDINGS, type CloudBindings, type RecordBinding, type RecordQueueConsumer } from "./cloud-bindings";
 import type { BundleUpload } from "./bundle-deploy";
 import { authHeaders, cannotReach, CloudError, explainApiFailure, parseBody, type CloudIo } from "./cloud";
+import {
+  createCloudOutput,
+  formatBuildState,
+  formatBuildSummary,
+  formatKiB,
+  formatLogLines,
+  formatMB,
+  formatSeconds,
+  type CloudOutput,
+} from "./cloud-output";
 import { isSafeInteger, isString, jsonObject, type JsonObject, type JsonValue } from "./json";
 import { moduleInputDigest, recordModule, reusableModule } from "./module-cache";
 import { fetchMulti } from "./multi-fetch";
@@ -50,7 +60,24 @@ export function buildFailureText(error: { code?: string; message: string } | nul
   return sentences.map((s, i) => (i === 0 ? s : `\n  ${s}`)).join("");
 }
 
+export {
+  formatBuildState,
+  formatBuildSummary,
+  formatKiB,
+  formatLogLines,
+  formatMB,
+  formatSeconds,
+} from "./cloud-output";
+
 export const hostFor = (project: string, team: string): string => `${project}.${team}.sproutboat.app`;
+
+function reportOf(io: CloudIo): CloudOutput {
+  if (io.report) return io.report;
+  return createCloudOutput(
+    { verbosity: "normal", color: false },
+    { out: (line) => io.log(line), err: (line) => io.warn(line) },
+  );
+}
 
 type AssetVariant = { hash: string; size: number };
 type CloudAssetEntry = AssetEntry & { br?: AssetVariant; gz?: AssetVariant };
@@ -354,7 +381,7 @@ async function sendWithHosts(
     );
   if (body?.path !== "hosts_patch" || !String(body.error).startsWith("unknown key"))
     throw new CloudError(explainApiFailure(400, answer.text, plan.tokenFromEnv));
-  io.log(dim("  hosts   this Cloud has no hosts_patch yet; sending its current routes back with this deploy's"));
+  reportOf(io).info("hosts", "this Cloud has no hosts_patch yet; sending its current routes back with this deploy's");
   return call(request({ hosts: routesAfter(live, wanted, unroute) }));
 }
 
@@ -393,7 +420,7 @@ async function resolveAssets(
     const ref = spec?.assets_manifest_ref;
     if (isString(ref)) {
       assetsRef = ref;
-      io.log(`  assets  keeping the current ${ref.slice(0, 19)}`);
+      reportOf(io).info("assets", `keeping the current ${ref.slice(0, 19)}`);
     }
   }
   return { created, assetsRef, hosts };
@@ -407,7 +434,7 @@ export async function waitForApply(
   signal?: AbortSignal,
 ): Promise<boolean> {
   const deadline = Date.now() + (plan.waitMs ?? 120_000);
-  io.log(`  record generation ${generation} written; waiting for a host to apply it`);
+  reportOf(io).info("apply", `record generation ${generation} written; waiting for a host to apply it`);
   for (;;) {
     if (signal?.aborted)
       throw new Interrupted(`interrupted; generation ${generation} is saved and applies when a host is available`);
@@ -461,20 +488,21 @@ export async function waitForCertificate(
     if (route?.kind !== "platform" || (state !== "pending" && state !== "ready" && state !== "failed"))
       return undefined;
     if (state === "ready") {
-      if (announced)
-        io.log(ok(`  certificate  ready for *.${zone} (after ${Math.max(1, Math.round(waitedMs / 1000))} s)`));
+      if (announced) reportOf(io).step("ok", "certificate", `ready for *.${zone} · ${formatSeconds(waitedMs)}`);
       return { state, host, error: null, waitedMs };
     }
     const error = isString(cert?.error) ? cert.error : null;
     if (state === "failed") return { state, host, error, waitedMs };
     if (!announced) {
       announced = true;
-      io.log(
-        `  certificate  ordering the HTTPS certificate for *.${zone}; a new team's first one takes about 3 minutes (waiting up to ${Math.round((plan.certWaitMs ?? CERT_WAIT_MS) / 1000)} s)`,
+      reportOf(io).step(
+        "wait",
+        "certificate",
+        `ordering for *.${zone} · a new team's first one takes about 3 minutes (waiting up to ${formatSeconds(plan.certWaitMs ?? CERT_WAIT_MS)})`,
       );
     } else if (Date.now() - lastNote >= CERT_NOTE_EVERY_MS) {
       lastNote = Date.now();
-      io.log(`  certificate  still being issued (${Math.round(waitedMs / 1000)} s)`);
+      reportOf(io).step("wait", "certificate", `still being issued · ${formatSeconds(waitedMs)}`);
     }
     if (signal?.aborted)
       throw new Interrupted(`interrupted; the app is live, its certificate for *.${zone} is still being issued`);
@@ -491,7 +519,8 @@ export async function deployToCloud(plan: CloudDeployPlan, io: CloudIo): Promise
 
   const bytes = new Uint8Array(readFileSync(plan.modulePath));
   const sha = createHash("sha256").update(bytes).digest("hex");
-  io.log(`  module  ${sha.slice(0, 12)} (${(bytes.byteLength / 1024).toFixed(0)} KiB)`);
+  reportOf(io).step("ok", "uploaded", `module ${sha.slice(0, 12)} · ${formatKiB(bytes.byteLength)}`);
+  reportOf(io).info("hash", `module ${sha}`);
   await call({ method: "PUT", path: `/v1/modules/${sha}`, body: bytes });
 
   const put = await sendWithHosts(plan, call, plan.hosts, plan.unroute ?? [], liveHosts, io, (hosts) => {
@@ -502,7 +531,7 @@ export async function deployToCloud(plan: CloudDeployPlan, io: CloudIo): Promise
   });
   const generation = put.body?.record_generation;
   if (!isSafeInteger(generation)) throw new CloudError("the Cloud's reply carried no record generation");
-  for (const message of replyWarnings(put.body)) io.warn(`! ${message}`);
+  for (const message of replyWarnings(put.body)) reportOf(io).warn(message);
   const url = plan.hosts[0] === undefined ? undefined : `https://${plan.hosts[0]}`;
   const routes = routesAfter(liveHosts, plan.hosts, plan.unroute ?? []);
   if (plan.noWait) return { created, generation, url, routes, applied: "skipped" };
@@ -541,7 +570,8 @@ async function pushAssets(call: CallFn, bundle: AssetBundle, io: CloudIo): Promi
     path: `/v1/assets/manifests/${bundle.manifestSha}`,
     body: new TextEncoder().encode(bundle.manifestText),
   });
-  io.log(`  assets  ${bundle.files} files, ${uploaded} of ${hashes.length} blobs uploaded`);
+  reportOf(io).step("ok", "assets", `${bundle.files} files · ${uploaded} of ${hashes.length} blobs uploaded`);
+  reportOf(io).info("hash", `assets manifest ${bundle.manifestSha}`);
 }
 
 export type ModuleInputs = {
@@ -879,49 +909,6 @@ export function parseBuildView(body: JsonObject | undefined): BuildView {
   };
 }
 
-export const formatKiB = (bytes: number): string => `${Math.max(1, Math.round(bytes / 1024))} KiB`;
-export const formatMB = (bytes: number): string => `${Math.round(bytes / 1048576)} MB`;
-export const formatSeconds = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
-
-/** A step's time: under a second, tenths up to 10 s, whole seconds up to a minute, then minutes and seconds, rounded once (119.6 s is "2 min", never "1 min 60 s"). */
-export function formatStepDuration(ms: number): string {
-  if (ms < 1000) return "<1 s";
-  if (ms < 10_000) return `${(ms / 1000).toFixed(1)} s`;
-  const total = Math.round(ms / 1000);
-  if (total < 60) return `${total} s`;
-  const sec = total % 60;
-  return sec === 0 ? `${total / 60} min` : `${Math.floor(total / 60)} min ${sec} s`;
-}
-
-export function formatBuildSummary(view: BuildView): string {
-  if (view.cached) return "Built (cached, identical to an earlier build)";
-  const parts: string[] = [];
-  const { wallMs, peakMemoryBytes } = view.stats;
-  if (wallMs !== null) parts.push(`Built in ${formatSeconds(wallMs)}`);
-  if (peakMemoryBytes !== null) parts.push(`peak memory ${formatMB(peakMemoryBytes)}`);
-  return parts.length === 0
-    ? "Built"
-    : parts[0]!.startsWith("Built")
-      ? parts.join(" · ")
-      : `Built · ${parts.join(" · ")}`;
-}
-
-export function formatBuildState(state: string, position: number | null, waiting: string | null = null): string {
-  if (state === "queued") {
-    const queued = position === null ? "queued" : `queued (position ${position})`;
-    return waiting ? `${queued}, ${waiting}` : queued;
-  }
-  if (state === "building") return "building";
-  return state;
-}
-
-export function formatLogLines(text: string): string[] {
-  return text
-    .replace(/\n+$/, "")
-    .split("\n")
-    .map((line) => `${dim("  |")} ${line}`);
-}
-
 /** The named steps of a Cloud build (Initializing build environment ... Deploying), as the control plane sends them: a heading when the log moves to a new step and a summary of the times at the end. */
 type BuildStepRow = { key: string; label: string; state: string; ms: number | null };
 const STEP_FALLBACK = new Map([
@@ -969,7 +956,7 @@ export class BuildStepLog {
 
   /** What each step took, printed once when the build is over; nothing for a Cloud that sends no steps. */
   summary(): string[] {
-    const dur = (ms: number | null) => (ms === null ? "" : `  ${formatStepDuration(ms)}`);
+    const dur = (ms: number | null) => (ms === null ? "" : `  ${formatSeconds(ms)}`);
     return this.rows
       .filter((r) => r.state !== "pending" && r.state !== "skipped")
       .map((r) =>
@@ -1048,7 +1035,10 @@ async function followBuild(
   io: CloudIo,
   onState: (state: string, position: number | null, waiting: string | null) => void,
   signal: AbortSignal | undefined,
+  onLog?: (line: string) => void,
 ): Promise<BuildView> {
+  const report = reportOf(io);
+  const emitLog = onLog ?? ((line: string) => report.detail(line));
   const headers = new Headers(authHeaders(plan.token));
   headers.set("accept", "text/event-stream");
   let lastSeq = 0;
@@ -1102,10 +1092,10 @@ async function followBuild(
                 })
               : [];
             // A Cloud with steps sends each line with its step; an older one only the chunk.
-            if (parts.length) for (const p of parts) for (const line of steps.part(p.step, p.text)) io.log(line);
-            else if (isString(body?.text)) for (const line of formatLogLines(body.text)) io.log(line);
+            if (parts.length) for (const p of parts) for (const line of steps.part(p.step, p.text)) emitLog(line);
+            else if (isString(body?.text)) for (const line of formatLogLines(body.text)) emitLog(line);
           } else if (frame.event === "done") {
-            for (const line of steps.summary()) io.log(line);
+            for (const line of steps.summary()) emitLog(line);
             return parseBuildView(body);
           } else if (frame.event === "error") {
             throw new CloudError(
@@ -1142,16 +1132,22 @@ export async function tailBuild(
   if (reply.status === 404)
     throw new CloudError(`no deployment "${id}" in this team; \`sproutboat deployments list\` shows the ids`);
   const first = parseBuildView(reply.body);
-  let shown = "";
+  const report = reportOf(io);
+  let shown: string | undefined;
   const onState = (state: string, position: number | null, waiting: string | null) => {
-    if (state === "") return;
-    const line = `  Building   ${formatBuildState(state, position, waiting)}`;
-    if (line === shown || TERMINAL.has(state)) return;
-    shown = line;
-    io.log(line);
+    if (state === "" || TERMINAL.has(state)) return;
+    const value = formatBuildState(state, position, waiting);
+    const key = value ?? "";
+    if (key === shown) return;
+    if (shown !== undefined && value === undefined) {
+      shown = key;
+      return;
+    }
+    shown = key;
+    report.step("wait", "building", value);
   };
   onState(first.state, first.position, first.waiting);
-  return followBuild({ ...credentials, ...tune }, call, first, io, onState, signal);
+  return followBuild({ ...credentials, ...tune }, call, first, io, onState, signal, (line) => io.log(line));
 }
 
 /**
@@ -1173,7 +1169,7 @@ async function patchSecretsAfterBuild(
     );
   const next = reply.body?.record_generation;
   if (!isSafeInteger(next)) throw new CloudError("the Cloud's reply to the secrets write carried no record generation");
-  io.log(`  secrets    ${names.length} set (${names.join(", ")}); generation ${next} written`);
+  reportOf(io).step("ok", "secrets", `${names.length} set (${names.join(", ")}) · generation ${next}`);
   return next;
 }
 
@@ -1192,6 +1188,7 @@ function explainBuildRefusal(result: CallResult): string {
 
 export async function buildAndDeploy(plan: BuildPlan, io: CloudIo, signal?: AbortSignal): Promise<BuildDeployResult> {
   const call = makeCall(plan);
+  const report = reportOf(io);
   if ((plan.bundle === undefined) === (plan.sourcePath === undefined))
     throw new CloudError("a build deploy needs a bundle or a generated source, and not both");
   const uploads = prepareUploads(plan);
@@ -1215,11 +1212,12 @@ export async function buildAndDeploy(plan: BuildPlan, io: CloudIo, signal?: Abor
   for (const upload of uploads) {
     const needed = Array.isArray(missingBody) && missingBody.includes(upload.sha);
     const what = plan.bundle === undefined ? "source" : upload.name;
-    const label = `  Uploading  ${what} ${upload.sha.slice(0, 12)} (${formatKiB(upload.bytes.byteLength)})`;
+    const value = `${what} ${upload.sha.slice(0, 12)} · ${formatKiB(upload.bytes.byteLength)}`;
     if (needed) {
-      io.log(label);
+      report.step("ok", "uploaded", value);
       await call({ method: "PUT", path: `/v1/sources/${upload.sha}`, body: upload.bytes });
-    } else io.log(`${label}  unchanged`);
+    } else report.step("skip", "uploaded", `${value} · unchanged`);
+    report.info("hash", `${what} ${upload.sha}`);
   }
 
   const cli: BuildCli = { version: plan.cli.version };
@@ -1257,25 +1255,28 @@ export async function buildAndDeploy(plan: BuildPlan, io: CloudIo, signal?: Abor
     throw new BundleKindUnavailable(explainBuildRefusal(accepted));
   if (accepted.status === 429 || accepted.status === 503) throw new CloudError(explainBuildRefusal(accepted));
   let view = parseBuildView(accepted.body);
-  for (const message of replyWarnings(accepted.body)) io.warn(`! ${message}`);
+  for (const message of replyWarnings(accepted.body)) report.warn(message);
   const url = plan.hosts[0] === undefined ? undefined : `https://${plan.hosts[0]}`;
   const routes = routesAfter(liveHosts, plan.hosts, plan.unroute ?? []);
 
-  let shown = "";
+  let shown: string | undefined;
   const onState = (state: string, position: number | null, waiting: string | null) => {
-    if (state === "") return;
-    const line = `  Building   ${formatBuildState(state, position, waiting)}`;
-    if (line === shown || TERMINAL.has(state)) return;
-    shown = line;
-    io.log(line);
+    if (state === "" || TERMINAL.has(state)) return;
+    const value = formatBuildState(state, position, waiting);
+    const key = value ?? "";
+    if (key === shown) return;
+    if (shown !== undefined && value === undefined) {
+      shown = key;
+      return;
+    }
+    shown = key;
+    report.step("wait", "building", value);
   };
 
   if (!TERMINAL.has(view.state)) {
     onState(view.state, view.position, view.waiting);
-    if (plan.noWait) {
-      io.log(`  Build      ${view.id} accepted; status at /v1/builds/${view.id}`);
+    if (plan.noWait)
       return { created, generation: undefined, url, routes, applied: "skipped", buildId: view.id, build: view };
-    }
     try {
       view = await followBuild(plan, call, view, io, onState, signal);
     } catch (error) {
@@ -1292,10 +1293,10 @@ export async function buildAndDeploy(plan: BuildPlan, io: CloudIo, signal?: Abor
   if (view.state === "canceled") throw new CloudError(`build canceled${view.error ? `: ${view.error.message}` : ""}`);
   if (view.state === "failed") {
     const { peakMemoryBytes } = view.stats;
-    if (peakMemoryBytes !== null) io.log(`  peak memory ${formatMB(peakMemoryBytes)}`);
+    if (peakMemoryBytes !== null) report.step("fail", "built", `peak memory ${formatMB(peakMemoryBytes)}`);
   }
   if (view.state === "failed") throw new CloudError(`build failed: ${buildFailureText(view.error)}`);
-  io.log(ok(formatBuildSummary(view)));
+  report.step("ok", "built", formatBuildSummary(view));
   let generation = view.recordGeneration;
   if (generation === undefined) throw new CloudError("the Cloud's reply carried no record generation");
   if (secretNames.length > 0 && plan.bundle === undefined) {

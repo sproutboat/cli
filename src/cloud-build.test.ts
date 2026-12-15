@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import type { CloudIo } from "./cloud";
+import { createCloudOutput, formatSeconds, type CloudOutput } from "./cloud-output";
 import {
   buildAndDeploy,
   buildFailureHeadline,
@@ -14,7 +15,6 @@ import {
   deployToCloud,
   formatBuildState,
   formatBuildSummary,
-  formatStepDuration,
   formatLogLines,
   hostFor,
   Interrupted,
@@ -31,16 +31,32 @@ const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
 
 type CertCall = Parameters<typeof waitForCertificate>[0];
 
-function fakeIo(overrides: Partial<CloudIo> = {}) {
+function fakeIo(
+  overrides: Partial<CloudIo> = {},
+  options: { verbosity?: "quiet" | "normal" | "verbose"; color?: boolean } = {},
+) {
   const lines: string[] = [];
+  const log = (l: string) => {
+    lines.push(l);
+    overrides.log?.(l);
+  };
+  const warn = (l: string) => {
+    lines.push(l);
+    overrides.warn?.(l);
+  };
+  const report: CloudOutput = createCloudOutput(
+    { verbosity: options.verbosity ?? "normal", color: options.color ?? false },
+    { out: log, err: warn },
+  );
   const io: CloudIo = {
-    log: (l) => lines.push(l),
-    warn: (l) => lines.push(l),
     interactive: false,
     openUrl: () => true,
     sleep: async () => {},
     choose: async (_q, choices) => choices[0]!,
     ...overrides,
+    log,
+    warn,
+    report,
   };
   return { io, lines };
 }
@@ -58,32 +74,29 @@ const view = (extra: JsonObject = {}) =>
   });
 
 describe("build formatting", () => {
-  test("a step's time is rounded once: 119.6 s is 2 min, 59.6 s is 1 min", () => {
-    expect(formatStepDuration(400)).toBe("<1 s");
-    expect(formatStepDuration(4_100)).toBe("4.1 s");
-    expect(formatStepDuration(14_580)).toBe("15 s");
-    expect(formatStepDuration(59_400)).toBe("59 s");
-    expect(formatStepDuration(59_600)).toBe("1 min");
-    expect(formatStepDuration(75_000)).toBe("1 min 15 s");
-    expect(formatStepDuration(119_600)).toBe("2 min");
-    expect(formatStepDuration(125_400)).toBe("2 min 5 s");
+  test("a step's time is seconds with one decimal, under a tenth as <0.1 s", () => {
+    expect(formatSeconds(40)).toBe("<0.1 s");
+    expect(formatSeconds(400)).toBe("0.4 s");
+    expect(formatSeconds(4_100)).toBe("4.1 s");
+    expect(formatSeconds(14_580)).toBe("14.6 s");
+    expect(formatSeconds(59_400)).toBe("59.4 s");
+    expect(formatSeconds(119_600)).toBe("119.6 s");
   });
   test("the summary shows time and peak memory, never the cap", () => {
-    expect(formatBuildSummary(view())).toBe("Built in 4.1 s · peak memory 742 MB");
+    expect(formatBuildSummary(view())).toBe("4.1 s · peak memory 742 MB");
   });
   test("a null peak omits the memory part", () => {
-    expect(formatBuildSummary(view({ stats: { wall_ms: 900, peak_memory_bytes: null } }))).toBe("Built in 0.9 s");
-    expect(formatBuildSummary(view({ stats: null }))).toBe("Built");
+    expect(formatBuildSummary(view({ stats: { wall_ms: 900, peak_memory_bytes: null } }))).toBe("0.9 s");
+    expect(formatBuildSummary(view({ stats: null }))).toBeUndefined();
   });
   test("a cached build says so", () => {
-    expect(formatBuildSummary(view({ cached: true, stats: null }))).toBe(
-      "Built (cached, identical to an earlier build)",
-    );
+    expect(formatBuildSummary(view({ cached: true, stats: null }))).toBe("cached · identical to an earlier build");
   });
   test("queue state and log gutter", () => {
-    expect(formatBuildState("queued", 1)).toBe("queued (position 1)");
+    expect(formatBuildState("queued", 1)).toBe("queued, position 1");
     expect(formatBuildState("queued", null)).toBe("queued");
-    expect(formatBuildState("queued", 1, "waiting for memory")).toBe("queued (position 1), waiting for memory");
+    expect(formatBuildState("queued", 1, "waiting for memory")).toBe("queued, position 1, waiting for memory");
+    expect(formatBuildState("building", null)).toBeUndefined();
     expect(formatLogLines("a\nb\n\n")).toEqual(["  | a", "  | b"]);
   });
   test("parseBuildView rejects a reply that is not a build", () => {
@@ -160,13 +173,9 @@ describe("buildAndDeploy", () => {
         buildId: "bld_1",
       });
       expect(lines).toEqual([
-        `  Uploading  source ${sha256(source).slice(0, 12)} (1 KiB)`,
-        "  Building   queued (position 1)",
-        "  Building   building",
-        "  | porffor: compiled in 1.0 s",
-        "  | Compiled in 4.1 s",
-        "✓ Built in 4.1 s · peak memory 742 MB",
-        "  record generation 1 written; waiting for a host to apply it",
+        `✓ uploaded         source ${sha256(source).slice(0, 12)} · 1 KiB`,
+        "… building         queued, position 1",
+        "✓ built            4.1 s · peak memory 742 MB",
       ]);
       expect(cloud.sources.get(sha256(source))).toBeDefined();
       expect(cloud.buildRequests).toEqual([
@@ -190,10 +199,8 @@ describe("buildAndDeploy", () => {
       expect(result.applied).toBe(true);
       expect(result.certificate).toMatchObject({ state: "ready", host: "hello.acme.sproutboat.app" });
       expect(lines.filter((l) => l.includes("certificate"))).toHaveLength(2);
-      expect(lines.find((l) => l.includes("ordering the HTTPS certificate for *.acme.sproutboat.app"))).toContain(
-        "about 3 minutes",
-      );
-      expect(lines.at(-1)).toContain("certificate  ready for *.acme.sproutboat.app");
+      expect(lines.find((l) => l.includes("ordering for *.acme.sproutboat.app"))).toContain("about 3 minutes");
+      expect(lines.at(-1)).toContain("ready for *.acme.sproutboat.app");
     });
   });
 
@@ -210,7 +217,7 @@ describe("buildAndDeploy", () => {
       const { io, lines } = fakeIo();
       const result = await buildAndDeploy(plan(cloud.url, { certWaitMs: 60_000, certPollMs: 1 }), io);
       expect(result.certificate).toMatchObject({ state: "failed", error: "dns timeout" });
-      expect(lines.some((l) => l.includes("ordering the HTTPS certificate"))).toBe(false);
+      expect(lines.some((l) => l.includes("ordering for"))).toBe(false);
     });
   });
 
@@ -266,7 +273,7 @@ describe("buildAndDeploy", () => {
         lines.indexOf(
           "! This app reattaches the storage left by a deleted app of the same name (KV, D1, R2, queues, Durable Objects). To start empty, deploy under a new name.",
         ),
-      ).toBeLessThan(lines.findIndex((l) => l.includes("Built")));
+      ).toBeLessThan(lines.findIndex((l) => l.includes("✓ built")));
       const again = fakeIo();
       await buildAndDeploy(plan(cloud.url), again.io); // the app exists now: nothing is reattached
       expect(again.lines.join("\n")).not.toContain("reattaches");
@@ -330,7 +337,7 @@ describe("buildAndDeploy", () => {
 
   test("a Cloud without hosts_patch gets the live routes sent back with the build", async () => {
     await withCloud({ existingHosts: ["risulta.dev"], legacyHosts: true }, async (cloud) => {
-      const { io, lines } = fakeIo();
+      const { io, lines } = fakeIo({}, { verbosity: "verbose" });
       await buildAndDeploy(plan(cloud.url), io);
       expect(cloud.buildRequests).toHaveLength(1);
       expect(cloud.buildRequests[0]).toMatchObject({ spec: { hosts: ["risulta.dev", "hello.acme.sproutboat.app"] } });
@@ -344,7 +351,7 @@ describe("buildAndDeploy", () => {
       cloud.sources.set(sha256(source), new TextEncoder().encode(source));
       const { io, lines } = fakeIo();
       await buildAndDeploy(plan(cloud.url, { noWait: true }), io);
-      expect(lines[0]).toBe(`  Uploading  source ${sha256(source).slice(0, 12)} (1 KiB)  unchanged`);
+      expect(lines[0]).toBe(`- uploaded         source ${sha256(source).slice(0, 12)} · 1 KiB · unchanged`);
       expect(cloud.calls.filter((c) => c.method === "PUT" && c.path.startsWith("/v1/sources/"))).toEqual([]);
     });
   });
@@ -354,7 +361,7 @@ describe("buildAndDeploy", () => {
       const { io, lines } = fakeIo();
       const result = await buildAndDeploy(plan(cloud.url), io);
       expect(result).toMatchObject({ generation: 1, applied: true });
-      expect(lines).toContain("✓ Built (cached, identical to an earlier build)");
+      expect(lines).toContain("✓ built            cached · identical to an earlier build");
       expect(cloud.eventRequests).toEqual([]);
     });
   });
@@ -365,7 +372,7 @@ describe("buildAndDeploy", () => {
       await expect(buildAndDeploy(plan(cloud.url), io)).rejects.toThrow(
         "build failed: porffor: unsupported syntax at index.js:3",
       );
-      expect(lines.some((l) => l.startsWith("  | porffor: compiled"))).toBe(true);
+      expect(lines.some((l) => l.startsWith("  | "))).toBe(false);
       expect(cloud.spec).toEqual({});
     });
   });
@@ -382,8 +389,8 @@ describe("buildAndDeploy", () => {
       const { io, lines } = fakeIo();
       const result = await buildAndDeploy(plan(cloud.url), io);
       expect(result.applied).toBe(true);
-      const building = lines.filter((l) => l.startsWith("  Building"));
-      expect(building).toEqual([`  Building   queued (position 1), ${waiting}`, "  Building   building"]);
+      const building = lines.filter((l) => l.includes("building"));
+      expect(building).toEqual([`… building         queued, position 1, ${waiting}`]);
     });
   });
 
@@ -391,7 +398,7 @@ describe("buildAndDeploy", () => {
     await withCloud({ build: { mode: "memory-cap" } }, async (cloud) => {
       const { io, lines } = fakeIo();
       await expect(buildAndDeploy(plan(cloud.url), io)).rejects.toThrow("ran out of memory");
-      expect(lines.at(-1)).toBe("  peak memory 1200 MB");
+      expect(lines.at(-1)).toBe("✗ built            peak memory 1200 MB");
     });
   });
 
@@ -419,7 +426,7 @@ describe("buildAndDeploy", () => {
       const { io, lines } = fakeIo();
       const result = await buildAndDeploy(plan(cloud.url, { noWait: true }), io);
       expect(result).toMatchObject({ generation: undefined, applied: "skipped", buildId: "bld_1" });
-      expect(lines.at(-1)).toBe("  Build      bld_1 accepted; status at /v1/builds/bld_1");
+      expect(lines.at(-1)).toBe("… building         queued, position 1");
       expect(cloud.eventRequests).toEqual([]);
       expect(cloud.spec).toEqual({});
     });
@@ -428,7 +435,7 @@ describe("buildAndDeploy", () => {
   test("an interrupt cancels the build and throws Interrupted", async () => {
     await withCloud({ build: { mode: "hang" } }, async (cloud) => {
       const controller = new AbortController();
-      const { io } = fakeIo({ log: (line) => line.includes("compiled") && controller.abort() });
+      const { io } = fakeIo({ log: (line) => line.includes("building") && controller.abort() });
       await expect(buildAndDeploy(plan(cloud.url), io, controller.signal)).rejects.toBeInstanceOf(Interrupted);
       expect(cloud.cancels).toEqual(["bld_1"]);
     });
@@ -445,7 +452,7 @@ describe("buildAndDeploy", () => {
 
   test("a dropped connection resumes from the last log line without repeating it", async () => {
     await withCloud({ build: { dropAfterLogs: 1 } }, async (cloud) => {
-      const { io, lines } = fakeIo();
+      const { io, lines } = fakeIo({}, { verbosity: "verbose" });
       const result = await buildAndDeploy(plan(cloud.url), io);
       expect(result.applied).toBe(true);
       expect(cloud.eventRequests).toEqual(["?after=0", "?after=1"]);
@@ -456,30 +463,25 @@ describe("buildAndDeploy", () => {
     });
   });
 
-  test("a Cloud that sends steps gets a heading when the log moves to a step and the times at the end; an older one prints as before", async () => {
+  test("a Cloud that sends steps gets a heading when the log moves to a step and the times at the end in --verbose; the default hides them", async () => {
     await withCloud({ build: { steps: true, logs: ["$ astro build\n", "built in 4.1 s\n"] } }, async (cloud) => {
-      const { io, lines } = fakeIo();
+      const { io, lines } = fakeIo({}, { verbosity: "verbose" });
       await buildAndDeploy(plan(cloud.url), io);
       const plain = lines.map((l) => stripVTControlCharacters(l));
-      expect(
-        plain
-          .filter((l) => l.startsWith("▸") || l.startsWith("  | ") || l.startsWith("✓ ") || l.startsWith("✗ "))
-          .slice(0, 7),
-      ).toEqual([
-        "▸ Building application",
-        "  | $ astro build",
-        "▸ Compiling",
-        "  | built in 4.1 s",
-        "✓ Initializing build environment  9.0 s",
-        "✓ Building application  13 s",
-        "✓ Compiling  4.1 s",
-      ]);
-      expect(plain).toContain("✓ Deploying  <1 s");
+      expect(plain).toContain("▸ Building application");
+      expect(plain).toContain("  | $ astro build");
+      expect(plain).toContain("▸ Compiling");
+      expect(plain).toContain("  | built in 4.1 s");
+      expect(plain).toContain("✓ Initializing build environment  9.0 s");
+      expect(plain).toContain("✓ Building application  12.9 s");
+      expect(plain).toContain("✓ Compiling  4.1 s");
+      expect(plain).toContain("✓ Deploying  0.8 s");
     });
     await withCloud({}, async (cloud) => {
       const { io, lines } = fakeIo();
       await buildAndDeploy(plan(cloud.url), io);
       expect(lines.some((l) => l.includes("▸"))).toBe(false);
+      expect(lines.some((l) => l.includes("  | "))).toBe(false);
     });
   });
 
@@ -589,14 +591,14 @@ describe("the CLI end to end, building from source", () => {
       const out = await run(["deploy", project], { SPROUTBOAT_API_URL: cloud.url, SPROUTBOAT_API_TOKEN: FAKE_KEY });
       expect(withoutNotice(out.stderr)).toBe("");
       expect(out.code).toBe(0);
-      expect(out.stdout).toMatch(/Bundling {3}src\/index\.js \(\d+ KiB\)/);
-      expect(out.stdout).toMatch(/Uploading {2}index\.js [0-9a-f]{12} \(\d+ KiB\)/);
+      expect(out.stdout).toContain("hello → acme");
+      expect(out.stdout).toMatch(/✓ bundled +src\/index\.js · \d+ KiB/);
+      expect(out.stdout).toMatch(/✓ uploaded +index\.js [0-9a-f]{12} · \d+ KiB/);
       expect(jsonObject(cloud.buildRequests[0] ?? null)?.kind).toBe("bundle");
-      expect(out.stdout).toContain("  | porffor: compiled in 1.0 s");
-      expect(out.stdout).toContain("✓ Built in 4.1 s · peak memory 742 MB");
-      expect(out.stdout).toContain("Created hello");
-      expect(out.stdout).toContain("https://hello.acme.sproutboat.app");
-      expect(out.stdout).toContain("generation 1  ·  team acme");
+      expect(out.stdout).toContain("… building         queued, position 1");
+      expect(out.stdout).not.toContain("  | porffor: compiled in 1.0 s");
+      expect(out.stdout).toContain("✓ built            4.1 s · peak memory 742 MB");
+      expect(out.stdout).toContain("✓ live             https://hello.acme.sproutboat.app · generation 1");
       expect(cloud.modules.size).toBe(0);
     } finally {
       cloud.stop();
@@ -621,14 +623,14 @@ describe("the CLI end to end, building from source", () => {
   test("SPROUTBOAT_UPLOAD=generated sends the legacy upload (the escape hatch), and says why in the plan", async () => {
     const cloud = startFakeCloud({ teamKey: true });
     try {
-      const out = await run(["deploy", project], {
+      const out = await run(["deploy", project, "--verbose"], {
         SPROUTBOAT_API_URL: cloud.url,
         SPROUTBOAT_API_TOKEN: FAKE_KEY,
         SPROUTBOAT_UPLOAD: "generated",
       });
       expect(out.code, out.stderr).toBe(0);
       expect(out.stdout).toContain("the legacy upload: SPROUTBOAT_UPLOAD=generated");
-      expect(out.stdout).toMatch(/Uploading {2}source [0-9a-f]{12}/);
+      expect(out.stdout).toMatch(/✓ uploaded +source [0-9a-f]{12} · \d+ KiB/);
       expect(jsonObject(cloud.buildRequests[0] ?? null)?.kind).toBe("generated");
     } finally {
       cloud.stop();
@@ -654,21 +656,23 @@ describe("the CLI end to end, building from source", () => {
         SPROUTBOAT_API_TOKEN: FAKE_KEY,
       });
       expect(out.code).toBe(0);
-      expect(out.stdout).toContain("/v1/builds/bld_1");
-      expect(out.stdout).toContain("Build queued for hello");
+      expect(out.stdout).toContain(`✓ queued           ${cloud.url}/v1/builds/bld_1`);
+      expect(out.stdout).not.toContain("Build queued for hello");
     } finally {
       cloud.stop();
     }
   });
 
-  test("--dry-run says it would build in the Cloud and uploads nothing", async () => {
+  test("--dry-run prints the plan and uploads nothing", async () => {
     const cloud = startFakeCloud({ teamKey: true });
     try {
       const out = await run(["deploy", project, "--dry-run"], { SPROUTBOAT_API_URL: cloud.url });
       expect(out.code).toBe(0);
+      expect(out.stdout).toContain("hello → acme");
+      expect(out.stdout).toContain("route     https://hello.acme.sproutboat.app");
       expect(out.stdout).toContain("build     in the Cloud: your bundle and its metadata go up as they are");
-      expect(out.stdout).toContain("--dry-run: not uploading.");
-      expect(out.stdout).toContain("has the Cloud build it");
+      expect(out.stdout).toContain("✓ dry run          nothing built or uploaded");
+      expect(out.stdout).not.toContain("team      acme");
       expect(cloud.calls.filter((c) => c.method !== "GET")).toEqual([]);
     } finally {
       cloud.stop();

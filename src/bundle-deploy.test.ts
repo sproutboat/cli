@@ -136,7 +136,7 @@ describe("buildAndDeploy with a bundle (kind: bundle)", () => {
       const { io, lines } = fakeIo();
       const result = await buildAndDeploy(bundlePlan(cloud.url, { limits: { memory_mb: 64 } }), io);
       expect(result).toMatchObject({ created: true, generation: 1, applied: true });
-      expect(lines[0]).toBe(`  Uploading  index.js ${sha256(CODE).slice(0, 12)} (1 KiB)`);
+      expect(lines[0]).toBe(`✓ uploaded         index.js ${sha256(CODE).slice(0, 12)} · 1 KiB`);
       expect(cloud.sources.get(sha256(CODE))).toBeDefined();
       expect(cloud.buildRequests).toHaveLength(1);
       const sent = jsonObject(cloud.buildRequests[0] ?? null) ?? {};

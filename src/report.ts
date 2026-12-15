@@ -1,7 +1,7 @@
 import { gzipSync } from "bun";
 import { resourceRefs, type SproutboatConfig } from "./config";
 import type { ArtifactManifest } from "./manifest";
-import { bold, dim, leaf, sprout } from "./style";
+import { bold, dim, leaf } from "./style";
 import pkg from "../package.json" with { type: "json" };
 
 // `bun build --compile` has no package-relative filesystem at runtime, so the release build injects this via `--define`.
@@ -77,7 +77,7 @@ export function printDeployReport(
   const gz = gzipSync(Uint8Array.from(sproutBin)).length;
   const total = sproutBin.length + manifestBytes;
 
-  console.log(`\n${sprout("🌱")} ${bold(leaf(`sproutboat ${CLI_VERSION}`))}`);
+  console.log(`\n${bold(leaf(`sproutboat ${CLI_VERSION}`))}`);
   console.log(leaf("─".repeat(19)));
   console.log(`Compiled ${bold(manifest.project)} with Porffor ${manifest.porfforVersion}`);
   console.log(dim(`  toolchain  ${manifest.buildImage}`));
