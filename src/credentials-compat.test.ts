@@ -359,7 +359,7 @@ describe("through the CLI", () => {
 
     // commands that only read, with --profile: nothing changes for an older CLI
     const before = await readFile(join(configDir, "sproutboat", "credentials.json"), "utf8");
-    expect((await cli(["whoami", "--profile", "bob"])).stdout).toContain("team      bob");
+    expect((await cli(["whoami", "--profile", "bob"])).stdout).toContain("✓ bob  CLI");
     const dry = await cli(["deploy", project, "--profile", "bob", "--dry-run"]);
     expect(dry.stdout).toContain(`endpoint  ${B}`);
     expect(await readFile(join(configDir, "sproutboat", "credentials.json"), "utf8")).toBe(before);

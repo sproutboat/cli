@@ -19,6 +19,9 @@ const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 
 export class CloudError extends Error {}
 
+/** The Cloud refused the key (401): revoked or expired. The caller can print the shared refusedKey failure. */
+export class KeyRefusedError extends CloudError {}
+
 export type CloudIo = {
   log(line: string): void;
   warn(line: string): void;
@@ -219,7 +222,10 @@ export function explainApiFailure(status: number, text: string, fromEnv: boolean
 export async function fetchWhoami(apiUrl: string, token: string, fromEnv: boolean): Promise<Whoami> {
   const response = await fetchOrExplain(apiUrl, `${apiUrl}/v1/whoami`, { headers: authHeaders(token) });
   const text = await response.text();
-  if (!response.ok) throw new CloudError(explainApiFailure(response.status, text, fromEnv));
+  if (!response.ok) {
+    const message = explainApiFailure(response.status, text, fromEnv);
+    throw response.status === 401 ? new KeyRefusedError(message) : new CloudError(message);
+  }
   const body = parseBody(text);
   const key = jsonObject(body?.key ?? null);
   const slug = body?.organization_slug;

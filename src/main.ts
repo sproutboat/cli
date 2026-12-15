@@ -46,6 +46,7 @@ import { hostTarget } from "./manifest";
 import { CLI_VERSION } from "./report";
 import {
   activeProfileName,
+  DEFAULT_PROFILE,
   forgetToken,
   listProfiles,
   PROFILE_NAME,
@@ -93,6 +94,7 @@ import {
   notCloudMessage,
   envToken,
   fetchWhoami,
+  KeyRefusedError,
   loginAndStore,
   resolveSession,
   storeGivenKey,
@@ -213,7 +215,8 @@ import { bannerLines, bannerPlan, createBanner, type Banner, type BannerPlan } f
 import { markNoticeShown, noticeShownAt, outdatedVersion, updateHint } from "./update-check";
 import { amber, bold, colorEnabled, colorWanted, dim, leaf, ok, rose } from "./style";
 import { writeErr } from "./output";
-import { formatFailure, type Failure } from "./failure";
+import { formatFailure, refusedEnvKey, refusedKey, type Failure } from "./failure";
+import { formatWhoami, type WhoamiTeam } from "./whoami-output";
 import { launchFailure } from "./run";
 import { InitError, parseInitArgs, runInit, terminalInitIo } from "./init";
 import { pathToFileURL } from "node:url";
@@ -1119,37 +1122,126 @@ async function profile(args: string[]) {
   console.log(dim("* is the default profile; pick another for one command with --profile <name>"));
 }
 
-/** #79: which endpoint, and who the stored token belongs to. The account comes from the control plane, so this also
- * proves the token still works. */
+function endpointHost(apiUrl: string): string {
+  try {
+    return new URL(apiUrl).host;
+  } catch {
+    return apiUrl;
+  }
+}
+
+/** #79: who the stored keys belong to. Every stored team's key is checked against the Cloud in parallel, so this also
+ * proves each token still works. */
 async function whoami(args: string[]) {
   const { apiUrl, target, account: wanted } = await parseLoginArgs(args);
   const fromEnv = envToken();
   const saved = await savedProfile(apiUrl);
-  await printTarget(target);
-  if (saved?.kind === "cloud" || (fromEnv && (await isCloud(apiUrl)))) {
-    const team = wanted ?? saved?.team ?? Object.keys(saved?.teams ?? {})[0];
-    const token = fromEnv?.token ?? (team ? saved?.teams[team]?.token : undefined) ?? saved?.token;
-    if (!token) {
-      const hint = wanted
-        ? `not logged in to the team "${wanted}"; run \`sproutboat login --account ${wanted}\``
-        : "not logged in; run `sproutboat login`";
-      console.log(`account   ${rose(hint)}`);
-      process.exitCode = 1;
-      return;
+  const defaultPlace =
+    target.apiUrl === DEFAULT_API_URL && (target.profile === undefined || target.profile.name === DEFAULT_PROFILE);
+  if (!defaultPlace) await printTarget(target);
+  const host = endpointHost(apiUrl);
+  const style = { color: colorEnabled };
+  const writeLines = (lines: ReturnType<typeof formatWhoami>) => {
+    for (const line of lines) {
+      if (line.stream === "out") process.stdout.write(`${line.text}\n`);
+      else writeErr(line.text);
     }
-    const who = await guard(() => fetchWhoami(apiUrl, token, fromEnv !== undefined));
-    console.log(`kind      Sproutboat Cloud`);
-    console.log(`team      ${who.slug}${who.name !== who.slug ? ` (${who.name})` : ""}`);
-    console.log(
-      `key       ${who.keyName || who.keyId}  ${dim(fromEnv ? `token from ${fromEnv.source}` : "stored login")}`,
+  };
+
+  if (fromEnv) {
+    try {
+      await detectKind(apiUrl);
+    } catch (error) {
+      if (error instanceof NotCloudError) return fail(notCloudMessage(apiUrl));
+      if (error instanceof CloudError) return failWith({ what: error.message });
+      throw error;
+    }
+    let who;
+    try {
+      who = await fetchWhoami(apiUrl, fromEnv.token, true);
+    } catch (error) {
+      if (error instanceof KeyRefusedError) return failWith(refusedEnvKey(fromEnv.source, host));
+      if (error instanceof CloudError) return failWith({ what: error.message });
+      throw error;
+    }
+    writeLines(
+      formatWhoami(
+        [
+          {
+            team: who.slug,
+            role: "",
+            keyName: who.keyName || who.keyId,
+            state: "ok",
+            isDefault: false,
+          },
+        ],
+        style,
+      ),
     );
-    if (who.permissions) console.log(`access    ${who.permissions}`);
-    if (who.person) console.log(`email     ${who.person.email}`);
-    const stored = Object.keys(saved?.teams ?? {});
-    if (!fromEnv && stored.length > 1) console.log(dim(`logged in to ${stored.length} teams: ${stored.join(", ")}`));
+    process.stdout.write(`  ${"source".padEnd(10)}${fromEnv.source} (the stored login is not used)\n`);
     return;
   }
-  return fail(notCloudMessage(apiUrl));
+
+  if (!saved) return failWith({ what: "not logged in", next: "sproutboat login" });
+  if (saved.kind !== "cloud") return fail(notCloudMessage(apiUrl));
+
+  type Entry = { slug: string; token: string; role: string; keyName: string; isDefault: boolean };
+  const entries: Entry[] = [];
+  const storedTeams = Object.entries(saved.teams);
+  if (storedTeams.length > 0) {
+    const defaultTeam = saved.team ?? storedTeams[0]![0];
+    for (const [slug, team] of storedTeams) {
+      if (wanted !== undefined && slug !== wanted) continue;
+      entries.push({
+        slug,
+        token: team.token,
+        role: team.role,
+        keyName: team.keyName,
+        isDefault: slug === defaultTeam,
+      });
+    }
+    if (entries.length === 0)
+      return failWith({
+        what: `not logged in to the team "${wanted}"`,
+        next: `sproutboat login --account ${wanted}`,
+      });
+  } else {
+    entries.push({
+      slug: wanted ?? saved.team ?? "",
+      token: saved.token,
+      role: "",
+      keyName: "",
+      isDefault: true,
+    });
+  }
+
+  const teams = await Promise.all(
+    entries.map(async (entry): Promise<WhoamiTeam> => {
+      try {
+        const who = await fetchWhoami(apiUrl, entry.token, false);
+        return {
+          team: entry.slug || who.slug,
+          role: entry.role,
+          keyName: who.keyName || entry.keyName || who.keyId,
+          state: "ok",
+          isDefault: entry.isDefault,
+        };
+      } catch (error) {
+        if (!(error instanceof CloudError)) throw error;
+        return {
+          team: entry.slug || wanted || saved.team || "unknown team",
+          role: entry.role,
+          keyName: entry.keyName,
+          state: error instanceof KeyRefusedError ? "refused" : "unreachable",
+          isDefault: entry.isDefault,
+        };
+      }
+    }),
+  );
+
+  if (teams.length === 1 && teams[0]!.state === "refused") return failWith(refusedKey(teams[0]!.team, host));
+  writeLines(formatWhoami(teams, style));
+  if (teams.some((team) => team.state !== "ok")) process.exitCode = 1;
 }
 
 async function deploy(args: string[]) {
@@ -1259,16 +1351,6 @@ function takeFlags<Name extends string>(args: string[], names: readonly Name[]) 
 
 /** The endpoint is a Sproutboat Cloud, or the command stops here: this CLI works with the Cloud only. A stored Cloud login is trusted without a request;
  * otherwise the endpoint is asked (GET /v1/config). An unreachable endpoint stops the command too, except for --dry-run. */
-async function isCloud(apiUrl: string): Promise<boolean> {
-  try {
-    await detectKind(apiUrl);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** requireCloud. */
 async function requireCloud(apiUrl: string, dryRun = false): Promise<void> {
   if (!envToken() && (await savedProfile(apiUrl))?.kind === "cloud") return;
   try {

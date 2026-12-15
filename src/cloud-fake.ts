@@ -8,8 +8,12 @@ import { splitSql } from "./sql-split";
 
 export const FAKE_KEY = "sbk_fakekey0123456789";
 
+export type FakeKeyIdentity = { slug: string; name: string; keyName?: string };
+
 export type FakeOptions = {
   tokenReplies?: { status: number; body: JsonObject }[];
+  /** Extra team keys for whoami: bearer token -> the team and key name it stands for. FAKE_KEY stays acme. */
+  keys?: Record<string, FakeKeyIdentity>;
   role?: string;
   applyStates?: string[];
   existingAssetsRef?: string;
@@ -448,23 +452,29 @@ export function startFakeCloud(options: FakeOptions = {}) {
           role: "developer",
         });
       }
-      const bearer = request.headers.get("authorization")?.replace(/^Bearer /, "");
-      if (bearer !== FAKE_KEY || revoked)
+      const bearer = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
+      const extraKey = options.keys?.[bearer];
+      const defaultKey = bearer === FAKE_KEY && !revoked;
+      if (!defaultKey && extraKey === undefined)
         return Response.json({ error: "invalid, expired or revoked API key" }, { status: 401 });
       if (options.failWith) return Response.json(options.failWith.body, { status: options.failWith.status });
-      if (path === "/v1/whoami")
+      if (path === "/v1/whoami") {
+        const slug = extraKey?.slug ?? "acme";
+        const name = extraKey?.name ?? "Acme Inc";
+        const keyName = extraKey?.keyName ?? "CLI on testbox";
         return Response.json({
           kind: "apikey",
           organization: "org_1",
-          organization_slug: "acme",
-          organization_name: "Acme Inc",
+          organization_slug: slug,
+          organization_name: name,
           key: {
             id: "key_1",
-            name: "CLI on testbox",
+            name: keyName,
             permissions: { app: ["read", "write", "delete_own"], secret: ["list", "write"] },
           },
           created_by: { id: "u1", name: "Robin", email: "robin@example.test" },
         });
+      }
       if (path === "/v1/keys/self" && request.method === "DELETE") {
         revoked = true;
         return Response.json({ revoked: true });
