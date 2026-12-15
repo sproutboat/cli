@@ -3,6 +3,17 @@
 import type { CloudOutput } from "./cloud-output";
 import { refusedEnvKey, TEAM_CANCEL_WAYS, teamChoiceFailure, type Failure } from "./failure";
 import { isSafeInteger, isString, jsonObject, parseJsonValue, type JsonObject } from "./json";
+import {
+  formatLoginApproved,
+  formatLoginIntro,
+  formatLoginWait,
+  formatWarning,
+  loginDeniedFailure,
+  loginExpiredFailure,
+  LOGIN_WAIT_CAP_MS,
+  LOGIN_WAIT_STEP_MS,
+  type LoginLine,
+} from "./login-output";
 import { addressesTried, fetchMulti } from "./multi-fetch";
 import { requiredSecretsMessage } from "./required-secrets";
 import {
@@ -34,14 +45,25 @@ export class KeyRefusedError extends CloudError {}
 
 export type CloudIo = {
   log(line: string): void;
+  /** Warnings are written to stderr already formatted, with their amber `!` mark. */
   warn(line: string): void;
   interactive: boolean;
   openUrl(url: string): boolean;
   sleep(ms: number): Promise<void>;
   choose(question: string, choices: string[], ways?: string): Promise<string>;
+  /** Colour for formatted lines; a terminal without NO_COLOR sets it. */
+  color?: boolean;
+  /** Update a wait line in place on a terminal instead of writing a new line per interval. */
+  redraw?: (line: string) => void;
+  clearRedraw?: () => void;
   /** Cloud deploy status lines and detail; absent in callers that only need `log`/`warn`. */
   report?: CloudOutput;
 };
+
+function writeLoginLine(io: CloudIo, line: LoginLine): void {
+  if (line.stream === "err") io.warn(line.text);
+  else io.log(line.text);
+}
 
 export function parseBody(text: string): JsonObject | undefined {
   try {
@@ -106,6 +128,7 @@ export type DeviceLoginOptions = {
 export async function deviceLogin(options: DeviceLoginOptions): Promise<DeviceLoginResult> {
   const { apiUrl, io } = options;
   const now = options.now ?? Date.now;
+  const style = { color: io.color ?? false };
   const started = await fetchOrExplain(apiUrl, `${apiUrl}/v1/device/code`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -125,18 +148,48 @@ export async function deviceLogin(options: DeviceLoginOptions): Promise<DeviceLo
   if (options.account) url.searchParams.set("team", options.account);
   const link = url.toString();
   const opened = io.interactive && io.openUrl(link);
-  io.log(
-    opened
-      ? "Opening your browser to approve this login."
-      : "Open this address in a browser, on any device where you are signed in:",
-  );
-  io.log(`  ${link}`);
-  io.log(`Your code is ${userCode} (it expires in ${Math.round(expiresIn / 60)} minutes). Waiting for approval...`);
+  for (const line of formatLoginIntro({ link, code: userCode, opened }, style)) writeLoginLine(io, line);
 
-  const deadline = now() + expiresIn * 1000;
+  const startedAt = now();
+  const deadline = Math.min(expiresIn * 1000, LOGIN_WAIT_CAP_MS);
+  let slept = 0;
+  const elapsed = () => Math.max(now() - startedAt, slept);
+  const sleepFor = async (ms: number) => {
+    await io.sleep(ms);
+    slept += ms;
+  };
+  let nextWaitAt = LOGIN_WAIT_STEP_MS;
+  let inPlace = false;
+  const clearWait = () => {
+    if (!inPlace) return;
+    io.clearRedraw?.();
+    inPlace = false;
+  };
+  const writeWait = (elapsedMs: number) => {
+    const line = formatLoginWait(elapsedMs, style);
+    if (io.redraw) {
+      io.redraw(line);
+      inPlace = true;
+    } else io.log(line);
+  };
+  const finishWait = (elapsedMs: number) => {
+    clearWait();
+    io.log(formatLoginWait(elapsedMs, style, { hint: false }));
+  };
+  writeWait(0);
+
   let transient = 0;
-  while (now() < deadline) {
-    await io.sleep(interval * 1000);
+  let nextPollAt = interval * 1000;
+  while (elapsed() < deadline) {
+    const target = Math.min(nextPollAt, nextWaitAt, deadline);
+    const current = elapsed();
+    if (target > current) await sleepFor(target - current);
+    while (nextWaitAt <= elapsed() && nextWaitAt < deadline) {
+      writeWait(elapsed());
+      nextWaitAt += LOGIN_WAIT_STEP_MS;
+    }
+    if (elapsed() >= deadline && nextPollAt > deadline) break;
+    if (elapsed() < nextPollAt) continue;
     let response: Response;
     try {
       response = await fetchMulti(`${apiUrl}/v1/device/token`, {
@@ -145,24 +198,53 @@ export async function deviceLogin(options: DeviceLoginOptions): Promise<DeviceLo
         body: JSON.stringify({ grant_type: DEVICE_GRANT, device_code: deviceCode, client_id: CLI_CLIENT_ID }),
       });
     } catch {
-      if (++transient > 5) throw new CloudError(`lost contact with ${apiUrl} while waiting for approval`);
+      if (++transient > 5) {
+        clearWait();
+        throw new CloudError(`lost contact with ${apiUrl} while waiting for approval`);
+      }
+      nextPollAt = elapsed() + interval * 1000;
       continue;
     }
     transient = 0;
     const body = parseBody(await response.text());
-    if (response.ok) return deviceResult(body);
+    if (response.ok) {
+      const result = deviceResult(body);
+      clearWait();
+      let email: string | undefined;
+      try {
+        email = (await fetchWhoami(apiUrl, result.token, false)).person?.email;
+      } catch {
+        email = undefined;
+      }
+      writeLoginLine(io, formatLoginApproved({ email, role: result.team.role, slug: result.slug }, style));
+      return result;
+    }
     const code = body?.error;
     if (response.status === 429 || code === "slow_down") {
       interval += 5;
+      nextPollAt = elapsed() + interval * 1000;
       continue;
     }
-    if (code === "authorization_pending") continue;
-    if (code === "access_denied") throw new CloudError("the login was denied in the browser");
-    if (code === "expired_token")
-      throw new CloudError("the code expired before it was approved; run sproutboat login again");
+    if (code === "authorization_pending") {
+      nextPollAt = elapsed() + interval * 1000;
+      continue;
+    }
+    if (code === "access_denied") {
+      clearWait();
+      const failure = loginDeniedFailure();
+      throw new CloudError(failure.what, failure);
+    }
+    if (code === "expired_token") {
+      clearWait();
+      const failure = loginExpiredFailure();
+      throw new CloudError(failure.what, failure);
+    }
+    clearWait();
     throw new CloudError(`login failed: ${errorText(body, response.status)}`);
   }
-  throw new CloudError("the code expired before it was approved; run sproutboat login again");
+  finishWait(Math.min(elapsed(), deadline));
+  const expired = loginExpiredFailure();
+  throw new CloudError(expired.what, expired);
 }
 
 function deviceResult(body: JsonObject | undefined): DeviceLoginResult {
@@ -395,9 +477,13 @@ export async function loginAndStore(
   options: DeviceLoginOptions,
 ): Promise<StoredLogin & SaveResult & { keyName: string }> {
   const result = await deviceLogin(options);
-  const saved = await saveTeam(options.apiUrl, result.slug, result.team);
   if (options.account && options.account !== result.slug)
-    options.io.warn(`You approved the team "${result.slug}", not "${options.account}".`);
+    options.io.warn(
+      formatWarning(`you asked for the team ${options.account} but approved ${result.slug}`, {
+        color: options.io.color ?? false,
+      }).text,
+    );
+  const saved = await saveTeam(options.apiUrl, result.slug, result.team);
   return { slug: result.slug, team: result.team, ...saved, keyName: result.keyName };
 }
 
@@ -417,7 +503,13 @@ export async function storeGivenKey(apiUrl: string, token: string): Promise<Stor
 
 export type LogoutOutcome =
   | { kind: "none" }
-  | { kind: "done"; slug: string; server: "revoked" | "already-gone" | "unreachable"; remaining: string[] };
+  | {
+      kind: "done";
+      slug: string;
+      keyName: string;
+      server: "revoked" | "already-gone" | "unreachable";
+      remaining: string[];
+    };
 
 export async function cloudLogout(apiUrl: string, account?: string): Promise<LogoutOutcome> {
   const profile = await savedProfile(apiUrl);
@@ -429,9 +521,9 @@ export async function cloudLogout(apiUrl: string, account?: string): Promise<Log
     // A key stored without a team: revoke it and drop the endpoint.
     const server = await revokeKey(apiUrl, profile.token);
     await forgetToken(apiUrl);
-    return { kind: "done", slug: "(unknown team)", server, remaining: [] };
+    return { kind: "done", slug: "(unknown team)", keyName: "", server, remaining: [] };
   }
   const server = await revokeKey(apiUrl, team.token);
   const result = await forgetToken(apiUrl, slug);
-  return { kind: "done", slug, server, remaining: result.remaining };
+  return { kind: "done", slug, keyName: team.keyName, server, remaining: result.remaining };
 }

@@ -232,6 +232,7 @@ import {
 } from "./failure";
 import { promptConfirm, promptList } from "./prompt";
 import { formatWhoami, type WhoamiTeam } from "./whoami-output";
+import { formatLoginComplete, formatLogout, type LoginLine } from "./login-output";
 import { createCloudOutput } from "./cloud-output";
 import {
   createCommandOutput,
@@ -1137,6 +1138,13 @@ async function run(args: string[]) {
   process.exit(signalNumber === undefined ? code : 128 + signalNumber);
 }
 
+function writeLoginLines(lines: readonly LoginLine[]): void {
+  for (const line of lines) {
+    if (line.stream === "err") writeErr(line.text);
+    else process.stdout.write(`${line.text}\n`);
+  }
+}
+
 async function logout(args: string[]) {
   const { apiUrl, account, target } = await parseLoginArgs(args);
   await printTarget(target);
@@ -1146,15 +1154,19 @@ async function logout(args: string[]) {
       console.log(`no stored login for ${account ? `the team "${account}" on ` : ""}${apiUrl}`);
       return;
     }
-    const how =
-      outcome.server === "revoked"
-        ? "revoked its key on the server"
-        : outcome.server === "already-gone"
-          ? "its key was already revoked on the server"
-          : "could not reach the server, so the key may still be live: delete it under Settings, API keys";
-    console.log(ok(`logged out of ${outcome.slug} on ${apiUrl} (${how})`));
-    if (outcome.remaining.length > 0) console.log(dim(`still logged in to: ${outcome.remaining.join(", ")}`));
-    if (envToken()) console.log(dim("SPROUTBOAT_API_TOKEN is set in this shell and still applies"));
+    writeLoginLines(
+      formatLogout(
+        {
+          slug: outcome.slug,
+          host: endpointHost(apiUrl),
+          keyName: outcome.keyName,
+          server: outcome.server,
+          remaining: outcome.remaining,
+          envToken: Boolean(envToken()),
+        },
+        { color: colorEnabled },
+      ),
+    );
     return;
   }
   const result = await forgetToken(apiUrl);
@@ -1487,6 +1499,14 @@ function openInBrowser(url: string): boolean {
   }
 }
 
+function terminalWait(): Pick<CloudIo, "redraw" | "clearRedraw"> {
+  if (!process.stdout.isTTY) return {};
+  return {
+    redraw: (line) => void process.stdout.write(`\r\x1b[2K${line}`),
+    clearRedraw: () => void process.stdout.write("\r\x1b[2K"),
+  };
+}
+
 function deployIo(verbosity: Verbosity): CloudIo {
   const report = createCloudOutput(
     { verbosity, color: colorEnabled },
@@ -1494,11 +1514,13 @@ function deployIo(verbosity: Verbosity): CloudIo {
   );
   return {
     log: (line) => console.log(line),
-    warn: (line) => report.warn(line),
+    warn: (line) => writeErr(line),
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
     openUrl: openInBrowser,
     sleep: (ms) => Bun.sleep(ms),
     choose: terminalIo().choose,
+    color: colorEnabled,
+    ...terminalWait(),
     report,
   };
 }
@@ -1506,7 +1528,7 @@ function deployIo(verbosity: Verbosity): CloudIo {
 function terminalIo(): CloudIo {
   return {
     log: (line) => console.log(line),
-    warn: (line) => writeErr(amber(line)),
+    warn: (line) => writeErr(line),
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
     openUrl: openInBrowser,
     sleep: (ms) => Bun.sleep(ms),
@@ -1518,6 +1540,8 @@ function terminalIo(): CloudIo {
       });
       return choices[picked] ?? choices[0]!;
     },
+    color: colorEnabled,
+    ...terminalWait(),
   };
 }
 
@@ -1538,21 +1562,29 @@ async function cloudLogin(apiUrl: string, directToken: string | undefined, accou
     process.exit(130);
   };
   process.once("SIGINT", cancel);
-  const done = await loginAndStore({
-    apiUrl,
-    io: terminalIo(),
-    hostname: osHostname(),
-    os: `${osPlatform()} ${osArch()}`,
-    account,
-  });
-  process.off("SIGINT", cancel);
-  console.log(
-    ok(
-      `logged in to ${bold(done.slug)}${done.team.role ? ` as ${done.team.role}` : ""} with the key "${done.keyName}"`,
+  let done;
+  try {
+    done = await loginAndStore({
+      apiUrl,
+      io: terminalIo(),
+      hostname: osHostname(),
+      os: `${osPlatform()} ${osArch()}`,
+      account,
+    });
+  } finally {
+    process.off("SIGINT", cancel);
+  }
+  reportSaved(done);
+  writeLoginLines(
+    formatLoginComplete(
+      {
+        slug: done.slug,
+        keyName: done.keyName,
+        nextAccount: account && account !== done.slug ? account : undefined,
+      },
+      { color: colorEnabled },
     ),
   );
-  console.log(dim("  revoke it any time under Settings, API keys, or with `sproutboat logout`"));
-  reportSaved(done);
 }
 
 /** `deploy --prepare-out <dir>`: the Cloud deploy up to its first network call, written to <dir> (src/prepare-out.ts).

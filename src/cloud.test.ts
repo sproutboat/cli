@@ -244,7 +244,7 @@ describe("device login", () => {
     const { io, lines } = fakeIo({ interactive: true, openUrl: () => false });
     try {
       await deviceLogin(options(cloud.url, io));
-      expect(lines.join("\n")).toContain("Open this address");
+      expect(lines.join("\n")).toContain("open this link on any device where you are signed in:");
     } finally {
       cloud.stop();
     }
@@ -271,7 +271,7 @@ describe("device login", () => {
     const { io } = fakeIo({ sleep: async (ms) => void (clock += ms) });
     try {
       await expect(deviceLogin({ ...options(cloud.url, io), now: () => clock })).rejects.toThrow("expired");
-      expect(cloud.tokenPolls).toBe(120);
+      expect(cloud.tokenPolls).toBe(60);
     } finally {
       cloud.stop();
     }
@@ -390,7 +390,13 @@ describe("who and which team", () => {
     try {
       await saveTeam(cloud.url, "acme", team("acme", FAKE_KEY));
       const out = await cloudLogout(cloud.url);
-      expect(out).toEqual({ kind: "done", slug: "acme", server: "revoked", remaining: [] });
+      expect(out).toEqual({
+        kind: "done",
+        slug: "acme",
+        keyName: "CLI on testbox",
+        server: "revoked",
+        remaining: [],
+      });
       expect(cloud.revoked).toBe(true);
       expect(await savedProfile(cloud.url)).toBeUndefined();
       await saveTeam(cloud.url, "acme", team("acme", FAKE_KEY));
@@ -1056,12 +1062,13 @@ describe("the CLI end to end", () => {
       // The fake's interval is 5 s, so this polls once after waiting.
       expect(loggedIn.code).toBe(0);
       expect(loggedIn.stdout).toContain("ABCD-EFGH");
-      expect(loggedIn.stdout).toContain("logged in to acme");
+      expect(loggedIn.stdout).toContain("✓ logged in        acme");
       expect(loggedIn.stdout + loggedIn.stderr).not.toContain(FAKE_KEY);
       const who = await run(["whoami"], env);
       expect(who.stdout).toContain("✓ acme (Acme Inc)  developer · CLI on testbox");
       const out = await run(["logout"], env);
-      expect(out.stdout).toContain("revoked its key on the server");
+      expect(out.stdout).toContain("✓ revoked          CLI on testbox on the server");
+      expect(out.stdout).toContain("✓ logged out       acme");
       expect(cloud.revoked).toBe(true);
       expect((await run(["whoami"], env)).code).toBe(1);
     } finally {
