@@ -2928,13 +2928,14 @@ const parsedArgv = extractGlobalFlags(process.argv.slice(2));
 if ("error" in parsedArgv) usageError(parsedArgv.error, GLOBAL_USAGE);
 const globals = parsedArgv.flags;
 if (globals.version) {
+  // Like cf: the bare version on stdout, the banner line on stderr only on a terminal.
   const quiet = process.argv.slice(2).some((arg) => arg === "-q" || arg === "--quiet");
   if (process.stderr.isTTY && !process.env.CI && !quiet) {
     const style = { color: colorWanted(true, process.env) };
     const lines = bannerLines(CLI_VERSION, await outdatedVersion(CLI_VERSION), updateHint(process.execPath), style);
     for (const line of lines) process.stderr.write(`${line}\n`);
   }
-  console.log(`sproutboat ${CLI_VERSION}`);
+  console.log(CLI_VERSION);
   process.exit(0);
 }
 if (globals.cwd !== undefined) {

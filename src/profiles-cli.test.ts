@@ -166,10 +166,10 @@ test("login --profile makes a new profile and leaves the default alone", async (
   expect(out.stdout).toContain("logged out of bob");
 });
 
-test("-v and --version print the version wherever they are", async () => {
+test("-v and --version print the bare version wherever they are", async () => {
   const { version } = JSON.parse(await readFile(join(import.meta.dir, "..", "package.json"), "utf8"));
   for (const args of [["-v"], ["--version"], ["deploy", "-v"], ["whoami", "--version"]])
-    expect((await cli(args)).stdout.trim()).toBe(`sproutboat ${version}`);
+    expect((await cli(args)).stdout.trim()).toBe(version);
 });
 
 test("--cwd and --config find the project from anywhere", async () => {
