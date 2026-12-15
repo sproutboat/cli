@@ -413,7 +413,8 @@ jobs:
           cli="platform-packages/$TARGET_DIR/bin/sproutboat"
           test -x "$cli"
           file "$cli"
-          file "$cli" | grep -q "Mach-O 64-bit $MACHO executable" || { echo "not a Mach-O $MACHO binary"; exit 1; }
+          # newer `file` prints "executable x86_64", older "x86_64 executable"
+          file "$cli" | grep -qE "Mach-O 64-bit ($MACHO executable|executable $MACHO)" || { echo "not a Mach-O $MACHO binary"; exit 1; }
       - name: Exercise the packaged executable with a cold host cache
         if: env.CROSS != 'true'
         shell: bash
