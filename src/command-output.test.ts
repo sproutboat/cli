@@ -8,6 +8,7 @@ import {
   formatCommandEvent,
   formatCompiledValue,
   formatElapsedStep,
+  parseOutputFlags,
   startLongStep,
 } from "./command-output";
 import { colorWanted } from "./style";
@@ -123,6 +124,21 @@ describe("what each verbosity lets through", () => {
     expect(colorWanted(true, {})).toBe(true);
     expect(colorWanted(true, { NO_COLOR: "1" })).toBe(false);
     expect(colorWanted(false, {})).toBe(false);
+  });
+
+  test("the shared output flags parse and strip, and -q with --verbose conflicts", () => {
+    expect(parseOutputFlags(["app", "-q"])).toEqual({ verbosity: "quiet", args: ["app"], conflict: false });
+    expect(parseOutputFlags(["app", "--quiet", "--verbose"])).toEqual({
+      verbosity: "normal",
+      args: ["app"],
+      conflict: true,
+    });
+    expect(parseOutputFlags(["--verbose", "check", "--allow-legacy-env"])).toEqual({
+      verbosity: "verbose",
+      args: ["check", "--allow-legacy-env"],
+      conflict: false,
+    });
+    expect(parseOutputFlags([])).toEqual({ verbosity: "normal", args: [], conflict: false });
   });
 });
 
@@ -341,6 +357,28 @@ describe("check output", () => {
     expect(colored.out).toContain("entry     \x1b[2msrc/index.js · native-fetch\x1b[0m");
     expect(colored.out).not.toContain("\x1b[31m");
   });
+
+  test("-q keeps only the final checked line, and --verbose adds the config path", async () => {
+    const { configDir, project } = await scratch();
+    const hushed = await piped(configDir, project, ["check", "-q"]);
+    expect(hushed).toEqual({ code: 0, stdout: "✓ checked          hello-app\n", stderr: "" });
+    const loud = await piped(configDir, project, ["check", "--verbose"]);
+    expect(loud.code, loud.stderr).toBe(0);
+    expect(loud.stderr).toBe("");
+    const real = await realpath(project);
+    expect(loud.stdout).toBe(
+      [
+        "✓ checked          hello-app",
+        "entry     src/index.js · native-fetch",
+        "compat    2026-11-01 is Cloudflare's date: the build uses 2026-11-22, so handlers get (request, env, ctx) as on Workers",
+        `project   ${real}/wrangler.jsonc`,
+        "",
+      ].join("\n"),
+    );
+    const conflict = await piped(configDir, project, ["check", "--verbose", "-q"]);
+    expect(conflict.code).toBe(2);
+    expect(conflict.stderr).toContain("check: --verbose and -q cannot be used together");
+  });
 });
 
 describe("build output", () => {
@@ -403,7 +441,7 @@ describe("build output", () => {
 });
 
 describe("init and types output", () => {
-  test("init prints ✓ created lines with value columns and no emoji", async () => {
+  test("init prints ✓ created lines, a final line and the next hint with no emoji", async () => {
     const { root, configDir } = await scratch();
     const run = await piped(configDir, root, ["init", "demo", "-y", "--no-install", "--no-git"]);
     expect(run).toEqual({
@@ -413,14 +451,39 @@ describe("init and types output", () => {
         "✓ created          demo/src/index.js",
         "✓ created          demo/.gitignore",
         "✓ created          demo/package.json",
-        "",
-        "Next: cd demo && npm install && npm run dev",
-        'After "sproutboat login", ship it with npm run deploy.',
+        "✓ created          demo",
+        "  next: cd demo && npm install && npm run dev",
         "",
       ].join("\n"),
       stderr: "",
     });
     expectNoEmojiOrDash(run.stdout + run.stderr);
+  });
+
+  test("init -q keeps only the final line, --verbose adds the template and path, and the flags conflict", async () => {
+    const { root, configDir } = await scratch();
+    const hushed = await piped(configDir, root, ["init", "quiet-demo", "-y", "--no-install", "--no-git", "-q"]);
+    expect(hushed).toEqual({ code: 0, stdout: "✓ created          quiet-demo\n", stderr: "" });
+    const loud = await piped(configDir, root, ["init", "loud-demo", "-y", "--no-install", "--no-git", "--verbose"]);
+    expect(loud.code, loud.stderr).toBe(0);
+    expect(loud.stderr).toBe("");
+    const real = await realpath(join(root, "loud-demo"));
+    expect(loud.stdout).toBe(
+      [
+        "template  hello",
+        `project   ${real}`,
+        "✓ created          loud-demo/wrangler.jsonc",
+        "✓ created          loud-demo/src/index.js",
+        "✓ created          loud-demo/.gitignore",
+        "✓ created          loud-demo/package.json",
+        "✓ created          loud-demo",
+        "  next: cd loud-demo && npm install && npm run dev",
+        "",
+      ].join("\n"),
+    );
+    const conflict = await piped(configDir, root, ["init", "bad-demo", "-q", "--verbose"]);
+    expect(conflict.code).toBe(2);
+    expect(conflict.stderr).toContain("init: --verbose and -q cannot be used together");
   });
 
   test("types writes the file with a ✓ line and --check says it is up to date", async () => {
@@ -441,5 +504,35 @@ describe("init and types output", () => {
       stdout: "✓ types            worker-configuration.d.ts is up to date\n",
       stderr: "",
     });
+  });
+
+  test("types -q keeps the final line, --verbose adds the file path, and the flags conflict", async () => {
+    const { configDir, project } = await scratch();
+    const hushed = await piped(configDir, project, ["types", "-q"]);
+    expect(hushed).toEqual({ code: 0, stdout: "✓ wrote            worker-configuration.d.ts\n", stderr: "" });
+    const loud = await piped(configDir, project, ["types", "--verbose"]);
+    expect(loud.code, loud.stderr).toBe(0);
+    const real = await realpath(project);
+    expect(loud.stdout).toBe(
+      [
+        "✓ wrote            worker-configuration.d.ts",
+        `file      ${real}/worker-configuration.d.ts`,
+        '  Commit it, and add it to the "include" of your tsconfig. Rerun after changing the config.',
+        "",
+      ].join("\n"),
+    );
+    const checkQuiet = await piped(configDir, project, ["types", "--check", "-q"]);
+    expect(checkQuiet.stdout).toBe("✓ types            worker-configuration.d.ts is up to date\n");
+    const conflict = await piped(configDir, project, ["types", "--verbose", "--quiet"]);
+    expect(conflict.code).toBe(2);
+    expect(conflict.stderr).toContain("types: --verbose and -q cannot be used together");
+  });
+
+  test("dev refuses --verbose with -q before building", async () => {
+    const { configDir, project } = await scratch();
+    const conflict = await piped(configDir, project, ["dev", "--verbose", "-q"]);
+    expect(conflict.code).toBe(2);
+    expect(conflict.stdout).toBe("");
+    expect(conflict.stderr).toContain("dev: --verbose and -q cannot be used together");
   });
 });

@@ -235,7 +235,7 @@ describe("init --template", () => {
       // Nothing runs that no flag asked for, and the next steps name the package manager.
       expect(io.calls.ran).toEqual([]);
       expect(io.calls.captured).toEqual([]);
-      expect(io.calls.logs.join("\n")).toContain("Next: cd my-app && npm install");
+      expect(io.calls.logs.join("\n")).toContain("  next: cd my-app && npm install");
     });
   }
 
@@ -357,7 +357,7 @@ describe("init in a terminal and with the create-cloudflare switches", () => {
       "git commit --quiet -m Initial commit (by sproutboat init)",
     ]);
     // Installed, so the next step is not "npm install" again.
-    expect(io.calls.logs.join("\n")).toContain("Next: cd fast-app && npm run dev");
+    expect(io.calls.logs.join("\n")).toContain("  next: cd fast-app && npm run dev");
   });
 
   test("--git inside an existing repository does not nest another", async () => {
@@ -375,7 +375,7 @@ describe("init in a terminal and with the create-cloudflare switches", () => {
     const io = fakeIo(tmp(), { run: async () => 1 });
     await runInit(options({ name: "flaky", template: "jobs", install: true }), io);
     expect(io.calls.warnings.join("\n")).toContain("npm install failed");
-    expect(io.calls.logs.join("\n")).toContain("Next: cd flaky && npm install && npm run dev");
+    expect(io.calls.logs.join("\n")).toContain("  next: cd flaky && npm install && npm run dev");
   });
 
   test("git missing is a warning", async () => {

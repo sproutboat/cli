@@ -2,12 +2,25 @@
  * Status lines, info blocks and detail for the local commands (build, check, types, dev): the same rules as deploy --host
  * and Cloud deploy. Formatting is a pure function of the event and the style, so tests assert the exact lines.
  */
-import { formatStep, type Mark, type OutputStyle, type Writer } from "./host-output";
+import { formatStep, type Mark, type OutputStyle, type Verbosity, type Writer } from "./host-output";
 import { formatSeconds } from "./cloud-output";
 import { painter } from "./style";
 
 export const LABEL_WIDTH = 10;
 export const LONG_STEP_MS = 10_000;
+export const OUTPUT_FLAGS: readonly string[] = ["--verbose", "-q", "--quiet"];
+
+/** The shared verbosity flags for local commands, removed from `args`; `conflict` when both `-q` and `--verbose` are given. */
+export function parseOutputFlags(args: readonly string[]) {
+  const loud = args.includes("--verbose");
+  const hushed = args.includes("-q") || args.includes("--quiet");
+  const verbosity: Verbosity = loud && !hushed ? "verbose" : hushed && !loud ? "quiet" : "normal";
+  return {
+    verbosity,
+    args: args.filter((arg) => !OUTPUT_FLAGS.includes(arg)),
+    conflict: loud && hushed,
+  };
+}
 
 export type CommandEvent =
   | { kind: "step"; mark: Mark; step: string; value?: string }

@@ -42,7 +42,9 @@ test("init in a fresh directory writes package.json with the CLI as a devDepende
       devDependencies: { sproutboat: `^${CLI_VERSION}` },
     });
     expect(stdout).toContain("✓ created          hello/package.json");
-    expect(stdout).toContain("Next: cd hello && npm install && npm run dev");
+    expect(stdout).toContain("✓ created          hello");
+    expect(stdout).toContain("  next: cd hello && npm install && npm run dev");
+    expect(stdout).not.toContain("After");
   }));
 
 test("init merges into an existing package.json and keeps its indentation and fields", () =>
@@ -109,11 +111,11 @@ test("init refuses an unreadable package.json before writing anything", () =>
 test("init prints the next step for the package manager that launched it", () =>
   scratch(async (dir) => {
     const pnpm = await init(dir, "one", { npm_config_user_agent: "pnpm/9.0.0 npm/? node/v22" });
-    expect(pnpm.stdout).toContain("Next: cd one && pnpm install && pnpm run dev");
+    expect(pnpm.stdout).toContain("  next: cd one && pnpm install && pnpm run dev");
     await mkdir(join(dir, "two"));
     await writeFile(join(dir, "two", "yarn.lock"), "");
     const yarn = await init(dir, "two", { npm_config_user_agent: "bun/1.3.0" });
-    expect(yarn.stdout).toContain("Next: cd two && yarn install && yarn dev");
+    expect(yarn.stdout).toContain("  next: cd two && yarn install && yarn dev");
   }));
 
 test("package manager detection: lockfile, then user agent, then npm", () =>
