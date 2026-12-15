@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { readTemplates, render } from "../scripts/embed-templates";
 import { projects, TEMPLATES_DIR } from "../test/fixtures/lib/projects";
 import { parseWranglerConfig } from "./wrangler-config";
+import { formatFailure } from "./failure";
 import { InitError, parseInitArgs, runInit, templateListing, type InitIo, type InitOptions } from "./init";
 import { jsonObject, parseJsonValue, type JsonValue } from "./json";
 import { listTemplates, firstRunTemplates } from "./templates";
@@ -257,12 +258,14 @@ describe("init --template", () => {
     expect(existsSync(join(cwd, "jobs/wrangler.jsonc"))).toBe(true);
   });
 
-  test("refuses an unknown template, listing the real ones, and writes nothing", async () => {
+  test("refuses an unknown template with next: sproutboat init --list-templates and writes nothing", async () => {
     const cwd = tmp();
     const failure = await runInit(options({ name: "x-app", template: "nope" }), fakeIo(cwd)).catch((error) => error);
     expect(failure).toBeInstanceOf(InitError);
-    expect(failure.message).toContain('unknown template "nope"');
-    for (const { name } of listTemplates()) expect(failure.message).toContain(name);
+    expect(formatFailure({ what: failure.message, next: failure.next }, { color: false })).toEqual([
+      '✗ unknown template "nope"',
+      "  next: sproutboat init --list-templates",
+    ]);
     expect(readdirSync(cwd)).toEqual([]);
   });
 

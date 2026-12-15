@@ -18,6 +18,7 @@ import { amber, colorEnabled } from "./style";
 import { writeErr } from "./output";
 import { createCommandOutput } from "./command-output";
 import { isBindingName, type SproutboatConfig } from "./config";
+import { messageFailure, type Failure } from "./failure";
 
 export { tcpReady, type Running };
 
@@ -29,6 +30,21 @@ const printLog: DevLog = (event) => {
 
 const RESTART_DEBOUNCE_MS = 120;
 const DEV_COMPILE_SESSION = randomUUID();
+
+/** A failed dev start as one failure: the app exiting before it listens is not a stack trace to read. */
+export function devFailure(error: Error): Failure {
+  const message = error.message.split("\n")[0] ?? "dev failed";
+  if (message === "candidate sprout exited before becoming ready")
+    return {
+      what: message,
+      why: "the app stopped before it started listening; its output above says why",
+      next: "sproutboat dev",
+    };
+  if (message === "candidate sprout did not become ready within 3s")
+    return { what: message, why: "it did not start listening on its port within 3 seconds", next: "sproutboat dev" };
+  if (message === "candidate stopped before becoming ready") return { what: message, next: "sproutboat dev" };
+  return messageFailure(error.message);
+}
 
 export type DevInput = {
   projectDir: string;

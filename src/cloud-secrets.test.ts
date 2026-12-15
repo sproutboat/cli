@@ -352,12 +352,19 @@ describe("the CLI end to end", () => {
     });
   });
 
-  test("secrets put on an app that is not deployed exits 1 and says to deploy first", async () => {
+  test("secrets put on an app that is not deployed prints one failure and no short-secret warning", async () => {
     await withCloud({ teamKey: true }, async (cloud) => {
       const out = await run(["secrets", "put", "ADMIN_TOKEN", "--value", "x", project], env(cloud.url));
       expect(out.code).toBe(1);
-      expect(out.stderr).toContain("deploy");
-      expect(out.stderr).toContain("--secrets-file");
+      expect(withoutNotice(out.stderr)).toBe(
+        [
+          "✗ hello is not deployed yet, so it has nowhere to keep secrets",
+          "  to set them on the first deploy, pass --secrets-file <file>",
+          "  next: sproutboat deploy",
+          "",
+        ].join("\n"),
+      );
+      expect(out.stderr).not.toContain("! ADMIN_TOKEN is shorter");
     });
   });
 

@@ -1,13 +1,189 @@
 import { describe, expect, test } from "bun:test";
 import { describeBinary, thisMachine } from "./binary-kind";
-import { formatFailure, wrapLine } from "./failure";
+import {
+  deleteNeedsConfirmation,
+  formatFailure,
+  formatUsageError,
+  messageFailure,
+  missingConfig,
+  missingConfigFile,
+  refusedGivenKey,
+  wrapLine,
+} from "./failure";
+import {
+  domainNotAddedFailure,
+  domainNotOwnedFailure,
+  domainRefusedFailure,
+  domainVerifyFailure,
+  routesNotDeployedFailure,
+} from "./cloud-domains";
+import { secretNotFoundFailure, secretsNotDeployedFailure, secretsPermissionFailure } from "./cloud-secrets";
 import { cloudNoVersions } from "./deployments-cli";
+import { devFailure } from "./dev";
 import { launchFailure } from "./run";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const plain = { color: false };
+
+describe("usage errors", () => {
+  test("the usage line is indented under the wrapped what, under 100 columns", () => {
+    expect(
+      formatUsageError(
+        "build: --verbose and -q cannot be used together: one adds detail, the other removes it",
+        "build [project-dir] [--target host|linux-x64|linux-arm64|sproutd] [--standalone] [--release] [--deploy-files] [--emit-only] [--out <dir>] [--kit <dir|version>] [--sproutd <dir> --generation <dir>] [--verbose | -q]",
+        plain,
+      ),
+    ).toEqual([
+      "✗ build: --verbose and -q cannot be used together: one adds detail, the other removes it",
+      "  usage: sproutboat build [project-dir] [--target host|linux-x64|linux-arm64|sproutd] [--standalone]",
+      "         [--release] [--deploy-files] [--emit-only] [--out <dir>] [--kit <dir|version>] [--sproutd",
+      "         <dir> --generation <dir>] [--verbose | -q]",
+    ]);
+  });
+
+  test("GLOBAL_USAGE is split across lines under 100 columns", async () => {
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), "--api-url"], {
+      env: { ...process.env, NO_COLOR: "1", SPROUTBOAT_NO_UPDATE_CHECK: "1" },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+    expect(code).toBe(2);
+    expect(stderr).toBe(
+      [
+        "✗ --api-url needs a value",
+        "  usage: sproutboat <command> [-c, --config <file>] [--cwd <dir>] [-e, --env <name>]",
+        "         [--env-file <file>]... [--profile <name>] [--api-url <url>] [-v, --version]",
+        "",
+      ].join("\n"),
+    );
+    for (const line of stderr.trimEnd().split("\n")) expect(line.length).toBeLessThanOrEqual(100);
+  });
+
+  test("colour paints the mark red and the usage lines dim only", () => {
+    const lines = formatUsageError("bad flag", "build [project-dir]", { color: true });
+    expect(lines).toEqual(["\x1b[31m✗\x1b[0m bad flag", "\x1b[2m  usage: sproutboat build [project-dir]\x1b[0m"]);
+  });
+});
+
+describe("the remaining error shapes", () => {
+  test("bad project directory and a missing --config file", () => {
+    expect(formatFailure(missingConfig("/nonexistent/dir"), plain)).toEqual([
+      "✗ no wrangler.jsonc found in /nonexistent/dir",
+      "  looked for wrangler.json, wrangler.jsonc, wrangler.toml and sproutboat.jsonc here and in the",
+      "  parent directories",
+      "  next: sproutboat init",
+    ]);
+    expect(formatFailure(missingConfigFile("/work/app/wrangler.jsonc"), plain)).toEqual([
+      "✗ no config file at /work/app/wrangler.jsonc",
+      "  next: sproutboat init",
+    ]);
+  });
+
+  test("bad config error wraps under 100 columns", () => {
+    const lines = formatFailure(
+      messageFailure(
+        'wrangler.jsonc: name "BAD name!!" is not an app name here: the Cloud takes 3 to 51 characters, lowercase letters, digits and "-" (Wrangler allows more, such as "_" and 63 characters). Keep the file as it is and set "name" in sproutboat.settings.jsonc to the app name you want on Sproutboat.',
+      ),
+      plain,
+    );
+    expect(lines).toEqual([
+      '✗ wrangler.jsonc: name "BAD name!!" is not an app name here: the Cloud takes 3 to 51 characters,',
+      '  lowercase letters, digits and "-" (Wrangler allows more, such as "_" and 63 characters). Keep the',
+      '  file as it is and set "name" in sproutboat.settings.jsonc to the app name you want on Sproutboat.',
+    ]);
+    for (const line of lines) expect(line.length).toBeLessThanOrEqual(100);
+  });
+
+  test("bundler error: what was bundled, then the bundler's detail", () => {
+    expect(formatFailure(messageFailure("could not bundle src/index.ts:\n  Unexpected ;"), plain)).toEqual([
+      "✗ could not bundle src/index.ts",
+      "  Unexpected ;",
+    ]);
+  });
+
+  test("domains failures: not deployed, invalid name, verify with the record, not owned", () => {
+    expect(formatFailure(routesNotDeployedFailure("hello"), plain)).toEqual([
+      "✗ hello is not deployed yet, so it has no routes",
+      "  next: sproutboat deploy",
+    ]);
+    expect(formatFailure(domainRefusedFailure({ error: "not a valid hostname" }, 400), plain)).toEqual([
+      "✗ Not a valid hostname",
+    ]);
+    expect(formatFailure(domainNotAddedFailure("app.example.com"), plain)).toEqual([
+      "✗ app.example.com is not added yet",
+      "  next: sproutboat domains add app.example.com",
+    ]);
+    expect(
+      formatFailure(
+        domainVerifyFailure("app.example.com", { error: "the TXT record is not there yet" }, 400, {
+          type: "TXT",
+          name: "_sproutboat-challenge.app.example.com",
+          value: "sproutboat-verify=tok-app.example.com",
+        }),
+        plain,
+      ),
+    ).toEqual([
+      "✗ The TXT record is not there yet",
+      '  Expected: TXT  _sproutboat-challenge.app.example.com  "sproutboat-verify=tok-app.example.com" ·',
+      "  DNS can take a few minutes to spread",
+      "  next: sproutboat domains verify app.example.com",
+    ]);
+    expect(formatFailure(domainNotOwnedFailure("app.example.com"), plain)).toEqual([
+      "✗ app.example.com is not one of this team's domains",
+      "  next: sproutboat domains list",
+    ]);
+  });
+
+  test("secrets failures: not deployed, no such secret, missing permission", () => {
+    expect(formatFailure(secretsNotDeployedFailure("hello"), plain)).toEqual([
+      "✗ hello is not deployed yet, so it has nowhere to keep secrets",
+      "  to set them on the first deploy, pass --secrets-file <file>",
+      "  next: sproutboat deploy",
+    ]);
+    expect(formatFailure(secretNotFoundFailure("hello", "NOPE"), plain)).toEqual([
+      "✗ hello has no secret named NOPE",
+      "  next: sproutboat secrets list",
+    ]);
+    expect(formatFailure(secretsPermissionFailure("secret:list"), plain)).toEqual([
+      "✗ this key lacks the secret:list permission",
+      "  ask a team Owner or Admin, or use a key that has it",
+      "  next: sproutboat whoami",
+    ]);
+  });
+
+  test("delete without a terminal names the thing and the force command", () => {
+    expect(formatFailure(deleteNeedsConfirmation("hello-app"), plain)).toEqual([
+      '✗ this permanently deletes "hello-app", its routes and its data',
+      "  re-run with --force (or -y) to confirm",
+      "  next: sproutboat delete --force",
+    ]);
+  });
+
+  test("login --token refused says the key you gave was refused, with the host", () => {
+    expect(formatFailure(refusedGivenKey("dash.sproutboat.com"), plain)).toEqual([
+      "✗ the key you gave was refused by dash.sproutboat.com",
+      "  it was revoked or has expired",
+      "  next: sproutboat login",
+    ]);
+  });
+
+  test("dev candidate exiting before ready prints a failure, not a stack trace", () => {
+    expect(formatFailure(devFailure(new Error("candidate sprout exited before becoming ready")), plain)).toEqual([
+      "✗ candidate sprout exited before becoming ready",
+      "  the app stopped before it started listening; its output above says why",
+      "  next: sproutboat dev",
+    ]);
+    expect(formatFailure(devFailure(new Error("candidate sprout did not become ready within 3s")), plain)).toEqual([
+      "✗ candidate sprout did not become ready within 3s",
+      "  it did not start listening on its port within 3 seconds",
+      "  next: sproutboat dev",
+    ]);
+  });
+});
 
 describe("the failure shape", () => {
   test("what happened, why, then one next command, each on its own line", () => {

@@ -12,7 +12,17 @@ import { readAssetRules, walkAssets, type AssetEntry, type AssetManifest } from 
 import type { SproutboatConfig } from "./config";
 import { MAX_BINDINGS, type CloudBindings, type RecordBinding, type RecordQueueConsumer } from "./cloud-bindings";
 import type { BundleUpload } from "./bundle-deploy";
-import { authHeaders, cannotReach, CloudError, explainApiFailure, parseBody, type CloudIo } from "./cloud";
+import {
+  authHeaders,
+  cannotReach,
+  CloudError,
+  explainApiFailure,
+  KeyRefusedError,
+  parseBody,
+  type CloudIo,
+  type TokenSource,
+} from "./cloud";
+import { refusedEnvKey, refusedKey, type Failure } from "./failure";
 import {
   createCloudOutput,
   formatBuildState,
@@ -242,6 +252,9 @@ export type CloudDeployPlan = SpecExtras & {
   apiUrl: string;
   token: string;
   tokenFromEnv: boolean;
+  /** The team the key belongs to, for the refused-key failure. */
+  team?: string;
+  tokenSource?: TokenSource;
   project: string;
   hosts: string[];
   unroute?: string[];
@@ -294,7 +307,7 @@ type AppSpec = { module: { sha256: string }; assets_manifest_ref?: string } & Ho
 type Call = { method: string; path: string; body?: BodyInit; json?: object; ok?: number[] };
 type CallResult = { status: number; text: string; body?: JsonObject; headers: Headers };
 type CallFn = (c: Call) => Promise<CallResult>;
-export type CloudCredentials = Pick<CloudDeployPlan, "apiUrl" | "token" | "tokenFromEnv">;
+export type CloudCredentials = Pick<CloudDeployPlan, "apiUrl" | "token" | "tokenFromEnv" | "team" | "tokenSource">;
 
 /** A key over its request limit is told when to come back; a deploy waits and tries again instead of failing halfway through its uploads. */
 const MAX_RATE_RETRIES = 5;
@@ -308,6 +321,14 @@ export function retryAfterSeconds(headers: Headers, body: JsonObject | undefined
   if (Number.isFinite(header) && header > 0) return Math.ceil(header);
   for (const v of [body?.retry_after_s, body?.retry_after]) if (isSafeInteger(v) && v > 0) return v;
   return undefined;
+}
+
+function endpointHost(apiUrl: string): string {
+  try {
+    return new URL(apiUrl).host;
+  } catch {
+    return apiUrl;
+  }
 }
 
 export function makeCall(plan: CloudCredentials, hooks: CallHooks = {}): CallFn {
@@ -339,9 +360,32 @@ export function makeCall(plan: CloudCredentials, hooks: CallHooks = {}): CallFn 
       onWait(wait, attempt + 1);
       await sleep(wait * 1000);
     }
-    if (!response.ok && !(c.ok ?? []).includes(response.status))
-      throw new CloudError(explainApiFailure(response.status, text, plan.tokenFromEnv));
-    return { status: response.status, text, body: parseBody(text), headers: response.headers };
+    const replyBody = parseBody(text);
+    if (!response.ok && !(c.ok ?? []).includes(response.status)) {
+      const message = explainApiFailure(response.status, text, plan.tokenFromEnv);
+      if (response.status === 401) {
+        const host = endpointHost(plan.apiUrl);
+        const failure = plan.tokenFromEnv
+          ? refusedEnvKey(plan.tokenSource ?? "SPROUTBOAT_API_TOKEN", host)
+          : plan.team !== undefined
+            ? refusedKey(plan.team, host)
+            : { what: message };
+        throw new KeyRefusedError(message, failure);
+      }
+      if (response.status === 403) {
+        const need = isString(replyBody?.need) ? replyBody.need : undefined;
+        const detail = isString(replyBody?.error) ? replyBody.error : undefined;
+        if (detail !== undefined && (replyBody?.reason === "forbidden" || need !== undefined)) {
+          const failure: Failure = {
+            what: `${detail}${need === undefined ? "" : ` (needs ${need})`}`,
+            why: "this key's role cannot do that; ask a team Owner or Admin, or use another team with --account",
+          };
+          throw new CloudError(message, failure);
+        }
+      }
+      throw new CloudError(message);
+    }
+    return { status: response.status, text, body: replyBody, headers: response.headers };
   };
 }
 

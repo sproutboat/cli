@@ -33,7 +33,7 @@ import { buildArtifact, emitGenerated } from "./build";
 import { LEGACY_TYPES_FILE, TYPES_FILE } from "./types-gen";
 import { checkTypes, parseTypesArgs, planTypes, refreshTypes, removeLegacyTypes, TYPES_USAGE } from "./types-cmd";
 import { bundleHandler, BundleError, type BundleResult } from "./bundle";
-import { runDev } from "./dev";
+import { devFailure, runDev } from "./dev";
 import {
   assetBakeWarning,
   buildStandalone,
@@ -216,7 +216,18 @@ import { bannerLines, bannerPlan, createBanner, type Banner, type BannerPlan } f
 import { markNoticeShown, noticeShownAt, outdatedVersion, updateHint } from "./update-check";
 import { amber, bold, colorEnabled, colorWanted, dim, ok, rose } from "./style";
 import { writeErr } from "./output";
-import { formatFailure, refusedEnvKey, refusedKey, type Failure } from "./failure";
+import {
+  deleteNeedsConfirmation,
+  formatFailure,
+  formatUsageError,
+  messageFailure,
+  missingConfig,
+  missingConfigFile,
+  refusedEnvKey,
+  refusedGivenKey,
+  refusedKey,
+  type Failure,
+} from "./failure";
 import { formatWhoami, type WhoamiTeam } from "./whoami-output";
 import { createCloudOutput } from "./cloud-output";
 import { createCommandOutput, formatCompiledValue, startLongStep, type LongStep } from "./command-output";
@@ -324,9 +335,10 @@ function fail(message: string): never {
 }
 
 /** The command was invoked wrong (missing or unknown arg). Exit 2, the getopt convention, so scripts can tell it from a
- * failure. `usage` is the grammar line without the `usage: ` prefix. */
-function usageError(what: string, usage: string, exitCode = 2): never {
-  writeErr(`${rose("✗")} ${what}\n  ${dim(`usage: sproutboat ${usage}`)}`);
+ * failure. `usage` is the grammar without the `usage: sproutboat ` prefix, one line per segment. */
+function usageError(what: string, usage: string | readonly string[], exitCode = 2): never {
+  const style = { color: colorWanted(Boolean(process.stderr.isTTY), process.env) };
+  for (const line of formatUsageError(what, usage, style)) writeErr(line);
   process.exit(exitCode);
 }
 
@@ -376,18 +388,15 @@ async function readProjectConfig(directory?: string) {
   try {
     configSource = await readFile(configPath, "utf8");
   } catch {
-    fail(
-      globalFlags().config === undefined
-        ? `no wrangler.jsonc found in ${projectDirectory} (looked for wrangler.json, wrangler.jsonc, wrangler.toml and sproutboat.jsonc here and in the parent directories)`
-        : `no config file at ${configPath}`,
-    );
+    if (globalFlags().config === undefined) failWith(missingConfig(projectDirectory));
+    failWith(missingConfigFile(configPath));
   }
   const configFile = basename(configPath);
   const env = selectedEnv();
   let redirect: Redirect | undefined;
   if (dialectOf(configPath) === "wrangler") {
     const found = findRedirect(projectDirectory);
-    if (!found.ok) fail(found.error);
+    if (!found.ok) failWith(messageFailure(found.error));
     redirect = found.redirect;
   }
   let loaded: LoadedProject;
@@ -404,7 +413,7 @@ async function readProjectConfig(directory?: string) {
       writeErr(dim(`using ${redirect.display}, the config your build generated (.wrangler/deploy/config.json)`));
     }
   }
-  if (!loaded.ok) fail(loaded.errors.join("\n"));
+  if (!loaded.ok) failWith(messageFailure(loaded.errors.join("\n")));
   if (loaded.dialect === "legacy" && globalFlags().env !== undefined && command !== "dev")
     fail(
       `${command} does not use --env with sproutboat.jsonc: it only selects .dev.vars.<name> and the .env.<name> files for \`dev\`, and this file has no environments. Rename it to wrangler.jsonc to use env.<name>.`,
@@ -510,10 +519,11 @@ async function readProject(directory?: string) {
       compatibilityDate: project.config.compatibility_date,
     });
   } catch (cause) {
-    fail(cause instanceof BundleError ? cause.message : String(cause));
+    if (cause instanceof BundleError) failWith(messageFailure(cause.message));
+    failWith(messageFailure(cause instanceof Error ? cause.message : String(cause)));
   }
   const supported = validateHttpSyncSource(bundle.code, project.config.compatibility_date);
-  if (!supported.ok) fail(supported.errors.join("\n"));
+  if (!supported.ok) failWith(messageFailure(supported.errors.join("\n")));
   if (project.dialect === "wrangler" && project.config.main !== ASSETS_ONLY_MAIN && !noticed.has("legacy-handler")) {
     const legacy = scanForGlobalEnv(sourcePath, project.directory);
     if (legacy !== undefined) {
@@ -1054,25 +1064,29 @@ async function dev(args: string[]) {
   const project = await readProject(directory);
   await refreshProjectTypes(project.directory, project.config);
   commandOutput().step("wait", "building", project.config.name);
-  await runDev({
-    projectDir: project.directory,
-    config: project.config,
-    sourcePath: project.sourcePath,
-    source: project.bundle.code,
-    port,
-    host,
-    envFiles,
-    envName,
-    requiredSecrets: project.dialect === "wrangler" && project.config.secrets !== undefined,
-    watch: !args.includes("--no-watch"),
-    // Re-read from disk on every rebuild: the point of watching is that the
-    // files changed, so the bundle captured at startup is stale by definition.
-    rebuild: async () => {
-      const next = await readProject(directory);
-      await refreshProjectTypes(next.directory, next.config);
-      return { config: next.config, sourcePath: next.sourcePath, source: next.bundle.code };
-    },
-  });
+  try {
+    await runDev({
+      projectDir: project.directory,
+      config: project.config,
+      sourcePath: project.sourcePath,
+      source: project.bundle.code,
+      port,
+      host,
+      envFiles,
+      envName,
+      requiredSecrets: project.dialect === "wrangler" && project.config.secrets !== undefined,
+      watch: !args.includes("--no-watch"),
+      // Re-read from disk on every rebuild: the point of watching is that the
+      // files changed, so the bundle captured at startup is stale by definition.
+      rebuild: async () => {
+        const next = await readProject(directory);
+        await refreshProjectTypes(next.directory, next.config);
+        return { config: next.config, sourcePath: next.sourcePath, source: next.bundle.code };
+      },
+    });
+  } catch (cause) {
+    failWith(devFailure(cause instanceof Error ? cause : new Error(String(cause))));
+  }
 }
 
 async function run(args: string[]) {
@@ -1384,11 +1398,16 @@ const DEPLOY_FLAGS = [
 ] as const;
 type DeployFlag = (typeof DEPLOY_FLAGS)[number];
 
+function failCloud(error: CloudError): never {
+  if (error.failure !== undefined) return failWith(error.failure);
+  return fail(error.message);
+}
+
 function guardSync(step: () => void): void {
   try {
     step();
   } catch (error) {
-    if (error instanceof CloudError) return fail(error.message);
+    if (error instanceof CloudError) return failCloud(error);
     throw error;
   }
 }
@@ -1397,7 +1416,8 @@ async function readSecretsFileOrFail(path: string) {
   try {
     return await readSecretsFile(path);
   } catch (error) {
-    if (error instanceof CloudError || error instanceof EnvFileError) return fail(error.message);
+    if (error instanceof CloudError) return failCloud(error);
+    if (error instanceof EnvFileError) return fail(error.message);
     throw error;
   }
 }
@@ -1406,7 +1426,7 @@ async function guard<T>(step: () => Promise<T>): Promise<T> {
   try {
     return await step();
   } catch (error) {
-    if (error instanceof CloudError) return fail(error.message);
+    if (error instanceof CloudError) return failCloud(error);
     throw error;
   }
 }
@@ -1501,7 +1521,13 @@ function terminalIo(): CloudIo {
 
 async function cloudLogin(apiUrl: string, directToken: string | undefined, account: string | undefined) {
   if (directToken) {
-    const stored = await storeGivenKey(apiUrl, directToken);
+    let stored;
+    try {
+      stored = await storeGivenKey(apiUrl, directToken);
+    } catch (error) {
+      if (error instanceof KeyRefusedError) failWith(refusedGivenKey(endpointHost(apiUrl)));
+      throw error;
+    }
     console.log(ok(`saved the key for ${stored.slug} on ${apiUrl}`));
     return;
   }
@@ -1620,7 +1646,16 @@ async function deployCloud(
   // Every stored secret is bound, declared in the config or not (Cloudflare binds them all): the names the app holds now, and the ones this deploy sets.
   const declaredSecrets = project.config.secrets ?? [];
   const stored = session
-    ? await storedSecretNames({ apiUrl, token: session.token, tokenFromEnv: session.source !== "stored login" }, name)
+    ? await storedSecretNames(
+        {
+          apiUrl,
+          token: session.token,
+          tokenFromEnv: session.source !== "stored login",
+          team: session.slug,
+          tokenSource: session.source,
+        },
+        name,
+      )
     : { names: [], warning: undefined };
   if (stored.warning) report.warn(stored.warning);
   // Wrangler's secrets.required (wrangler.jsonc, wrangler.toml): a deploy that would leave one unset is refused, before anything is built or uploaded, with Wrangler's words.
@@ -1777,7 +1812,10 @@ async function deployCloud(
       return;
     }
     // The routes the deploy read before it started can be stale by now (a build takes minutes), so ask the Cloud again.
-    const routes = await listCloudRoutes({ apiUrl, token: session!.token, tokenFromEnv }, name).then(
+    const routes = await listCloudRoutes(
+      { apiUrl, token: session!.token, tokenFromEnv, team: session!.slug, tokenSource: session!.source },
+      name,
+    ).then(
       (live) => live.routes.map((entry) => entry.route),
       () => result.routes,
     );
@@ -1805,6 +1843,8 @@ async function deployCloud(
             apiUrl,
             token: session!.token,
             tokenFromEnv,
+            team: session!.slug,
+            tokenSource: session!.source,
             project: name,
             services,
             cloudBindings,
@@ -1856,6 +1896,8 @@ async function deployCloud(
         apiUrl,
         token: session!.token,
         tokenFromEnv,
+        team: session!.slug,
+        tokenSource: session!.source,
         project: name,
         hosts,
         unroute,
@@ -2250,7 +2292,8 @@ async function secrets(args: string[]) {
   if (sub === "bulk") return bulkSecrets(positional, flags, noDeploy);
   const name = sub === "list" ? undefined : positional.shift();
   if (sub !== "list" && !name) usageError(`secrets ${sub}: missing <NAME>`, `secrets ${sub} <NAME> [project-dir]`);
-  if (name && !isBindingName(name)) fail("secret name must be a JavaScript identifier (letters, digits, _)");
+  if (name && !isBindingName(name))
+    failWith({ what: "secret name must be a JavaScript identifier (letters, digits, _)" });
   const { apiUrl: targetUrl } = await resolveApiUrl();
   await requireCloud(targetUrl);
   await guard(() => cloudSecrets(sub, name, inlineValue, positional[0], targetUrl, flags["--account"], noDeploy));
@@ -2272,7 +2315,10 @@ async function bulkSecrets(positional: string[], flags: ReturnType<typeof takeFl
   try {
     text = file === undefined ? await Bun.stdin.text() : await readFile(resolve(file), "utf8");
   } catch {
-    return fail(`${file}: cannot read the file`);
+    return failWith({
+      what: `${file}: cannot read the file`,
+      next: "sproutboat secrets bulk <file.json | file.env>",
+    });
   }
   let plan: BulkPlan | undefined;
   guardSync(() => {
@@ -2288,8 +2334,8 @@ async function bulkSecrets(positional: string[], flags: ReturnType<typeof takeFl
   await requireCloud(targetUrl);
   await guard(async () => {
     const credentials = await cloudCredentials(targetUrl, flags["--account"] ?? project.account);
-    for (const warning of shortSecretWarnings(bulk.set)) writeErr(amber(`! ${warning}`));
     const { generation, warnings } = await patchCloudSecrets(credentials, app, bulk);
+    for (const warning of shortSecretWarnings(bulk.set)) writeErr(amber(`! ${warning}`));
     for (const line of secretWarningLines(warnings)) writeErr(amber(`! ${line}`));
     await finishCloudSecretChange({ credentials, app, generation, noDeploy, what: `${summary} on ${app}` });
   });
@@ -2329,7 +2375,13 @@ async function cloudCredentials(apiUrl: string, account: string | undefined) {
     login: (hint) =>
       loginAndStore({ apiUrl, io, hostname: osHostname(), os: `${osPlatform()} ${osArch()}`, account: hint }),
   });
-  return { apiUrl, token: session.token, tokenFromEnv: session.source !== "stored login" };
+  return {
+    apiUrl,
+    token: session.token,
+    tokenFromEnv: session.source !== "stored login",
+    team: session.slug,
+    tokenSource: session.source,
+  };
 }
 
 async function cloudSecrets(
@@ -2355,9 +2407,14 @@ async function cloudSecrets(
     return;
   }
   const value = inlineValue ?? (await Bun.stdin.text()).replace(/\r?\n$/, "");
-  if (!value) fail("no value: pipe it on stdin, or pass --value <value>");
-  for (const warning of shortSecretWarnings({ [name!]: value })) writeErr(amber(`! ${warning}`));
+  if (!value)
+    failWith({
+      what: "no value for the secret",
+      why: "pipe it on stdin, or pass --value <value>",
+      next: `sproutboat secrets put ${name}`,
+    });
   const { generation, warnings } = await putCloudSecret(credentials, app, name!, value);
+  for (const warning of shortSecretWarnings({ [name!]: value })) writeErr(amber(`! ${warning}`));
   for (const line of secretWarningLines(warnings)) writeErr(amber(`! ${line}`));
   await finishCloudSecretChange({ credentials, app, generation, noDeploy, what: `set ${name} on ${app}` });
 }
@@ -2742,8 +2799,10 @@ async function deleteProject(args: string[]) {
   const app = explicitName ?? project!.config.name;
   if (!confirmed) {
     const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
-    if (!interactive)
-      fail(`this permanently deletes "${app}", its routes and its data; re-run with --force (or -y) to confirm`);
+    if (!interactive) {
+      const command = `sproutboat delete${positional[0] ? ` ${positional[0]}` : explicitName ? ` --name ${explicitName}` : ""} --force`;
+      failWith(deleteNeedsConfirmation(app, command));
+    }
     if (
       !(await confirmDefaultNo(
         `Delete "${app}"? This permanently removes the app and its routes and cannot be undone.`,
@@ -2839,8 +2898,10 @@ function complete(shell?: string): void {
 /** Commands that never read a project config: --env has nothing to select there. */
 const ENV_FREE_COMMANDS = new Set(["init", "toolchain", "login", "logout", "whoami", "profile", "complete"]);
 
-const GLOBAL_USAGE =
-  "<command> [-c, --config <file>] [--cwd <dir>] [-e, --env <name>] [--env-file <file>]... [--profile <name>] [--api-url <url>] [-v, --version]";
+const GLOBAL_USAGE = [
+  "<command> [-c, --config <file>] [--cwd <dir>] [-e, --env <name>]",
+  "[--env-file <file>]... [--profile <name>] [--api-url <url>] [-v, --version]",
+];
 let banner: Banner | undefined;
 
 function terminalSurface() {

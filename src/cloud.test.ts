@@ -1005,6 +1005,49 @@ describe("the CLI end to end", () => {
     }
   });
 
+  test("login --token refused names the host and says the key you gave was refused", async () => {
+    const cloud = startFakeCloud();
+    try {
+      const out = await run(["login", "--api-url", cloud.url, "--token", "sbk_refused"], {});
+      const host = new URL(cloud.url).host;
+      expect(out.code).toBe(1);
+      expect(out.stderr).toBe(
+        [
+          `✗ the key you gave was refused by ${host}`,
+          "  it was revoked or has expired",
+          "  next: sproutboat login",
+          "",
+        ].join("\n"),
+      );
+    } finally {
+      cloud.stop();
+    }
+  });
+
+  test("deploy with a refused stored key prints the refused-key failure once, with no warning", async () => {
+    const cloud = startFakeCloud();
+    try {
+      await saveTeam(cloud.url, "acme", team("acme", "sbk_revoked"));
+      const out = await run(["deploy", project, "--module", join(project, "app.so")], {
+        SPROUTBOAT_API_URL: cloud.url,
+      });
+      const host = new URL(cloud.url).host;
+      expect(out.code).toBe(1);
+      expect(withoutNotice(out.stderr)).toBe(
+        [
+          `✗ the key for team acme was refused by ${host}`,
+          "  it was revoked or has expired",
+          "  next: sproutboat login --account acme",
+          "",
+        ].join("\n"),
+      );
+      expect(out.stderr).not.toContain("could not list the app's stored secrets");
+      expect(cloud.calls.some((c) => c.method === "PUT" || c.method === "POST")).toBe(false);
+    } finally {
+      cloud.stop();
+    }
+  });
+
   test("login (no terminal prints the link), whoami, logout revokes the key", async () => {
     const cloud = startFakeCloud();
     try {

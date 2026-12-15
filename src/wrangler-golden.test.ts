@@ -69,11 +69,19 @@ function wranglerErr(stderr: string): string {
     .trim();
 }
 
-/** This CLI's message: its `✗` mark and usage line, and the notes the config loader adds, are not part of it. */
+/** This CLI's message: its `✗` mark and usage lines, and the notes the config loader adds, are not part of it. */
 function ownErr(stderr: string, dir: string): string {
-  return stderr
-    .split("\n")
-    .filter((line) => !line.startsWith("! ") && !/^ {2}usage: /.test(line))
+  const lines = stderr.split("\n");
+  const kept: string[] = [];
+  for (let at = 0; at < lines.length; at += 1) {
+    const line = lines[at]!;
+    if (/^ {2}usage: /.test(line)) {
+      while (at + 1 < lines.length && /^ {9}\S/.test(lines[at + 1]!)) at += 1;
+      continue;
+    }
+    if (!line.startsWith("! ")) kept.push(line);
+  }
+  return kept
     .join("\n")
     .replace(/^✗ /, "")
     .replaceAll(dir, "<dir>")
