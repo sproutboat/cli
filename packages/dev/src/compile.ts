@@ -388,7 +388,9 @@ async function compileSproutA21(
   const uwsDir = resolve(
     homedir(),
     ".cache/porffor/deps",
-    host ? `uWebSockets-${uwsCommitFull()}` : `uWebSockets-${uwsCommitFull()}-musl-${build.uwsVariant ?? "sa-x86_64"}`,
+    host
+      ? `uWebSockets-${uwsCommitFull()}`
+      : `uWebSockets-${uwsCommitFull()}-musl${build.uwsVariant ? `-${build.uwsVariant}` : ""}`,
   );
   // The C compile and link below run in @sproutboat/toolchain, which takes no signal: once started they finish.
   input.signal?.throwIfAborted();

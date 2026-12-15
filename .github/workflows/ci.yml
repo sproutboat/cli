@@ -424,6 +424,13 @@ jobs:
           HOME="$RUNNER_TEMP/sproutboat-home" \
           SPROUTBOAT_TOOLCHAIN_CACHE="$RUNNER_TEMP/sproutboat-toolchain" \
           "$cli" build --target host examples/hello
+          # The default target (a static Linux build) from the same cold cache: a fresh machine's first `build`.
+          # It once linked against a uSockets tree only an embedded build creates, so it failed everywhere but warm caches.
+          cp -R examples/hello "$RUNNER_TEMP/hello-default"
+          HOME="$RUNNER_TEMP/sproutboat-home" \
+          SPROUTBOAT_TOOLCHAIN_CACHE="$RUNNER_TEMP/sproutboat-toolchain" \
+          "$cli" build "$RUNNER_TEMP/hello-default"
+          test -n "$(find "$RUNNER_TEMP/hello-default/.sproutboat/dist" -type f -name sprout -print -quit)"
           sprout="$(find examples/hello/.sproutboat/dist -type f -name sprout -print -quit)"
           test -x "$sprout"
           PORT=8791 "$sprout" >"$RUNNER_TEMP/sprout.log" 2>&1 &

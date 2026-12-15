@@ -19,6 +19,10 @@ maintained going forward by the `release` skill.
 - `d1 migrations` orders files as Wrangler does (by leading number, so `2_` runs before `10_`), reads `migrations_pattern` and `migrations_table`, skips dotfiles and folders, and stops with `No migrations present at <folder>` when the folder is missing. `apply --yes` skips the confirmation. The tracking table name is quoted, as Wrangler does.
 - `sproutboat build` prints `… first build      downloading the toolchain` once when it downloads Zig on first use, hidden by `-q`, with the URL, size and cache path under `--verbose`; nothing is printed when the archive is already cached.
 
+### Fixed
+
+- `sproutboat build` on a machine that had never built before failed with `no uSockets.a at ~/.cache/porffor/deps/uWebSockets-...-musl-sa-x86_64/...`: the default build linked against a uSockets folder that only a `--standalone` build creates. It now links the one it prepared. Affected 0.76.0 and 0.77.0.
+
 ## [0.77.0] - 2026-12-16
 
 The platform packages no longer carry Zig, so an install is about 52-57 MB smaller; the first build that needs Zig downloads it once into the cache. The Intel macOS binary is now ad-hoc signed like the Apple Silicon one. `@sproutboat/dev` is 0.1.3.
