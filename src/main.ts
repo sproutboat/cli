@@ -60,7 +60,7 @@ import { chooseTarget, TargetError, type Target } from "./target";
 import { BuildFailed, HostError, Reported, sshBox } from "./host-box";
 import { assetsPathForHost, hasHostFlag, hostOnlyFlag, parseHostArgs, type HostArgs } from "./host-cli";
 import { deployToHost, listOnHost, rollbackOnHost, type StagedProject } from "./host-deploy";
-import { createHostIo, toolchainDownloadLine, type HostIo } from "./host-output";
+import { createHostIo, toolchainDownloadLine, type HostIo, type Verbosity } from "./host-output";
 import { consoleLog, setDefaultLog } from "@sproutboat/dev/log";
 import { gitInfo, withStamp } from "./host-stamp";
 import { BUNDLE_PATH, projectBlocksBoxBuild, stagedWrangler, type StagedWrangler } from "./host-stage";
@@ -683,8 +683,12 @@ function printSproutdBuild(
 type BuildSink = {
   log(line: string): void;
   runIt: boolean;
+  /** The caller catches BuildFailed and prints its own ✗ line (deploy --host); otherwise the build prints and exits here. */
+  callerPrints?: true;
   /** Called once, before the kit or the Zig it compiles with is downloaded: the caller says so, so a long wait does not look stuck. */
   downloading?: () => void;
+  /** Detail lines (sizes, URLs, cache paths): shown with --verbose only. Defaults to log, which deploy --host already sets to its detail writer. */
+  detail?: (line: string) => void;
 };
 
 /**
@@ -694,9 +698,10 @@ type BuildSink = {
  */
 async function buildSproutd(directory: string | undefined, args: string[], sink?: BuildSink) {
   const out = sink?.log ?? ((line: string) => console.log(line));
+  const detail = sink?.detail ?? out;
   /** A failure of the compile: printed and exited here, or handed to the caller as a BuildFailed when it prints its own lines. */
   const stop = (code: 1 | 2, messages: string[], head = messages[0]!, details = messages.slice(1)): never => {
-    if (sink) throw new BuildFailed(head, details, code);
+    if (sink?.callerPrints) throw new BuildFailed(head, details, code);
     if (code === 2) {
       for (const message of messages) console.error(`${rose("✗")} ${message}`);
       process.exit(2);
@@ -738,7 +743,7 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
   if (kitSpec !== undefined) {
     try {
       kit = await resolveSproutdKit(kitSpec, {
-        log: (line) => out(dim(`  ${line}`)),
+        log: (line) => detail(dim(`  ${line}`)),
         onDownload: () => sink?.downloading?.(),
       });
     } catch (error) {
@@ -766,7 +771,7 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
       );
     } else {
       if (needsZigDownload(kit.manifest.version)) {
-        out(
+        detail(
           dim(
             "  the first compile downloads about 455 MB of Zig and can take a few minutes; later builds reuse the kit's cache",
           ),
@@ -1844,6 +1849,7 @@ async function runHost(
         await buildSproutd(parsed.directory, ["--kit", kit, "--out", outDir], {
           log: (line) => hostIo.detail(line),
           runIt: false,
+          callerPrints: true,
           downloading: () => {
             if (said) return;
             said = true;
@@ -2647,11 +2653,45 @@ if (globals.cwd !== undefined) {
   }
 }
 setGlobalFlags(globals);
+let logVerbosity: Verbosity = "normal";
 setDefaultLog((event) => {
-  if (event.kind === "info" && event.toolchainDownload)
-    console.log(toolchainDownloadLine({ verbosity: "normal", color: colorEnabled }));
-  else consoleLog(event);
+  if (event.kind === "info" && event.toolchainDownload) {
+    if (logVerbosity === "quiet") return;
+    console.log(toolchainDownloadLine({ verbosity: logVerbosity, color: colorEnabled }));
+    if (logVerbosity === "verbose") console.log(dim(`  ${event.message}`));
+    return;
+  }
+  consoleLog(event);
 });
+
+/** `-q`/`--quiet` and `--verbose` for build, as deploy --host: one adds detail, the other removes it. */
+function buildVerbosity(args: string[]): Verbosity {
+  const loud = args.includes("--verbose");
+  const hushed = args.includes("-q") || args.includes("--quiet");
+  if (loud && hushed)
+    usageError(
+      "build: --verbose and -q cannot be used together: one adds detail, the other removes it",
+      usageOf("build"),
+    );
+  return loud ? "verbose" : hushed ? "quiet" : "normal";
+}
+
+/** The build's output for `build --target sproutd` when it runs directly, not through deploy --host's sink. */
+function buildSink(verbosity: Verbosity): BuildSink {
+  let said = false;
+  return {
+    log: (line) => console.log(line),
+    runIt: true,
+    detail: (line) => {
+      if (verbosity === "verbose") console.log(line);
+    },
+    downloading: () => {
+      if (said || verbosity === "quiet") return;
+      said = true;
+      console.log(toolchainDownloadLine({ verbosity, color: colorEnabled }));
+    },
+  };
+}
 const [command, ...args] = parsedArgv.rest;
 if (command === undefined || command === "help" || command === "-h" || command === "--help") help();
 if (args.includes("-h") || args.includes("--help")) commandHelp(command);
@@ -2712,6 +2752,10 @@ switch (resolveCommand(command)) {
     await run(args);
     break;
   case "build": {
+    const verbosity = buildVerbosity(args);
+    const outputFlags = new Set(["--verbose", "-q", "--quiet"]);
+    args.splice(0, args.length, ...args.filter((arg) => !outputFlags.has(arg)));
+    logVerbosity = verbosity;
     const targetAt = args.indexOf("--target");
     const targetArg = targetAt >= 0 ? args[targetAt + 1] : undefined;
     if (targetArg === "sproutd") {
@@ -2720,7 +2764,7 @@ switch (resolveCommand(command)) {
       for (const flagName of ["--standalone", "--release", "--deploy-files", "--emit-only"])
         if (args.includes(flagName))
           usageError(`${flagName} is for the standalone build, not --target sproutd`, SPROUTD_BUILD_USAGE);
-      await buildSproutd(here, args);
+      await buildSproutd(here, args, buildSink(verbosity));
       break;
     }
     if (args.includes("--out") || args.includes("--sproutd") || args.includes("--generation") || args.includes("--kit"))

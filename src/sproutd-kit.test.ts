@@ -487,8 +487,8 @@ describe("sproutboat build --target sproutd --kit", () => {
     const info = JSON.parse(readFileSync(join(out, "build.json"), "utf8"));
     expect(info).toMatchObject({ schema: 1, name: "demo-app", vars: { env: ["GREETING"] } });
     expect(r.stdout).toContain("with the 2026.12.22 kit");
-    expect(r.stdout).toContain("455 MB");
-    expect(r.stdout).toContain("can take a few minutes");
+    expect(r.stdout).not.toContain("455 MB");
+    expect(r.stdout).not.toContain("can take a few minutes");
     expect(r.stdout).toMatch(/compiled in \d+(\.\d+)? s/);
     expect(r.stdout).toContain("built demo-app for sproutd");
     expect(r.stdout).toContain("GREETING");

@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { withLog, type DevLogEvent } from "./log";
 import {
   ensureZig,
   ensureZigArchive,
@@ -289,6 +290,52 @@ test("the first build downloads Zig once, announces it once, and keeps the archi
     expect(await readFile(bin, "utf8")).toContain("fixture zig");
     expect(announced).toBe(1);
     expect(existsSync(join(cacheRoot, archiveName))).toBe(true);
+  } finally {
+    await server.stop(true);
+  }
+});
+
+test("the default log gets one toolchainDownload notice with URL, size and cache path, and nothing on a cached Zig", async () => {
+  const { archive, sha256 } = await fixture();
+  const cacheRoot = await mkdtemp(join(tmpdir(), "sb-zig-log-"));
+  temporary.push(cacheRoot);
+  const server = Bun.serve({ port: 0, fetch: () => new Response(Bun.file(archive)) });
+  try {
+    const url = `http://127.0.0.1:${server.port}/zig.tar.xz`;
+    const events: DevLogEvent[] = [];
+    await withLog(
+      (event) => events.push(event),
+      () =>
+        ensureZig({
+          cacheRoot,
+          platform: "x86_64-linux",
+          url,
+          expectedSha256: sha256,
+          validate: false,
+        }),
+    );
+    const notices = events.filter((event) => event.kind === "info" && event.toolchainDownload === true);
+    expect(notices).toHaveLength(1);
+    const notice = notices[0];
+    if (notice?.kind !== "info") throw new Error("expected one toolchain download notice");
+    expect(notice.message).toContain(url);
+    expect(notice.message).toContain("about 55 MB");
+    expect(notice.message).toContain(cacheRoot);
+    const warm: DevLogEvent[] = [];
+    await withLog(
+      (event) => warm.push(event),
+      () =>
+        ensureZig({
+          cacheRoot,
+          platform: "x86_64-linux",
+          expectedSha256: sha256,
+          validate: false,
+          fetcher: async () => {
+            throw new Error("offline fetch must not run");
+          },
+        }),
+    );
+    expect(warm).toEqual([]);
   } finally {
     await server.stop(true);
   }

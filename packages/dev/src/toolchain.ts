@@ -373,15 +373,17 @@ export async function ensureZigArchive(platform: ZigPlatform, options: EnsureZig
   }
   const fetcher = options.fetcher ?? fetch;
   const sourceUrl = options.url ?? process.env.SPROUTBOAT_ZIG_URL;
+  const urls = sourceUrl ? [sourceUrl] : await zigDownloadUrls(platform, fetcher, options.timeoutMs ?? 30_000);
   if (options.onDownload) options.onDownload();
   else
     emitLog({
       kind: "info",
       toolchainDownload: true,
-      message: `Downloading Zig ${ZIG_VERSION} (${platform}, about 55 MB, one-time) to ${root}...`,
+      message:
+        `Downloading Zig ${ZIG_VERSION} (${platform}, about 55 MB, one-time) to ${root}` +
+        ` from ${urls[0]}${urls.length > 1 ? ` and ${urls.length - 1} fallback${urls.length === 2 ? "" : "s"}` : ""}...`,
     });
   try {
-    const urls = sourceUrl ? [sourceUrl] : await zigDownloadUrls(platform, fetcher, options.timeoutMs ?? 30_000);
     await downloadZig(urls, stage, fetcher, options.timeoutMs ?? 120_000);
     const actual = await sha256File(stage);
     if (actual !== expected)

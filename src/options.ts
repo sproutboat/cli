@@ -51,7 +51,7 @@ export const COMMAND_OPTIONS = {
   run: { value: ["--binary", "--port", "--data-dir", "--require"], flag: ["--check"] },
   build: {
     value: ["--target", "--out", "--sproutd", "--generation", "--kit"],
-    flag: ["--standalone", "--release", "--deploy-files", "--emit-only"],
+    flag: ["--standalone", "--release", "--deploy-files", "--emit-only", "--verbose", "-q", "--quiet"],
   },
   toolchain: { flag: ["--json"] },
   deploy: {
