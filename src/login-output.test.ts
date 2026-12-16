@@ -33,9 +33,11 @@ let configDir: string;
 beforeEach(async () => {
   configDir = await mkdtemp(join(tmpdir(), "sb-login-output-"));
   process.env.SPROUTBOAT_CONFIG_DIR = configDir;
+  process.env.SPROUTBOAT_INSECURE_STORAGE = "1";
 });
 afterEach(async () => {
   delete process.env.SPROUTBOAT_CONFIG_DIR;
+  delete process.env.SPROUTBOAT_INSECURE_STORAGE;
   await rm(configDir, { recursive: true, force: true });
 });
 
@@ -132,6 +134,22 @@ describe("login formatters", () => {
     expect(formatLoginComplete({ slug: "acme", keyName: "CLI on testbox" }, { color: true })[2]!.text).toBe(
       "\x1b[92m✓\x1b[0m logged in        \x1b[2macme\x1b[0m",
     );
+    expect(
+      formatLoginComplete(
+        {
+          slug: "acme",
+          keyName: "CLI on testbox",
+          savedValue: "macOS keychain: sproutboat-cli / dash.sproutboat.com/acme",
+        },
+        plain,
+      )[0],
+    ).toEqual({
+      stream: "out",
+      text: "✓ saved            macOS keychain: sproutboat-cli / dash.sproutboat.com/acme",
+    });
+    expect(
+      formatLoginComplete({ slug: "acme", keyName: "CLI on testbox", savedValue: "plain file" }, plain)[0],
+    ).toEqual({ stream: "out", text: "✓ saved            plain file" });
   });
 
   test("warnings carry the amber mark and failure shapes match the shared form", () => {
@@ -355,23 +373,25 @@ describe("logout through the CLI", () => {
     const dir = await mkdtemp(join(tmpdir(), "sb-logout-cli-"));
     await mkdir(join(dir, "sproutboat"), { recursive: true });
     await writeFile(
-      join(dir, "sproutboat", "credentials.json"),
+      join(dir, "sproutboat", "profiles.json"),
       JSON.stringify({
-        version: 1,
-        activeApiUrl: apiUrl,
+        version: 2,
+        activeProfile: "default",
         profiles: {
-          [apiUrl]: {
-            token: FAKE_KEY,
+          default: {
+            endpoint: apiUrl,
             kind: "cloud",
             team: "acme",
+            store: "file",
             teams: {
               acme: {
                 token: FAKE_KEY,
                 id: "org_acme",
                 name: "Acme Inc",
                 role: "developer",
-                keyId: "key_1",
+                keyId: "key_7f2a",
                 keyName: "CLI on testbox",
+                store: "file",
               },
             },
           },
@@ -415,8 +435,8 @@ describe("logout through the CLI", () => {
     try {
       const out = await cliLogout(dir, cloud.url);
       expect(out.code).toBe(0);
-      expect(out.stdout).toContain("✓ revoked          CLI on testbox on the server");
-      expect(out.stdout).toContain("✓ removed          the key from this machine");
+      expect(out.stdout).toContain("✓ revoked          CLI on testbox (older key, id ends 7f2a) on the server");
+      expect(out.stdout).toContain("✓ removed          the key from the plain file");
       expect(out.stdout).toContain("✓ logged out       acme");
       expect(out.stderr).toBe("");
       expect(cloud.revoked).toBe(true);
@@ -433,7 +453,7 @@ describe("logout through the CLI", () => {
       expect(out.code).toBe(0);
       expect(out.stderr).toContain("! could not reach 127.0.0.1:1, so the key may still work");
       expect(out.stderr).toContain("  next: delete it under Settings, API keys");
-      expect(out.stdout).toContain("✓ removed          the key from this machine");
+      expect(out.stdout).toContain("✓ removed          the key from the plain file");
       expect(out.stdout).toContain("✓ logged out       acme");
     } finally {
       await rm(dir, { recursive: true, force: true });

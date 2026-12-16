@@ -17,14 +17,30 @@ import {
 import { addressesTried, fetchMulti } from "./multi-fetch";
 import { requiredSecretsMessage } from "./required-secrets";
 import {
+  applyMigration,
   forgetToken,
-  saveTeam,
+  profilesFilePath,
+  readMigrationState,
+  setDefaultTeam,
   savedProfile,
+  savedProfileName,
+  saveTeam,
+  storedProfileToken,
+  storedTeamToken,
   type EndpointKind,
+  type MigrationProfile,
+  type MigrationState,
+  type MigrationTeam,
   type Profile,
   type SaveResult,
   type StoredTeam,
+  type TeamInput,
 } from "./credentials";
+import { KeyStoreError, secretItemName, type Keychain } from "./keychain";
+import { displayKeyName, formatKeyHostname } from "./key-names";
+import { formatStep } from "./host-output";
+import { formatPlaintextWarning, migrationMoveLine } from "./store-output";
+import { painter } from "./style";
 
 export const DEFAULT_API_URL = "https://dash.sproutboat.com";
 export const CLI_CLIENT_ID = "sproutboat-cli";
@@ -51,6 +67,8 @@ export type CloudIo = {
   openUrl(url: string): boolean;
   sleep(ms: number): Promise<void>;
   choose(question: string, choices: string[], ways?: string): Promise<string>;
+  /** Ask a yes/no question in a terminal (the default-team offer); absent where nothing asks. */
+  confirm?(question: string): Promise<boolean>;
   /** Colour for formatted lines; a terminal without NO_COLOR sets it. */
   color?: boolean;
   /** Update a wait line in place on a terminal instead of writing a new line per interval. */
@@ -114,7 +132,7 @@ export async function detectKind(apiUrl: string): Promise<EndpointKind> {
   throw new NotCloudError(notCloudMessage(apiUrl));
 }
 
-export type DeviceLoginResult = { token: string; keyId: string; keyName: string; slug: string; team: StoredTeam };
+export type DeviceLoginResult = { token: string; keyId: string; keyName: string; slug: string; team: TeamInput };
 
 export type DeviceLoginOptions = {
   apiUrl: string;
@@ -123,6 +141,10 @@ export type DeviceLoginOptions = {
   os: string;
   account?: string;
   now?: () => number;
+  /** Force the plain-file key store (login --insecure-storage or SPROUTBOAT_INSECURE_STORAGE). */
+  insecureStorage?: boolean;
+  /** Test seam for the OS keychain (none in production). */
+  keychain?: Keychain;
 };
 
 export async function deviceLogin(options: DeviceLoginOptions): Promise<DeviceLoginResult> {
@@ -252,7 +274,7 @@ function deviceResult(body: JsonObject | undefined): DeviceLoginResult {
   const token = body?.access_token;
   const slug = organization?.slug;
   if (!isString(token) || !isString(slug)) throw new CloudError("the login reply did not carry a key and a team");
-  const team: StoredTeam = {
+  const team: TeamInput = {
     token,
     id: isString(organization?.id) ? organization.id : "",
     name: isString(organization?.name) ? organization.name : slug,
@@ -378,7 +400,7 @@ export type SessionOptions = {
   login: (account?: string) => Promise<StoredLogin>;
 };
 
-export type StoredLogin = { slug: string; team: StoredTeam };
+export type StoredLogin = { slug: string; team: TeamInput };
 
 function endpointHost(apiUrl: string): string {
   try {
@@ -392,6 +414,155 @@ function endpointHost(apiUrl: string): string {
  * The credential and team a Cloud command acts for. The environment key always wins (CI); its team is the key's
  * own. Otherwise the stored teams: the requested one, the only one, or a choice when there are several.
  */
+function keyStoreFailure(error: KeyStoreError, slug?: string): CloudError {
+  return new CloudError(error.message, {
+    what: error.message,
+    next: slug === undefined ? "sproutboat login" : `sproutboat login --account ${slug}`,
+  });
+}
+
+/** Moves an old two-file login store into the keychain and one metadata file, once, after checking every key with the Cloud. */
+export async function ensureLoginStore(
+  io: CloudIo,
+  options: { insecure?: boolean; keychain?: Keychain } = {},
+): Promise<{ migrated: boolean; fallback: boolean }> {
+  const state = await readMigrationState();
+  if (state === undefined) return { migrated: false, fallback: false };
+  const style = { color: io.color ?? false };
+  type Check = { state: "ok"; who: Whoami } | { state: "refused" } | { state: "unreachable"; host: string };
+  const pending = new Map<string, Promise<Check>>();
+  const check = (apiUrl: string, token: string): Promise<Check> => {
+    const key = `${apiUrl}\n${token}`;
+    const existing = pending.get(key);
+    if (existing) return existing;
+    const run = (async (): Promise<Check> => {
+      try {
+        return { state: "ok", who: await fetchWhoami(apiUrl, token, false) };
+      } catch (error) {
+        if (error instanceof KeyRefusedError) return { state: "refused" };
+        if (error instanceof CloudError) return { state: "unreachable", host: endpointHost(apiUrl) };
+        throw error;
+      }
+    })();
+    pending.set(key, run);
+    return run;
+  };
+  const checks = new Map<string, Check>();
+  const jobs: Promise<void>[] = [];
+  for (const profile of state.profiles) {
+    for (const team of profile.teams) {
+      const key = `${profile.name}\n${team.slug}`;
+      jobs.push(check(profile.apiUrl, team.token).then((result) => void checks.set(key, result)));
+    }
+    if (profile.teamless) {
+      const key = `${profile.name}\n`;
+      jobs.push(check(profile.apiUrl, profile.teamless.token).then((result) => void checks.set(key, result)));
+    }
+  }
+  await Promise.all(jobs);
+  const unreachable = [...checks.values()].find(
+    (result): result is Extract<Check, { state: "unreachable" }> => result.state === "unreachable",
+  );
+  if (unreachable) {
+    io.warn(
+      formatWarning(
+        `could not check the saved keys with ${unreachable.host}; they stay where they are for now and move on the next run`,
+        style,
+      ).text,
+    );
+    return { migrated: false, fallback: false };
+  }
+
+  const keptProfiles: MigrationProfile[] = [];
+  for (const profile of state.profiles) {
+    const teams: MigrationTeam[] = [];
+    for (const entry of profile.teams) {
+      const result = checks.get(`${profile.name}\n${entry.slug}`);
+      if (result?.state !== "ok") continue;
+      const who = result.who;
+      const slug = entry.slug || who.slug;
+      teams.push({
+        slug,
+        token: entry.token,
+        team: {
+          id: entry.team.id || who.organizationId,
+          name: entry.team.name || who.name,
+          role: entry.team.role,
+          keyId: entry.team.keyId || who.keyId,
+          keyName: entry.team.keyName || who.keyName,
+          created: entry.team.created,
+          store: "keychain",
+        },
+      });
+    }
+    if (profile.teamless) {
+      const result = checks.get(`${profile.name}\n`);
+      if (result?.state === "ok") {
+        const who = result.who;
+        teams.push({
+          slug: who.slug,
+          token: profile.teamless.token,
+          team: {
+            id: who.organizationId,
+            name: who.name,
+            role: "",
+            keyId: who.keyId,
+            keyName: who.keyName,
+            store: "keychain",
+          },
+        });
+      }
+    }
+    if (teams.length > 0) {
+      keptProfiles.push({ name: profile.name, apiUrl: profile.apiUrl, kind: profile.kind, team: profile.team, teams });
+    }
+  }
+  const activeProfile =
+    state.activeProfile !== undefined && keptProfiles.some((p) => p.name === state.activeProfile)
+      ? state.activeProfile
+      : keptProfiles[0]?.name;
+  const keptState: MigrationState = { ...state, activeProfile, profiles: keptProfiles };
+  const result = await applyMigration(keptState, { insecure: options.insecure, keychain: options.keychain });
+  if (result.fallback)
+    for (const line of formatPlaintextWarning(result.keyPath, style)) {
+      if (line.stream === "err") io.warn(line.text);
+    }
+  io.log(painter(style.color)("2")(migrationMoveLine(result.fallback || result.forced ? "file" : "keychain")));
+  const storeOf = new Map<string, "keychain" | "file">();
+  for (const entry of result.entries) storeOf.set(`${entry.profile}\n${entry.slug ?? ""}`, entry.store);
+  const writeStep = (mark: "ok" | "fail", step: string, value: string) => {
+    const line = formatStep({ mark, step, value }, { verbosity: "normal", ...style });
+    if (mark === "ok") io.log(line);
+    else io.warn(line);
+  };
+  for (const profile of state.profiles) {
+    for (const entry of profile.teams) {
+      const checkResult = checks.get(`${profile.name}\n${entry.slug}`);
+      if (checkResult?.state === "ok") {
+        const slug = entry.slug || checkResult.who.slug;
+        const store = storeOf.get(`${profile.name}\n${slug}`) ?? "keychain";
+        writeStep("ok", slug, store === "keychain" ? "key moved" : "key saved in plain file");
+      } else {
+        writeStep("fail", entry.slug, "key refused by the server, dropped");
+        io.warn(`  next: sproutboat login --account ${entry.slug}`);
+      }
+    }
+    if (profile.teamless) {
+      const checkResult = checks.get(`${profile.name}\n`);
+      if (checkResult?.state === "ok") {
+        const store = storeOf.get(`${profile.name}\n${checkResult.who.slug}`) ?? "keychain";
+        writeStep("ok", checkResult.who.slug, store === "keychain" ? "key moved" : "key saved in plain file");
+      } else {
+        writeStep("fail", profile.name, "key refused by the server, dropped");
+        io.warn("  next: sproutboat login");
+      }
+    }
+  }
+  writeStep("ok", "cleaned", "keys removed from credentials.json and profiles.json");
+  io.warn(`${painter(style.color)("33")("!")} sproutboat versions older than this one no longer see this login`);
+  return { migrated: true, fallback: result.fallback };
+}
+
 export async function resolveSession(options: SessionOptions): Promise<CloudSession> {
   const { apiUrl, io } = options;
   const env = options.env ?? process.env;
@@ -413,6 +584,7 @@ export async function resolveSession(options: SessionOptions): Promise<CloudSess
     return { apiUrl, token: fromEnv.token, source: fromEnv.source, slug: who.slug, name: who.name };
   }
 
+  await ensureLoginStore(io);
   const profile = await savedProfile(apiUrl);
   if (!profile) {
     if (!io.interactive)
@@ -434,8 +606,21 @@ export async function resolveSession(options: SessionOptions): Promise<CloudSess
       );
     slug = requested;
   } else if (slugs.length === 1) slug = slugs[0]!;
-  else if (io.interactive) slug = await io.choose("Which team should this deploy go to?", slugs, TEAM_CANCEL_WAYS);
-  else {
+  else if (profile.team !== undefined && stored[profile.team]) slug = profile.team;
+  else if (io.interactive) {
+    slug = await io.choose("Which team should this deploy go to?", slugs, TEAM_CANCEL_WAYS);
+    if (io.confirm && (await io.confirm(`use ${slug} as the default team on this machine?`))) {
+      const profileName = await savedProfileName(apiUrl);
+      if (profileName !== undefined && (await setDefaultTeam(profileName, slug)) === "ok") {
+        const color = io.color ?? false;
+        io.log(
+          formatStep({ mark: "ok", step: "saved", value: `default team ${slug}` }, { verbosity: "normal", color }),
+        );
+        const other = slugs.find((entry) => entry !== slug);
+        io.log(painter(color)("2")(`  change it later with: sproutboat profile team ${other ?? slug}`));
+      }
+    }
+  } else {
     const failure = teamChoiceFailure(slugs);
     throw new CloudError(
       `${failure.what}; choose one with --account <team>, account in sproutboat.settings.jsonc or SPROUTBOAT_ACCOUNT`,
@@ -443,15 +628,33 @@ export async function resolveSession(options: SessionOptions): Promise<CloudSess
     );
   }
   const team = stored[slug]!;
-  return { apiUrl, token: team.token, source: "stored login", slug, name: team.name || slug };
+  let token = team.token;
+  if (token === undefined) {
+    try {
+      token = await storedTeamToken(apiUrl, slug);
+    } catch (error) {
+      if (error instanceof KeyStoreError) throw keyStoreFailure(error, slug);
+      throw error;
+    }
+  }
+  if (token === undefined) throw keyStoreFailure(new KeyStoreError("the saved key is missing"), slug);
+  return { apiUrl, token, source: "stored login", slug, name: team.name || slug };
 }
 
 /** A profile written by `login --token` before the team was known has no teams: ask the Cloud which one it is. */
 async function teamsOf(apiUrl: string, profile: Profile): Promise<Record<string, StoredTeam>> {
   if (Object.keys(profile.teams).length > 0) return profile.teams;
+  let token: string | undefined;
+  try {
+    token = await storedProfileToken(apiUrl);
+  } catch (error) {
+    if (error instanceof KeyStoreError) throw keyStoreFailure(error);
+    throw error;
+  }
+  if (token === undefined) throw new CloudError(`not logged in to ${apiUrl}. Run \`sproutboat login\``);
   let who: Whoami;
   try {
-    who = await fetchWhoami(apiUrl, profile.token, false);
+    who = await fetchWhoami(apiUrl, token, false);
   } catch (error) {
     if (error instanceof KeyRefusedError)
       throw new KeyRefusedError(error.message, {
@@ -463,7 +666,7 @@ async function teamsOf(apiUrl: string, profile: Profile): Promise<Record<string,
   }
   return {
     [who.slug]: {
-      token: profile.token,
+      token,
       id: who.organizationId,
       name: who.name,
       role: "",
@@ -476,20 +679,50 @@ async function teamsOf(apiUrl: string, profile: Profile): Promise<Record<string,
 export async function loginAndStore(
   options: DeviceLoginOptions,
 ): Promise<StoredLogin & SaveResult & { keyName: string }> {
-  const result = await deviceLogin(options);
+  const now = new Date(options.now ? options.now() : Date.now());
+  const result = await deviceLogin({ ...options, hostname: formatKeyHostname(options.hostname, now) });
   if (options.account && options.account !== result.slug)
     options.io.warn(
       formatWarning(`you asked for the team ${options.account} but approved ${result.slug}`, {
         color: options.io.color ?? false,
       }).text,
     );
-  const saved = await saveTeam(options.apiUrl, result.slug, result.team);
+  let previous: string | undefined;
+  try {
+    previous = await storedTeamToken(options.apiUrl, result.slug);
+  } catch {
+    previous = undefined;
+  }
+  const saved = await saveTeam(options.apiUrl, result.slug, result.team, {
+    insecure: options.insecureStorage,
+    keychain: options.keychain,
+  });
+  if (previous !== undefined && previous !== result.token) {
+    try {
+      if ((await revokeKey(options.apiUrl, previous)) === "unreachable")
+        options.io.warn(
+          formatWarning("the key this login replaces could not be revoked on the server", {
+            color: options.io.color ?? false,
+          }).text,
+        );
+    } catch {
+      options.io.warn(
+        formatWarning("the key this login replaces could not be revoked on the server", {
+          color: options.io.color ?? false,
+        }).text,
+      );
+    }
+  }
   return { slug: result.slug, team: result.team, ...saved, keyName: result.keyName };
 }
 
-export async function storeGivenKey(apiUrl: string, token: string): Promise<StoredLogin> {
+export async function storeGivenKey(
+  apiUrl: string,
+  token: string,
+  options: { insecure?: boolean; keychain?: Keychain } = {},
+): Promise<StoredLogin & SaveResult> {
   const who = await fetchWhoami(apiUrl, token, false);
-  const team: StoredTeam = {
+  const team: TeamInput = {
     token,
     id: who.organizationId,
     name: who.name,
@@ -497,8 +730,8 @@ export async function storeGivenKey(apiUrl: string, token: string): Promise<Stor
     keyId: who.keyId,
     keyName: who.keyName,
   };
-  await saveTeam(apiUrl, who.slug, team);
-  return { slug: who.slug, team };
+  const saved = await saveTeam(apiUrl, who.slug, team, { insecure: options.insecure, keychain: options.keychain });
+  return { slug: who.slug, team, ...saved };
 }
 
 export type LogoutOutcome =
@@ -509,6 +742,9 @@ export type LogoutOutcome =
       keyName: string;
       server: "revoked" | "already-gone" | "unreachable";
       remaining: string[];
+      store: "keychain" | "file";
+      item: string;
+      keyPath: string;
     };
 
 export async function cloudLogout(apiUrl: string, account?: string): Promise<LogoutOutcome> {
@@ -519,11 +755,43 @@ export async function cloudLogout(apiUrl: string, account?: string): Promise<Log
   if (slug === undefined || !team) {
     if (account !== undefined || Object.keys(profile.teams).length > 0) return { kind: "none" };
     // A key stored without a team: revoke it and drop the endpoint.
-    const server = await revokeKey(apiUrl, profile.token);
+    let token: string | undefined;
+    try {
+      token = await storedProfileToken(apiUrl);
+    } catch {
+      token = undefined;
+    }
+    const server = token === undefined ? "unreachable" : await revokeKey(apiUrl, token);
+    const store = profile.store ?? "keychain";
+    const item = secretItemName(apiUrl);
     await forgetToken(apiUrl);
-    return { kind: "done", slug: "(unknown team)", keyName: "", server, remaining: [] };
+    return {
+      kind: "done",
+      slug: "(unknown team)",
+      keyName: "",
+      server,
+      remaining: [],
+      store,
+      item,
+      keyPath: profilesFilePath(),
+    };
   }
-  const server = await revokeKey(apiUrl, team.token);
+  let token: string | undefined;
+  try {
+    token = await storedTeamToken(apiUrl, slug);
+  } catch {
+    token = undefined;
+  }
+  const server = token === undefined ? "unreachable" : await revokeKey(apiUrl, token);
   const result = await forgetToken(apiUrl, slug);
-  return { kind: "done", slug, keyName: team.keyName, server, remaining: result.remaining };
+  return {
+    kind: "done",
+    slug,
+    keyName: displayKeyName(team.keyName, team.keyId),
+    server,
+    remaining: result.remaining,
+    store: team.store ?? profile.store ?? "keychain",
+    item: secretItemName(apiUrl, slug),
+    keyPath: profilesFilePath(),
+  };
 }

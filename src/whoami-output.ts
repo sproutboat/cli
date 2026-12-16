@@ -2,7 +2,7 @@
  * and the per-team failure lines. Pure functions of the teams and the style, so tests see the exact lines and streams. */
 import { painter } from "./style";
 
-export type WhoamiState = "ok" | "refused" | "unreachable";
+export type WhoamiState = "ok" | "refused" | "unreachable" | "missing";
 
 export type WhoamiTeam = {
   team: string;
@@ -14,7 +14,7 @@ export type WhoamiTeam = {
   isDefault: boolean;
 };
 
-export type WhoamiInfo = { email?: string };
+export type WhoamiInfo = { email?: string; store?: string };
 
 /** One line and the stream it belongs on: `✓` results go to stdout, `!` and `✗` lines with their next step to stderr. */
 export type WhoamiLine = { stream: "out" | "err"; text: string };
@@ -50,6 +50,12 @@ export function formatWhoami(
         text: `${paint("31")("✗")} ${name}  key refused: it was revoked or has expired`,
       });
       lines.push({ stream: "err", text: `  next: sproutboat login --account ${team.team}` });
+    } else if (team.state === "missing") {
+      lines.push({
+        stream: "err",
+        text: `${paint("33")("!")} ${name}  could not read its key from the keychain`,
+      });
+      lines.push({ stream: "err", text: `  next: sproutboat login --account ${team.team}` });
     } else {
       lines.push({
         stream: "err",
@@ -64,5 +70,7 @@ export function formatWhoami(
   }
   if (info.email !== undefined && info.email.length > 0)
     lines.push({ stream: "out", text: `  ${"email".padEnd(LABEL_WIDTH)}${paint("2")(info.email)}` });
+  if (info.store !== undefined && info.store.length > 0)
+    lines.push({ stream: "out", text: `  ${"store".padEnd(LABEL_WIDTH)}${info.store}` });
   return lines;
 }

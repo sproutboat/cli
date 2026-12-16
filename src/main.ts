@@ -50,18 +50,25 @@ import {
   forgetToken,
   listProfiles,
   PROFILE_NAME,
+  profilesFilePath,
   savedProfile,
   savedProfileName,
   selectProfile,
+  setDefaultTeam,
+  storedProfileToken,
+  storedTeamToken,
   useProfile,
 } from "./credentials";
+import { insecureStorageFromEnv, KeyStoreError, secretItemName } from "./keychain";
+import { displayKeyName } from "./key-names";
+import { formatPlaintextWarning, removedFromValue, savedStoreValue, storeLineValue } from "./store-output";
 import { extractGlobalFlags, globalFlags, locateProject, setGlobalFlags } from "./global-flags";
 import { checkOptions, ENDPOINT_COMMANDS } from "./options";
 import { chooseTarget, TargetError, type Target } from "./target";
 import { BuildFailed, HostError, Reported, sshBox } from "./host-box";
 import { assetsPathForHost, hasHostFlag, hostOnlyFlag, parseHostArgs, type HostArgs } from "./host-cli";
 import { deployToHost, listOnHost, rollbackOnHost, type StagedProject } from "./host-deploy";
-import { createHostIo, toolchainDownloadLine, type HostIo, type Verbosity } from "./host-output";
+import { createHostIo, formatStep, toolchainDownloadLine, type HostIo, type Verbosity } from "./host-output";
 import { consoleLog, setDefaultLog } from "@sproutboat/dev/log";
 import { gitInfo, withStamp } from "./host-stamp";
 import { BUNDLE_PATH, projectBlocksBoxBuild, stagedWrangler, type StagedWrangler } from "./host-stage";
@@ -92,6 +99,7 @@ import {
   detectKind,
   NotCloudError,
   notCloudMessage,
+  ensureLoginStore,
   envToken,
   fetchWhoami,
   KeyRefusedError,
@@ -1148,6 +1156,7 @@ function writeLoginLines(lines: readonly LoginLine[]): void {
 async function logout(args: string[]) {
   const { apiUrl, account, target } = await parseLoginArgs(args);
   await printTarget(target);
+  await guard(() => ensureLoginStore(terminalIo()));
   if ((await savedProfile(apiUrl))?.kind === "cloud") {
     const outcome = await guard(() => cloudLogout(apiUrl, account));
     if (outcome.kind === "none") {
@@ -1163,6 +1172,7 @@ async function logout(args: string[]) {
           server: outcome.server,
           remaining: outcome.remaining,
           envToken: Boolean(envToken()),
+          removedFrom: removedFromValue(outcome.store),
         },
         { color: colorEnabled },
       ),
@@ -1179,11 +1189,13 @@ async function logout(args: string[]) {
     console.log(dim("no active endpoint remains: the next command falls through to the default"));
 }
 
+const PROFILE_USAGE = "profile <list | use <name> | team <slug>>";
+
 async function profile(args: string[]) {
   const sub = args[0] ?? "list";
   if (sub === "use") {
     const name = args[1];
-    if (!name || args.length > 2) usageError("profile use needs a profile name", "profile <list | use <name>>");
+    if (!name || args.length > 2) usageError("profile use needs a profile name", PROFILE_USAGE);
     if (!(await useProfile(name))) {
       const known = (await listProfiles()).map((entry) => entry.name);
       fail(
@@ -1193,20 +1205,63 @@ async function profile(args: string[]) {
     console.log(ok(`${name} is now the default profile`));
     return;
   }
-  if (sub !== "list" || args.length > 1)
-    usageError(`profile: unknown subcommand "${sub}"`, "profile <list | use <name>>");
+  if (sub === "team") {
+    const slug = args[1];
+    if (!slug || args.length > 2) usageError("profile team needs a team", PROFILE_USAGE);
+    const name = globalFlags().profile ?? (await activeProfileName());
+    if (name === undefined) fail("no profile stored; run `sproutboat login`");
+    const outcome = await setDefaultTeam(name, slug);
+    if (outcome === "no-profile") {
+      const known = (await listProfiles()).map((entry) => entry.name);
+      fail(
+        `no profile named "${name}"${known.length > 0 ? ` (profiles: ${known.join(", ")})` : ""}; create it with \`sproutboat login --profile ${name}\``,
+      );
+    }
+    if (outcome === "no-team") {
+      const stored = (await listProfiles()).find((entry) => entry.name === name)?.profile;
+      const teams = Object.keys(stored?.teams ?? {});
+      fail(
+        `the profile "${name}" has no stored team "${slug}"${teams.length > 0 ? ` (teams: ${teams.join(", ")})` : ""}`,
+      );
+    }
+    console.log(
+      formatStep(
+        { mark: "ok", step: "saved", value: `default team ${slug}` },
+        { verbosity: "normal", color: colorEnabled },
+      ),
+    );
+    return;
+  }
+  if (sub !== "list" || args.length > 1) usageError(`profile: unknown subcommand "${sub}"`, PROFILE_USAGE);
   const entries = await listProfiles();
   if (entries.length === 0) {
     console.log("no profiles stored; run `sproutboat login`");
     return;
   }
-  const width = Math.max(...entries.map((entry) => entry.name.length));
-  for (const { name, active, profile: stored } of entries) {
-    const kind = stored.kind === "cloud" ? "Cloud" : "";
-    const team = stored.kind === "cloud" && stored.team ? ` team ${stored.team}` : "";
-    console.log(`${active ? "*" : " "} ${name.padEnd(width)}  ${stored.apiUrl}  ${dim(`${kind}${team}`.trim())}`);
+  const rows = entries.map(({ name, active, profile: stored }) => {
+    const teams = Object.keys(stored.teams);
+    const stores = new Set(Object.values(stored.teams).map((team) => team.store ?? stored.store ?? "keychain"));
+    const store = stores.size === 1 ? [...stores][0]! : stores.size === 0 ? (stored.store ?? "-") : "mixed";
+    return {
+      name,
+      marker: active ? "*" : " ",
+      endpoint: endpointHost(stored.apiUrl),
+      teams: teams.length > 0 ? teams.join(", ") : "-",
+      store,
+    };
+  });
+  const nameWidth = Math.max(4, ...rows.map((row) => row.name.length));
+  const endpointWidth = Math.max(8, ...rows.map((row) => row.endpoint.length));
+  const teamsWidth = Math.max(5, ...rows.map((row) => row.teams.length));
+  console.log(
+    dim(`  ${"NAME".padEnd(nameWidth)}  ${"ENDPOINT".padEnd(endpointWidth)}  ${"TEAMS".padEnd(teamsWidth)}  STORE`),
+  );
+  for (const row of rows) {
+    console.log(
+      `${row.marker} ${row.name.padEnd(nameWidth)}  ${row.endpoint.padEnd(endpointWidth)}  ${row.teams.padEnd(teamsWidth)}  ${row.store}`,
+    );
   }
-  console.log(dim("* is the default profile; pick another for one command with --profile <name>"));
+  console.log(dim("* is the default profile. Use --profile <name> for one command."));
 }
 
 function endpointHost(apiUrl: string): string {
@@ -1222,7 +1277,6 @@ function endpointHost(apiUrl: string): string {
 async function whoami(args: string[]) {
   const { apiUrl, target, account: wanted } = await parseLoginArgs(args);
   const fromEnv = envToken();
-  const saved = await savedProfile(apiUrl);
   await printTarget(target);
   const host = endpointHost(apiUrl);
   const style = { color: colorEnabled };
@@ -1262,30 +1316,57 @@ async function whoami(args: string[]) {
           },
         ],
         style,
-        { email: who.person?.email },
+        {
+          email: who.person?.email,
+          store: `environment (${fromEnv.source}; the stored login is not used)`,
+        },
       ),
     );
-    process.stdout.write(`  ${"source".padEnd(10)}${fromEnv.source} (the stored login is not used)\n`);
     return;
   }
 
+  const migration = await guard(() => ensureLoginStore(terminalIo()));
+  const saved = await savedProfile(apiUrl);
   if (!saved) return failWith({ what: "not logged in", next: "sproutboat login" });
   if (saved.kind !== "cloud") return fail(notCloudMessage(apiUrl));
 
-  type Entry = { slug: string; name: string; token: string; role: string; keyName: string; isDefault: boolean };
+  type Entry = {
+    slug: string;
+    name: string;
+    token?: string;
+    role: string;
+    keyName: string;
+    keyId: string;
+    store: "keychain" | "file";
+    insecure: boolean;
+    isDefault: boolean;
+    tokenError?: string;
+  };
   const entries: Entry[] = [];
   const storedTeams = Object.entries(saved.teams);
   if (storedTeams.length > 0) {
     const defaultTeam = saved.team ?? storedTeams[0]![0];
     for (const [slug, team] of storedTeams) {
       if (wanted !== undefined && slug !== wanted) continue;
+      let token: string | undefined;
+      let tokenError: string | undefined;
+      try {
+        token = await storedTeamToken(apiUrl, slug);
+      } catch (error) {
+        if (error instanceof KeyStoreError) tokenError = error.message;
+        else throw error;
+      }
       entries.push({
         slug,
         name: team.name,
-        token: team.token,
+        token,
         role: team.role,
         keyName: team.keyName,
+        keyId: team.keyId,
+        store: team.store ?? saved.store ?? "keychain",
+        insecure: team.insecure ?? saved.insecure ?? false,
         isDefault: slug === defaultTeam,
+        tokenError,
       });
     }
     if (entries.length === 0)
@@ -1294,18 +1375,42 @@ async function whoami(args: string[]) {
         next: `sproutboat login --account ${wanted}`,
       });
   } else {
+    let token: string | undefined;
+    let tokenError: string | undefined;
+    try {
+      token = await storedProfileToken(apiUrl);
+    } catch (error) {
+      if (error instanceof KeyStoreError) tokenError = error.message;
+      else throw error;
+    }
     entries.push({
       slug: wanted ?? saved.team ?? "",
       name: "",
-      token: saved.token,
+      token,
       role: "",
       keyName: "",
+      keyId: "",
+      store: saved.store ?? "keychain",
+      insecure: saved.insecure ?? false,
       isDefault: true,
+      tokenError,
     });
   }
 
   const checked = await Promise.all(
     entries.map(async (entry): Promise<{ team: WhoamiTeam; email?: string }> => {
+      if (entry.token === undefined) {
+        return {
+          team: {
+            team: entry.slug || wanted || saved.team || "unknown team",
+            name: entry.name,
+            role: entry.role,
+            keyName: displayKeyName(entry.keyName, entry.keyId),
+            state: "missing",
+            isDefault: entry.isDefault,
+          },
+        };
+      }
       try {
         const who = await fetchWhoami(apiUrl, entry.token, false);
         return {
@@ -1313,7 +1418,7 @@ async function whoami(args: string[]) {
             team: entry.slug || who.slug,
             name: who.name,
             role: entry.role,
-            keyName: who.keyName || entry.keyName || who.keyId,
+            keyName: displayKeyName(who.keyName || entry.keyName || who.keyId, who.keyId || entry.keyId),
             state: "ok",
             isDefault: entry.isDefault,
           },
@@ -1326,7 +1431,7 @@ async function whoami(args: string[]) {
             team: entry.slug || wanted || saved.team || "unknown team",
             name: entry.name,
             role: entry.role,
-            keyName: entry.keyName,
+            keyName: displayKeyName(entry.keyName, entry.keyId),
             state: error instanceof KeyRefusedError ? "refused" : "unreachable",
             isDefault: entry.isDefault,
           },
@@ -1337,8 +1442,22 @@ async function whoami(args: string[]) {
   const teams = checked.map((result) => result.team);
   const firstOk = checked.find((result) => result.team.state === "ok");
 
+  const plaintext = entries.filter((entry) => entry.store === "file");
+  if (!migration.fallback && plaintext.some((entry) => !entry.insecure) && !insecureStorageFromEnv()) {
+    for (const line of formatPlaintextWarning(profilesFilePath(), style)) {
+      if (line.stream === "err") writeErr(line.text);
+    }
+  }
   if (teams.length === 1 && teams[0]!.state === "refused") return failWith(refusedKey(teams[0]!.team, host));
-  writeLines(formatWhoami(teams, style, { email: firstOk?.email }));
+  const storeLine = storeLineValue(
+    entries.map((entry) => ({
+      slug: entry.slug.length > 0 ? entry.slug : undefined,
+      store: entry.store,
+      item: secretItemName(apiUrl, entry.slug.length > 0 ? entry.slug : undefined),
+    })),
+    profilesFilePath(),
+  );
+  writeLines(formatWhoami(teams, style, { email: firstOk?.email, store: storeLine }));
   if (teams.some((team) => team.state !== "ok")) process.exitCode = 1;
 }
 
@@ -1376,18 +1495,28 @@ async function deploy(args: string[]) {
 async function parseLoginArgs(args: string[], options: { allowNewProfile?: boolean } = {}) {
   let token: string | undefined;
   let account: string | undefined;
-  for (let index = 0; index < args.length; index += 2) {
+  let insecureStorage = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === "--insecure-storage") {
+      insecureStorage = true;
+      continue;
+    }
     const value = args[index + 1];
-    if (args[index] === "--token" && value) token = value;
-    else if (args[index] === "--account" && value) account = value;
-    else
+    if (arg === "--token" && value) {
+      token = value;
+      index += 1;
+    } else if (arg === "--account" && value) {
+      account = value;
+      index += 1;
+    } else
       usageError(
-        `unexpected argument "${args[index]}"`,
-        "login [--api-url <url>] [--token <token>] [--account <team>]",
+        `unexpected argument "${arg}"`,
+        "login [--api-url <url>] [--token <token>] [--account <team>] [--insecure-storage]",
       );
   }
   const { apiUrl, source, target } = await resolveApiUrl(undefined, options);
-  return { apiUrl, source, target, token, account };
+  return { apiUrl, source, target, token, account, insecureStorage };
 }
 
 function reportSaved(saved: { profile: string; activeProfile: string; activeApiUrl: string }): void {
@@ -1401,11 +1530,20 @@ function reportSaved(saved: { profile: string; activeProfile: string; activeApiU
 }
 
 async function login(args: string[]) {
-  const { apiUrl, target, token: directToken, account } = await parseLoginArgs(args, { allowNewProfile: true });
+  const {
+    apiUrl,
+    target,
+    token: directToken,
+    account,
+    insecureStorage,
+  } = await parseLoginArgs(args, {
+    allowNewProfile: true,
+  });
   await printTarget(target);
   await guard(async () => {
     await requireCloud(apiUrl);
-    await cloudLogin(apiUrl, directToken, account);
+    await ensureLoginStore(terminalIo(), { insecure: insecureStorage });
+    await cloudLogin(apiUrl, directToken, account, insecureStorage);
   });
 }
 
@@ -1507,6 +1645,14 @@ function terminalWait(): Pick<CloudIo, "redraw" | "clearRedraw"> {
   };
 }
 
+async function confirmTeamDefault(question: string): Promise<boolean> {
+  await banner?.beforePrompt();
+  return promptConfirm(question, true, {
+    ways: "use --account <team> to choose on every run",
+    unavailable: { what: "confirming needs a terminal", next: "use --account <team>" },
+  });
+}
+
 function deployIo(verbosity: Verbosity): CloudIo {
   const report = createCloudOutput(
     { verbosity, color: colorEnabled },
@@ -1519,6 +1665,7 @@ function deployIo(verbosity: Verbosity): CloudIo {
     openUrl: openInBrowser,
     sleep: (ms) => Bun.sleep(ms),
     choose: terminalIo().choose,
+    confirm: confirmTeamDefault,
     color: colorEnabled,
     ...terminalWait(),
     report,
@@ -1540,20 +1687,27 @@ function terminalIo(): CloudIo {
       });
       return choices[picked] ?? choices[0]!;
     },
+    confirm: confirmTeamDefault,
     color: colorEnabled,
     ...terminalWait(),
   };
 }
 
-async function cloudLogin(apiUrl: string, directToken: string | undefined, account: string | undefined) {
+async function cloudLogin(
+  apiUrl: string,
+  directToken: string | undefined,
+  account: string | undefined,
+  insecureStorage: boolean,
+) {
   if (directToken) {
     let stored;
     try {
-      stored = await storeGivenKey(apiUrl, directToken);
+      stored = await storeGivenKey(apiUrl, directToken, { insecure: insecureStorage });
     } catch (error) {
       if (error instanceof KeyRefusedError) failWith(refusedGivenKey(endpointHost(apiUrl)));
       throw error;
     }
+    if (stored.fallback) writeLoginLines(formatPlaintextWarning(stored.keyPath, { color: colorEnabled }));
     console.log(ok(`saved the key for ${stored.slug} on ${apiUrl}`));
     return;
   }
@@ -1570,10 +1724,12 @@ async function cloudLogin(apiUrl: string, directToken: string | undefined, accou
       hostname: osHostname(),
       os: `${osPlatform()} ${osArch()}`,
       account,
+      insecureStorage,
     });
   } finally {
     process.off("SIGINT", cancel);
   }
+  if (done.fallback) writeLoginLines(formatPlaintextWarning(done.keyPath, { color: colorEnabled }));
   reportSaved(done);
   writeLoginLines(
     formatLoginComplete(
@@ -1581,6 +1737,7 @@ async function cloudLogin(apiUrl: string, directToken: string | undefined, accou
         slug: done.slug,
         keyName: done.keyName,
         nextAccount: account && account !== done.slug ? account : undefined,
+        savedValue: savedStoreValue(done.store, done.item),
       },
       { color: colorEnabled },
     ),

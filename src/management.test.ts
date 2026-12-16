@@ -130,6 +130,7 @@ test("login to a second endpoint keeps whoami reporting the first, with the sour
     ...process.env,
     SPROUTBOAT_CONFIG_DIR: configDirectory,
     SPROUTBOAT_NO_UPDATE_CHECK: "1",
+    SPROUTBOAT_INSECURE_STORAGE: "1",
     ...extra,
   });
   const run = async (args: string[], extra: Record<string, string> = {}) => {

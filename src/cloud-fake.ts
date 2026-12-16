@@ -446,7 +446,7 @@ export function startFakeCloud(options: FakeOptions = {}) {
         return Response.json({
           access_token: FAKE_KEY,
           token_type: "Bearer",
-          key_id: "key_1",
+          key_id: "key_7f2a",
           key_name: "CLI on testbox",
           organization: { id: "org_1", slug: "acme", name: "Acme Inc" },
           role: "developer",
@@ -468,7 +468,7 @@ export function startFakeCloud(options: FakeOptions = {}) {
           organization_slug: slug,
           organization_name: name,
           key: {
-            id: "key_1",
+            id: "key_7f2a",
             name: keyName,
             permissions: { app: ["read", "write", "delete_own"], secret: ["list", "write"] },
           },

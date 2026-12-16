@@ -2,29 +2,61 @@ import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { homedir, platform } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { isString, jsonObject } from "./json";
+import {
+  bunKeychain,
+  insecureStorageFromEnv,
+  KeyStoreError,
+  keychainLabel,
+  secretItemName,
+  type Keychain,
+} from "./keychain";
 
 /** Only a Sproutboat Cloud has a kind. A profile stored by an older CLI for a self-hosted Community server has none: `logout` still forgets it. */
 export type EndpointKind = "cloud";
+export type StoreKind = "keychain" | "file";
 
-export type StoredTeam = { token: string; id: string; name: string; role: string; keyId: string; keyName: string };
+export type StoredTeam = {
+  /** Present when the login is in the metadata file or in an unmigrated legacy file; keychain teams keep only metadata here. */
+  token?: string;
+  id: string;
+  name: string;
+  role: string;
+  keyId: string;
+  keyName: string;
+  created?: string;
+  store?: StoreKind;
+  /** True when --insecure-storage or its environment variable chose the plain file. */
+  insecure?: boolean;
+};
 
-/** One named profile: an endpoint, its credential and the default team. `token` is the default team's key. */
+export type TeamInput = StoredTeam & { token: string };
+
+/** Public profile metadata: never carries a key value. */
 export type Profile = {
   apiUrl: string;
-  token: string;
   kind?: EndpointKind;
   team?: string;
+  store?: StoreKind;
+  insecure?: boolean;
   teams: Record<string, StoredTeam>;
 };
 
-type Credential = Omit<Profile, "apiUrl">;
-
-/**
- * Storage. `credentials.json` stays version 1 forever (`activeApiUrl` plus one credential per endpoint URL), so a project
- * with an older CLI pinned keeps authenticating after the newest CLI logs in or out. Profiles live in `profiles.json`;
- * tokens are never copied between the files. `holders` says which profile each endpoint's entry in `credentials.json` belongs to.
- */
-type Credentials = { activeProfile?: string; profiles: Record<string, Profile>; holders: Record<string, string> };
+type TeamRecord = StoredTeam;
+type ProfileRecord = {
+  apiUrl: string;
+  kind?: EndpointKind;
+  team?: string;
+  store?: StoreKind;
+  token?: string;
+  insecure?: boolean;
+  teams: Record<string, TeamRecord>;
+};
+type StoreData = {
+  activeProfile?: string;
+  profiles: Record<string, ProfileRecord>;
+  legacy: boolean;
+  legacyFiles: string[];
+};
 
 export const DEFAULT_PROFILE = "default";
 export const PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -37,33 +69,6 @@ function str(value: JsonValue | undefined): string | undefined {
 }
 function obj(value: JsonValue | undefined): JsonObject | undefined {
   return value === undefined ? undefined : jsonObject(value);
-}
-
-function parseTeam(value: JsonValue | undefined): StoredTeam | undefined {
-  const input = obj(value);
-  const token = str(input?.token);
-  if (!input || token === undefined) return undefined;
-  return {
-    token,
-    id: str(input.id) ?? "",
-    name: str(input.name) ?? "",
-    role: str(input.role) ?? "",
-    keyId: str(input.keyId) ?? "",
-    keyName: str(input.keyName) ?? "",
-  };
-}
-
-function parseCredential(value: JsonValue | undefined): Credential | undefined {
-  const input = obj(value);
-  const token = str(input?.token);
-  if (!input || token === undefined) return undefined;
-  const teams: Record<string, StoredTeam> = {};
-  for (const [slug, teamValue] of Object.entries(obj(input.teams) ?? {})) {
-    const team = parseTeam(teamValue);
-    if (team) teams[slug] = team;
-  }
-  const kind = input.kind === "cloud" ? input.kind : undefined;
-  return { token, kind, team: str(input.team), teams };
 }
 
 export function profileNameForUrl(apiUrl: string, taken: ReadonlySet<string>): string {
@@ -84,132 +89,7 @@ export function profileNameForUrl(apiUrl: string, taken: ReadonlySet<string>): s
   return name;
 }
 
-type V1 = { activeApiUrl?: string; endpoints: Record<string, Credential> };
-type ProfilesFile = { activeProfile?: string; profiles: Record<string, { endpoint: string; credential?: Credential }> };
-
-export function migrateV1(activeApiUrl: string | undefined, byUrl: Record<string, Profile>): Credentials {
-  const profiles: Record<string, Profile> = {};
-  const holders: Record<string, string> = {};
-  let activeProfile: string | undefined;
-  if (activeApiUrl !== undefined && byUrl[activeApiUrl]) {
-    profiles[DEFAULT_PROFILE] = byUrl[activeApiUrl];
-    holders[activeApiUrl] = DEFAULT_PROFILE;
-    activeProfile = DEFAULT_PROFILE;
-  }
-  for (const [apiUrl, profile] of Object.entries(byUrl)) {
-    if (apiUrl === activeApiUrl && activeProfile !== undefined) continue;
-    const name = profileNameForUrl(apiUrl, new Set(Object.keys(profiles)));
-    profiles[name] = profile;
-    holders[apiUrl] = name;
-  }
-  return { activeProfile, profiles, holders };
-}
-
-function parseV1(input: JsonObject, rawProfiles: JsonObject): V1 | undefined {
-  const endpoints: Record<string, Credential> = {};
-  for (const [apiUrl, value] of Object.entries(rawProfiles)) {
-    const credential = parseCredential(value);
-    if (!credential) return undefined;
-    endpoints[apiUrl] = credential;
-  }
-  return { activeApiUrl: str(input.activeApiUrl), endpoints };
-}
-
-function parseProfilesFile(text: string | undefined): ProfilesFile | undefined {
-  if (text === undefined) return undefined;
-  let input: JsonObject | undefined;
-  try {
-    input = obj(JSON.parse(text));
-  } catch {
-    return undefined; // unreadable names only: the credentials themselves are in credentials.json
-  }
-  const raw = obj(input?.profiles);
-  if (!input || input.version !== 1 || !raw) return undefined;
-  const profiles: ProfilesFile["profiles"] = {};
-  for (const [name, value] of Object.entries(raw)) {
-    const entry = obj(value);
-    const endpoint = str(entry?.endpoint);
-    if (!entry || endpoint === undefined) continue;
-    profiles[name] = { endpoint, credential: parseCredential(entry.credential) };
-  }
-  return { activeProfile: str(input.activeProfile), profiles };
-}
-
-function combine(v1: V1, file: ProfilesFile | undefined): Credentials {
-  if (file === undefined || Object.keys(file.profiles).length === 0) {
-    const byUrl: Record<string, Profile> = {};
-    for (const [apiUrl, credential] of Object.entries(v1.endpoints)) byUrl[apiUrl] = { apiUrl, ...credential };
-    return migrateV1(v1.activeApiUrl, byUrl);
-  }
-  const profiles: Record<string, Profile> = {};
-  const holders: Record<string, string> = {};
-  for (const [name, entry] of Object.entries(file.profiles)) {
-    if (entry.credential) {
-      profiles[name] = { apiUrl: entry.endpoint, ...entry.credential };
-      continue;
-    }
-    const held = v1.endpoints[entry.endpoint];
-    if (!held) continue; // an older CLI logged out of that endpoint
-    profiles[name] = { apiUrl: entry.endpoint, ...held };
-    holders[entry.endpoint] ??= name;
-  }
-  // An endpoint stored by an older CLI after `profiles.json` was written has no profile yet.
-  for (const [apiUrl, credential] of Object.entries(v1.endpoints)) {
-    if (holders[apiUrl] !== undefined) continue;
-    const name = profileNameForUrl(apiUrl, new Set(Object.keys(profiles)));
-    profiles[name] = { apiUrl, ...credential };
-    holders[apiUrl] = name;
-  }
-  // The version 1 file owns "which endpoint is active" (an older CLI changes it); the name only picks among profiles.
-  let activeProfile: string | undefined;
-  if (v1.activeApiUrl !== undefined) {
-    const named = file.activeProfile === undefined ? undefined : profiles[file.activeProfile];
-    if (named && named.apiUrl === v1.activeApiUrl) activeProfile = file.activeProfile;
-    else
-      activeProfile =
-        holders[v1.activeApiUrl] ?? Object.keys(profiles).find((name) => profiles[name]!.apiUrl === v1.activeApiUrl);
-  }
-  return { activeProfile, profiles, holders };
-}
-
-/** Version 2 as pre-release builds of this change wrote it: profiles keyed by name in `credentials.json`. */
-function parsePreRelease(input: JsonObject, rawProfiles: JsonObject): Credentials | undefined {
-  const profiles: Record<string, Profile> = {};
-  for (const [name, value] of Object.entries(rawProfiles)) {
-    const entry = obj(value);
-    const credential = parseCredential(entry);
-    const apiUrl = str(entry?.apiUrl);
-    if (!credential || apiUrl === undefined) return undefined;
-    profiles[name] = { apiUrl, ...credential };
-  }
-  const active = str(input.activeProfile);
-  const activeProfile = active !== undefined && profiles[active] ? active : undefined;
-  return {
-    activeProfile,
-    profiles,
-    holders: activeProfile === undefined ? {} : { [profiles[activeProfile].apiUrl]: activeProfile },
-  };
-}
-
-type Parsed = { credentials: Credentials; preRelease: boolean };
-
-function parseFiles(value: JsonValue, profilesText: string | undefined): Parsed | undefined {
-  const input = obj(value);
-  const rawProfiles = obj(input?.profiles);
-  if (!input || !rawProfiles) return undefined;
-  if (input.version === 1) {
-    const v1 = parseV1(input, rawProfiles);
-    return v1 && { credentials: combine(v1, parseProfilesFile(profilesText)), preRelease: false };
-  }
-  if (input.version !== 2) return undefined;
-  const credentials = parsePreRelease(input, rawProfiles);
-  return credentials && { credentials, preRelease: true };
-}
-
-/**
- * Where the credentials live, mirroring Wrangler (xdg-app-paths): `SPROUTBOAT_CONFIG_DIR` or an absolute
- * `XDG_CONFIG_HOME` first, else `~/Library/Preferences/sproutboat` on macOS and `~/.config/sproutboat` elsewhere.
- */
+/** Where the profile metadata lives, mirroring Wrangler (xdg-app-paths): `SPROUTBOAT_CONFIG_DIR` or an absolute XDG_CONFIG_HOME first. */
 export function configDirectory(): string {
   const configured = process.env.SPROUTBOAT_CONFIG_DIR || process.env.XDG_CONFIG_HOME;
   if (configured && isAbsolute(configured)) return resolve(configured, "sproutboat");
@@ -232,8 +112,157 @@ function profilesPath(): string {
   return resolve(configDirectory(), "profiles.json");
 }
 
-function emptyCredentials(): Credentials {
-  return { profiles: {}, holders: {} };
+export function profilesFilePath(): string {
+  return profilesPath();
+}
+
+/** $HOME when set (as Wrangler's xdg-app-paths does), else the account's home directory. */
+function home(): string {
+  return process.env.HOME || homedir();
+}
+
+// ---- Legacy (version 1 credentials.json + profiles.json) reading ----
+
+type RawTeam = { token: string; id: string; name: string; role: string; keyId: string; keyName: string };
+type RawCredential = { token: string; kind?: EndpointKind; team?: string; teams: Record<string, RawTeam> };
+type RawProfile = RawCredential & { apiUrl: string };
+type V1 = { activeApiUrl?: string; endpoints: Record<string, RawCredential> };
+type ProfilesFile = {
+  activeProfile?: string;
+  profiles: Record<string, { endpoint: string; credential?: RawCredential }>;
+};
+
+function rawTeam(value: JsonValue | undefined): RawTeam | undefined {
+  const input = obj(value);
+  const token = str(input?.token);
+  if (!input || token === undefined) return undefined;
+  return {
+    token,
+    id: str(input.id) ?? "",
+    name: str(input.name) ?? "",
+    role: str(input.role) ?? "",
+    keyId: str(input.keyId) ?? "",
+    keyName: str(input.keyName) ?? "",
+  };
+}
+
+function rawCredential(value: JsonValue | undefined): RawCredential | undefined {
+  const input = obj(value);
+  const token = str(input?.token);
+  if (!input || token === undefined) return undefined;
+  const teams: Record<string, RawTeam> = {};
+  for (const [slug, teamValue] of Object.entries(obj(input.teams) ?? {})) {
+    const team = rawTeam(teamValue);
+    if (team) teams[slug] = team;
+  }
+  return {
+    token,
+    kind: input.kind === "cloud" ? input.kind : undefined,
+    team: str(input.team),
+    teams,
+  };
+}
+
+function parseV1(input: JsonObject, rawProfiles: JsonObject): V1 | undefined {
+  const endpoints: Record<string, RawCredential> = {};
+  for (const [apiUrl, value] of Object.entries(rawProfiles)) {
+    const credential = rawCredential(value);
+    if (!credential) return undefined;
+    endpoints[apiUrl] = credential;
+  }
+  return { activeApiUrl: str(input.activeApiUrl), endpoints };
+}
+
+function parseLegacyProfilesFile(text: string | undefined): ProfilesFile | undefined {
+  if (text === undefined) return undefined;
+  let input: JsonObject | undefined;
+  try {
+    input = obj(JSON.parse(text));
+  } catch {
+    return undefined;
+  }
+  const raw = obj(input?.profiles);
+  if (!input || input.version !== 1 || !raw) return undefined;
+  const profiles: ProfilesFile["profiles"] = {};
+  for (const [name, value] of Object.entries(raw)) {
+    const entry = obj(value);
+    const endpoint = str(entry?.endpoint);
+    if (!entry || endpoint === undefined) continue;
+    profiles[name] = { endpoint, credential: rawCredential(entry.credential) };
+  }
+  return { activeProfile: str(input.activeProfile), profiles };
+}
+
+type LegacyCombined = { activeProfile?: string; profiles: Record<string, RawProfile> };
+
+function combineLegacy(v1: V1, file: ProfilesFile | undefined): LegacyCombined {
+  if (file === undefined || Object.keys(file.profiles).length === 0) {
+    const profiles: Record<string, RawProfile> = {};
+    const active: string | undefined = v1.activeApiUrl && v1.endpoints[v1.activeApiUrl] ? DEFAULT_PROFILE : undefined;
+    if (active !== undefined && v1.activeApiUrl) {
+      profiles[DEFAULT_PROFILE] = { apiUrl: v1.activeApiUrl, ...v1.endpoints[v1.activeApiUrl]! };
+    }
+    for (const [apiUrl, credential] of Object.entries(v1.endpoints)) {
+      if (active !== undefined && apiUrl === v1.activeApiUrl) continue;
+      const name = profileNameForUrl(apiUrl, new Set(Object.keys(profiles)));
+      profiles[name] = { apiUrl, ...credential };
+    }
+    return { activeProfile: active, profiles };
+  }
+  const profiles: Record<string, RawProfile> = {};
+  const holders: Record<string, string> = {};
+  for (const [name, entry] of Object.entries(file.profiles)) {
+    if (entry.credential) {
+      profiles[name] = { apiUrl: entry.endpoint, ...entry.credential };
+      continue;
+    }
+    const held = v1.endpoints[entry.endpoint];
+    if (!held) continue;
+    profiles[name] = { apiUrl: entry.endpoint, ...held };
+    holders[entry.endpoint] ??= name;
+  }
+  for (const [apiUrl, credential] of Object.entries(v1.endpoints)) {
+    if (holders[apiUrl] !== undefined) continue;
+    const name = profileNameForUrl(apiUrl, new Set(Object.keys(profiles)));
+    profiles[name] = { apiUrl, ...credential };
+    holders[apiUrl] = name;
+  }
+  let activeProfile: string | undefined;
+  if (v1.activeApiUrl !== undefined) {
+    const named = file.activeProfile === undefined ? undefined : profiles[file.activeProfile];
+    if (named && named.apiUrl === v1.activeApiUrl) activeProfile = file.activeProfile;
+    else
+      activeProfile =
+        holders[v1.activeApiUrl] ?? Object.keys(profiles).find((name) => profiles[name]!.apiUrl === v1.activeApiUrl);
+  }
+  return { activeProfile, profiles };
+}
+
+function parsePreRelease(input: JsonObject, rawProfiles: JsonObject): LegacyCombined | undefined {
+  const profiles: Record<string, RawProfile> = {};
+  for (const [name, value] of Object.entries(rawProfiles)) {
+    const entry = obj(value);
+    const credential = rawCredential(entry);
+    const apiUrl = str(entry?.apiUrl);
+    if (!credential || apiUrl === undefined) return undefined;
+    profiles[name] = { apiUrl, ...credential };
+  }
+  const active = str(input.activeProfile);
+  return { activeProfile: active !== undefined && profiles[active] ? active : undefined, profiles };
+}
+
+type ParsedLegacy = { activeProfile?: string; profiles: Record<string, RawProfile> };
+
+function parseLegacyCredentials(value: JsonValue, profilesText: string | undefined): ParsedLegacy | undefined {
+  const input = obj(value);
+  const rawProfiles = obj(input?.profiles);
+  if (!input || !rawProfiles) return undefined;
+  if (input.version === 1) {
+    const v1 = parseV1(input, rawProfiles);
+    return v1 && combineLegacy(v1, parseLegacyProfilesFile(profilesText));
+  }
+  if (input.version === 2) return parsePreRelease(input, rawProfiles);
+  return undefined;
 }
 
 async function readFileOrMissing(path: string): Promise<string | undefined> {
@@ -245,192 +274,161 @@ async function readFileOrMissing(path: string): Promise<string | undefined> {
   }
 }
 
-async function readCredentials(): Promise<Credentials> {
-  let text = await readFileOrMissing(credentialsPath());
-  // profiles.json only ever sits next to the credentials.json that is in use; the old macOS place never had one.
-  let profilesText = text === undefined ? undefined : await readFileOrMissing(profilesPath());
-  if (text === undefined) {
-    const legacy = legacyCredentialsPath();
-    text = legacy === undefined ? undefined : await readFileOrMissing(legacy);
-    profilesText = undefined;
+function legacyTeam(team: RawTeam): TeamRecord {
+  return { ...team };
+}
+
+function legacyToStore(legacy: ParsedLegacy, files: string[]): StoreData {
+  const profiles: Record<string, ProfileRecord> = {};
+  for (const [name, raw] of Object.entries(legacy.profiles)) {
+    const teams: Record<string, TeamRecord> = {};
+    for (const [slug, team] of Object.entries(raw.teams)) teams[slug] = legacyTeam(team);
+    const profile: ProfileRecord = { apiUrl: raw.apiUrl, kind: raw.kind, team: raw.team, teams };
+    if (Object.keys(teams).length === 0) profile.token = raw.token;
+    profiles[name] = profile;
   }
-  if (text === undefined) return emptyCredentials();
-  let parsed: Parsed | undefined;
+  return { activeProfile: legacy.activeProfile, profiles, legacy: true, legacyFiles: files };
+}
+
+// ---- New (version 2 profiles.json) reading ----
+
+function parseStoreKind(value: JsonValue | undefined): StoreKind | undefined {
+  return value === "keychain" || value === "file" ? value : undefined;
+}
+
+function parseNewTeam(value: JsonValue | undefined): TeamRecord | undefined {
+  const input = obj(value);
+  if (!input) return undefined;
+  const token = str(input.token);
+  const store = parseStoreKind(input.store) ?? (token !== undefined ? "file" : "keychain");
+  const team: TeamRecord = {
+    id: str(input.id) ?? "",
+    name: str(input.name) ?? "",
+    role: str(input.role) ?? "",
+    keyId: str(input.keyId) ?? "",
+    keyName: str(input.keyName) ?? "",
+    store,
+  };
+  const created = str(input.created);
+  if (created !== undefined && created.length > 0) team.created = created;
+  if (input.insecure === true) team.insecure = true;
+  if (store === "file" && token !== undefined) team.token = token;
+  return team;
+}
+
+function parseNewProfiles(input: JsonObject): StoreData | undefined {
+  const raw = obj(input.profiles);
+  if (!raw) return undefined;
+  const profiles: Record<string, ProfileRecord> = {};
+  for (const [name, value] of Object.entries(raw)) {
+    const entry = obj(value);
+    const endpoint = str(entry?.endpoint);
+    if (!entry || endpoint === undefined) continue;
+    const teams: Record<string, TeamRecord> = {};
+    for (const [slug, teamValue] of Object.entries(obj(entry.teams) ?? {})) {
+      const team = parseNewTeam(teamValue);
+      if (team) teams[slug] = team;
+    }
+    const store = parseStoreKind(entry.store) ?? (Object.keys(teams).length === 0 ? "file" : undefined);
+    const profile: ProfileRecord = {
+      apiUrl: endpoint,
+      kind: entry.kind === "cloud" ? "cloud" : undefined,
+      team: str(entry.team),
+      store,
+      teams,
+    };
+    if (entry.insecure === true) profile.insecure = true;
+    if (Object.keys(teams).length === 0) {
+      const token = str(entry.token);
+      if (token !== undefined) {
+        profile.token = token;
+        profile.store = parseStoreKind(entry.store) ?? "file";
+      }
+    }
+    profiles[name] = profile;
+  }
+  const active = str(input.activeProfile);
+  return {
+    activeProfile: active !== undefined && profiles[active] ? active : undefined,
+    profiles,
+    legacy: false,
+    legacyFiles: [],
+  };
+}
+
+async function readLegacyStore(profilesText: string | undefined): Promise<StoreData | undefined> {
+  let text = await readFileOrMissing(credentialsPath());
+  const files: string[] = [];
+  if (text !== undefined) files.push(credentialsPath());
+  else {
+    const legacy = legacyCredentialsPath();
+    if (legacy !== undefined) {
+      text = await readFileOrMissing(legacy);
+      if (text !== undefined) files.push(legacy);
+    }
+  }
+  if (text === undefined) return undefined;
+  let parsed: ParsedLegacy | undefined;
   try {
-    parsed = parseFiles(JSON.parse(text), profilesText);
+    parsed = parseLegacyCredentials(JSON.parse(text), profilesText);
   } catch {
     throw new Error("could not read local Sproutboat credentials");
   }
-  if (!parsed) return emptyCredentials();
-  if (parsed.preRelease) {
-    // A pre-release build wrote version 2, which no CLI reads: put credentials.json back to version 1 right away.
+  if (!parsed) return undefined;
+  if (profilesText !== undefined && parseLegacyProfilesFile(profilesText) !== undefined) files.push(profilesPath());
+  return legacyToStore(parsed, files);
+}
+
+async function readStore(): Promise<StoreData> {
+  const profilesText = await readFileOrMissing(profilesPath());
+  if (profilesText !== undefined) {
+    let parsed: JsonObject | undefined;
     try {
-      await writeCredentials(parsed.credentials);
+      parsed = obj(JSON.parse(profilesText));
     } catch {
-      // read-only config directory: the next write converts it
+      throw new Error("could not read local Sproutboat profiles");
+    }
+    if (parsed?.version === 2) {
+      const store = parseNewProfiles(parsed);
+      if (store) return store;
+      throw new Error("could not read local Sproutboat profiles");
     }
   }
-  return parsed.credentials;
+  return (await readLegacyStore(profilesText)) ?? { profiles: {}, legacy: false, legacyFiles: [] };
 }
 
-/** The profile chosen with `--profile` or `SPROUTBOAT_PROFILE` for this run, set by `main.ts`; with none, lookups find a
- * profile by endpoint (the active one first) and a login to an unknown endpoint makes a new one. */
-let selected: string | undefined;
-
-export function selectProfile(name: string | undefined): void {
-  selected = name;
+function publicTeam(team: TeamRecord): StoredTeam {
+  const out: StoredTeam = {
+    id: team.id,
+    name: team.name,
+    role: team.role,
+    keyId: team.keyId,
+    keyName: team.keyName,
+    store: team.store ?? "file",
+  };
+  if (team.created !== undefined) out.created = team.created;
+  if (team.insecure === true) out.insecure = true;
+  return out;
 }
 
-const sameUrl = (a: string, b: string) => a.replace(/\/$/, "") === b.replace(/\/$/, "");
-
-function findProfile(credentials: Credentials, apiUrl: string): { name: string; profile: Profile } | undefined {
-  if (selected !== undefined) {
-    const profile = credentials.profiles[selected];
-    return profile && sameUrl(profile.apiUrl, apiUrl) ? { name: selected, profile } : undefined;
-  }
-  const active = credentials.activeProfile;
-  if (active !== undefined && sameUrl(credentials.profiles[active].apiUrl, apiUrl))
-    return { name: active, profile: credentials.profiles[active] };
-  const found = Object.entries(credentials.profiles).find(([, profile]) => sameUrl(profile.apiUrl, apiUrl));
-  return found ? { name: found[0], profile: found[1] } : undefined;
+function publicProfile(profile: ProfileRecord): Profile {
+  const teams: Record<string, StoredTeam> = {};
+  for (const [slug, team] of Object.entries(profile.teams)) teams[slug] = publicTeam(team);
+  const out: Profile = { apiUrl: profile.apiUrl, kind: profile.kind, team: profile.team, teams };
+  const stores = new Set(Object.values(teams).map((team) => team.store));
+  if (stores.size === 1) out.store = [...stores][0];
+  else if (stores.size === 0) out.store = profile.store ?? (profile.token !== undefined ? "file" : undefined);
+  if (profile.insecure === true) out.insecure = true;
+  return out;
 }
 
-function writeTarget(credentials: Credentials, apiUrl: string): string {
-  if (selected !== undefined) {
-    const existing = credentials.profiles[selected];
-    if (existing && !sameUrl(existing.apiUrl, apiUrl))
-      throw new Error(
-        `the profile "${selected}" is for ${existing.apiUrl}, not ${apiUrl}; log out of it first, or use another profile name`,
-      );
-    return selected;
-  }
-  const found = findProfile(credentials, apiUrl);
-  if (found) return found.name;
-  const names = Object.keys(credentials.profiles);
-  return names.length === 0 ? DEFAULT_PROFILE : profileNameForUrl(apiUrl, new Set(names));
+function uniformProfileStore(profile: ProfileRecord): StoreKind | undefined {
+  const values = Object.values(profile.teams).map((team) => team.store ?? profile.store ?? "keychain");
+  if (values.length === 0) return profile.store;
+  return values.every((value) => value === values[0]) ? values[0] : undefined;
 }
 
-/** The first profile ever saved is the active one; a later login keeps it, and so does a failed one (#204). */
-function activateIfNone(credentials: Credentials, name: string): void {
-  if (credentials.activeProfile === undefined || !credentials.profiles[credentials.activeProfile])
-    credentials.activeProfile = name;
-}
-
-export type ProfileSummary = { name: string; active: boolean; profile: Profile };
-
-export async function listProfiles(): Promise<ProfileSummary[]> {
-  const credentials = await readCredentials();
-  return Object.entries(credentials.profiles).map(([name, profile]) => ({
-    name,
-    active: name === credentials.activeProfile,
-    profile,
-  }));
-}
-
-export async function getProfile(name: string): Promise<Profile | undefined> {
-  return (await readCredentials()).profiles[name];
-}
-
-export async function activeProfileName(): Promise<string | undefined> {
-  return (await readCredentials()).activeProfile;
-}
-
-export async function useProfile(name: string): Promise<boolean> {
-  const credentials = await readCredentials();
-  if (!credentials.profiles[name]) return false;
-  credentials.activeProfile = name;
-  credentials.holders[credentials.profiles[name].apiUrl] = name;
-  await writeCredentials(credentials);
-  return true;
-}
-
-export async function savedProfileName(apiUrl: string): Promise<string | undefined> {
-  return findProfile(await readCredentials(), apiUrl)?.name;
-}
-
-export async function savedToken(apiUrl: string): Promise<string | undefined> {
-  return findProfile(await readCredentials(), apiUrl)?.profile.token;
-}
-
-export async function savedProfile(apiUrl: string): Promise<Profile | undefined> {
-  return findProfile(await readCredentials(), apiUrl)?.profile;
-}
-
-export async function activeApiUrl(): Promise<string | undefined> {
-  const credentials = await readCredentials();
-  return credentials.activeProfile === undefined ? undefined : credentials.profiles[credentials.activeProfile].apiUrl;
-}
-
-/** #79 `logout`: drop one endpoint's credential. With `team`, only that team's key goes and the default moves to a remaining
- * team. baronunread/sproutboat#204: dropping the active profile clears it rather than picking one by object key order. */
-export async function forgetToken(
-  apiUrl: string,
-  team?: string,
-): Promise<{ removed: boolean; activeApiUrl?: string; remaining: string[] }> {
-  const credentials = await readCredentials();
-  const found = findProfile(credentials, apiUrl);
-  const activeUrl = () =>
-    credentials.activeProfile === undefined ? undefined : credentials.profiles[credentials.activeProfile]?.apiUrl;
-  if (!found) return { removed: false, remaining: [] };
-  const { name, profile } = found;
-  if (team !== undefined && !profile.teams[team]) return { removed: false, remaining: Object.keys(profile.teams) };
-  if (team !== undefined) {
-    delete profile.teams[team];
-    const left = Object.keys(profile.teams);
-    if (left.length > 0) {
-      const next = profile.team === team || profile.team === undefined ? left[0]! : profile.team;
-      profile.team = next;
-      profile.token = profile.teams[next]!.token;
-      await writeCredentials(credentials);
-      return { removed: true, activeApiUrl: activeUrl(), remaining: left };
-    }
-  }
-  delete credentials.profiles[name];
-  if (credentials.activeProfile === name) credentials.activeProfile = undefined;
-  await writeCredentials(credentials);
-  return { removed: true, activeApiUrl: activeUrl(), remaining: [] };
-}
-
-export type SaveResult = { activeApiUrl: string; profile: string; activeProfile: string };
-
-function saved(credentials: Credentials, profile: string): SaveResult {
-  const activeProfile = credentials.activeProfile!;
-  return { activeApiUrl: credentials.profiles[activeProfile].apiUrl, profile, activeProfile };
-}
-
-export async function saveToken(apiUrl: string, token: string, kind?: EndpointKind): Promise<SaveResult> {
-  const credentials = await readCredentials();
-  const name = writeTarget(credentials, apiUrl);
-  credentials.profiles[name] = { apiUrl, token, kind: kind ?? credentials.profiles[name]?.kind, teams: {} };
-  credentials.holders[apiUrl] = name;
-  activateIfNone(credentials, name);
-  await writeCredentials(credentials);
-  return saved(credentials, name);
-}
-
-export async function saveTeam(apiUrl: string, slug: string, team: StoredTeam): Promise<SaveResult> {
-  const credentials = await readCredentials();
-  const name = writeTarget(credentials, apiUrl);
-  const teams = { ...credentials.profiles[name]?.teams, [slug]: team };
-  credentials.profiles[name] = { apiUrl, token: team.token, kind: "cloud", team: slug, teams };
-  credentials.holders[apiUrl] = name;
-  activateIfNone(credentials, name);
-  await writeCredentials(credentials);
-  return saved(credentials, name);
-}
-
-function settleHolders(credentials: Credentials): void {
-  const holders: Record<string, string> = {};
-  for (const [name, profile] of Object.entries(credentials.profiles)) {
-    const current = credentials.holders[profile.apiUrl];
-    if (holders[profile.apiUrl] === undefined || current === name) holders[profile.apiUrl] = name;
-  }
-  credentials.holders = holders;
-}
-
-function credentialOf({ token, kind, team, teams }: Profile): Credential {
-  return { token, kind, team, teams };
-}
+// ---- New store writing ----
 
 async function writeAtomic(directory: string, path: string, text: string): Promise<void> {
   const temporary = `${path}.tmp-${crypto.randomUUID()}`;
@@ -444,32 +442,661 @@ async function writeAtomic(directory: string, path: string, text: string): Promi
   }
 }
 
-/**
- * Atomic 0600 write of both files. `credentials.json` stays version 1 (see `Credentials`) and is written first, since
- * it is the one older CLIs depend on.
- */
-async function writeCredentials(credentials: Credentials): Promise<void> {
+type JsonTeam = {
+  id: string;
+  name: string;
+  role: string;
+  keyId: string;
+  keyName: string;
+  store: StoreKind;
+  created?: string;
+  insecure?: boolean;
+  token?: string;
+};
+
+type JsonProfile = {
+  endpoint: string;
+  kind?: EndpointKind;
+  team?: string;
+  store: StoreKind;
+  insecure?: boolean;
+  token?: string;
+  teams: Record<string, JsonTeam>;
+};
+
+function serializeTeam(team: TeamRecord): JsonTeam {
+  const store = team.store ?? "keychain";
+  const out: JsonTeam = {
+    id: team.id,
+    name: team.name,
+    role: team.role,
+    keyId: team.keyId,
+    keyName: team.keyName,
+    store,
+  };
+  if (team.created !== undefined && team.created.length > 0) out.created = team.created;
+  if (team.insecure === true) out.insecure = true;
+  if (store === "file" && team.token !== undefined) out.token = team.token;
+  return out;
+}
+
+function serializeProfile(profile: ProfileRecord): JsonProfile {
+  const teams: Record<string, JsonTeam> = {};
+  for (const [slug, team] of Object.entries(profile.teams)) teams[slug] = serializeTeam(team);
+  const store = uniformProfileStore(profile) ?? profile.store ?? "keychain";
+  const out: JsonProfile = { endpoint: profile.apiUrl, store, teams };
+  if (profile.kind !== undefined) out.kind = profile.kind;
+  if (profile.team !== undefined) out.team = profile.team;
+  if (profile.insecure === true) out.insecure = true;
+  if (Object.keys(teams).length === 0 && store === "file" && profile.token !== undefined) out.token = profile.token;
+  return out;
+}
+
+async function writeNewStore(data: StoreData): Promise<void> {
   const directory = configDirectory();
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await chmod(directory, 0o700);
-  settleHolders(credentials);
-  const endpoints: Record<string, Credential> = {};
-  const profiles: Record<string, JsonObject> = {};
-  for (const [name, profile] of Object.entries(credentials.profiles)) {
-    const held = credentials.holders[profile.apiUrl] === name;
-    if (held) endpoints[profile.apiUrl] = credentialOf(profile);
-    profiles[name] = held
-      ? { endpoint: profile.apiUrl }
-      : { endpoint: profile.apiUrl, credential: credentialOf(profile) };
-  }
-  const active = credentials.activeProfile === undefined ? undefined : credentials.profiles[credentials.activeProfile];
-  const v1 = { version: 1, activeApiUrl: active?.apiUrl, profiles: endpoints };
-  await writeAtomic(directory, credentialsPath(), `${JSON.stringify(v1, null, 2)}\n`);
-  const file = { version: 1, activeProfile: credentials.activeProfile, profiles };
+  const profiles: Record<string, JsonProfile> = {};
+  for (const [name, profile] of Object.entries(data.profiles)) profiles[name] = serializeProfile(profile);
+  const file = { version: 2, activeProfile: data.activeProfile, profiles };
   await writeAtomic(directory, profilesPath(), `${JSON.stringify(file, null, 2)}\n`);
+  const remove = new Set([credentialsPath(), ...data.legacyFiles]);
+  for (const path of remove) {
+    if (path === profilesPath()) continue;
+    await rm(path, { force: true });
+  }
+  data.legacy = false;
+  data.legacyFiles = [];
 }
 
-/** $HOME when set (as Wrangler's xdg-app-paths does), else the account's home directory. */
-function home(): string {
-  return process.env.HOME || homedir();
+type JsonCredentialFile = { token: string; kind?: EndpointKind; team?: string; teams: Record<string, RawTeam> };
+
+/** Keeps the version 1 pair readable for commands that only touch metadata (`profile use`) while old files are unmigrated. */
+async function writeLegacyStore(data: StoreData): Promise<void> {
+  const directory = configDirectory();
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  await chmod(directory, 0o700);
+  const holders: Record<string, string> = {};
+  const active = data.activeProfile === undefined ? undefined : data.profiles[data.activeProfile];
+  if (active !== undefined) {
+    for (const name of Object.keys(data.profiles))
+      if (data.profiles[name]!.apiUrl === active.apiUrl) holders[active.apiUrl] = data.activeProfile!;
+  }
+  for (const [name, profile] of Object.entries(data.profiles)) holders[profile.apiUrl] ??= name;
+  const credentialOf = (profile: ProfileRecord): RawCredential => {
+    const teams: Record<string, RawTeam> = {};
+    for (const [slug, team] of Object.entries(profile.teams)) {
+      if (team.token === undefined) continue;
+      teams[slug] = {
+        token: team.token,
+        id: team.id,
+        name: team.name,
+        role: team.role,
+        keyId: team.keyId,
+        keyName: team.keyName,
+      };
+    }
+    const teamSlugs = Object.keys(teams);
+    const defaultTeam = profile.team !== undefined && teams[profile.team] ? profile.team : teamSlugs[0];
+    const token = defaultTeam !== undefined ? teams[defaultTeam]!.token : (profile.token ?? "");
+    return { token, kind: profile.kind, team: defaultTeam, teams };
+  };
+  const jsonCredential = (credential: RawCredential): JsonCredentialFile => {
+    const teams: Record<string, RawTeam> = {};
+    for (const [slug, team] of Object.entries(credential.teams)) {
+      teams[slug] = {
+        token: team.token,
+        id: team.id,
+        name: team.name,
+        role: team.role,
+        keyId: team.keyId,
+        keyName: team.keyName,
+      };
+    }
+    const out: JsonCredentialFile = { token: credential.token, teams };
+    if (credential.kind !== undefined) out.kind = credential.kind;
+    if (credential.team !== undefined) out.team = credential.team;
+    return out;
+  };
+  const endpoints: Record<string, JsonCredentialFile> = {};
+  type JsonProfileEntry = { endpoint: string; credential?: JsonCredentialFile };
+  const profiles: Record<string, JsonProfileEntry> = {};
+  for (const [name, profile] of Object.entries(data.profiles)) {
+    const credential = credentialOf(profile);
+    const held = holders[profile.apiUrl] === name;
+    if (held) endpoints[profile.apiUrl] = jsonCredential(credential);
+    const entry: JsonProfileEntry = { endpoint: profile.apiUrl };
+    if (!held) entry.credential = jsonCredential(credential);
+    profiles[name] = entry;
+  }
+  const v1 = { version: 1, activeApiUrl: active?.apiUrl, profiles: endpoints };
+  await writeAtomic(directory, credentialsPath(), `${JSON.stringify(v1, null, 2)}\n`);
+  const names = { version: 1, activeProfile: data.activeProfile, profiles };
+  await writeAtomic(directory, profilesPath(), `${JSON.stringify(names, null, 2)}\n`);
+}
+
+// ---- Token storage ----
+
+export type StoreOptions = { insecure?: boolean; keychain?: Keychain };
+
+function forcedFile(options: StoreOptions): boolean {
+  return options.insecure === true || insecureStorageFromEnv();
+}
+
+async function putSecret(
+  apiUrl: string,
+  slug: string | undefined,
+  token: string,
+  options: StoreOptions,
+): Promise<{ store: StoreKind; fallback: boolean; forced: boolean }> {
+  if (forcedFile(options)) return { store: "file", fallback: false, forced: true };
+  const keychain = options.keychain ?? bunKeychain();
+  try {
+    await keychain.set(secretItemName(apiUrl, slug), token);
+    return { store: "keychain", fallback: false, forced: false };
+  } catch {
+    return { store: "file", fallback: true, forced: false };
+  }
+}
+
+async function deleteSecret(apiUrl: string, slug: string | undefined, options: StoreOptions): Promise<void> {
+  const keychain = options.keychain ?? bunKeychain();
+  try {
+    await keychain.delete(secretItemName(apiUrl, slug));
+  } catch {
+    // The keychain is unavailable or already lacks the item; the metadata still goes.
+  }
+}
+
+async function readSecret(
+  apiUrl: string,
+  slug: string | undefined,
+  options: StoreOptions,
+): Promise<string | undefined> {
+  const keychain = options.keychain ?? bunKeychain();
+  try {
+    const value = await keychain.get(secretItemName(apiUrl, slug));
+    return value !== null && value !== undefined && value.length > 0 ? value : undefined;
+  } catch {
+    throw new KeyStoreError(
+      `could not read the key from the ${keychainLabel()}; run \`sproutboat login${slug ? ` --account ${slug}` : ""}\` to save it again`,
+    );
+  }
+}
+
+async function tokenForTeam(apiUrl: string, slug: string, team: TeamRecord, options: StoreOptions): Promise<string> {
+  if (team.store === "file") {
+    if (team.token !== undefined) return team.token;
+    throw new KeyStoreError(
+      `the key for team ${slug} is missing from ${profilesPath()}; run \`sproutboat login --account ${slug}\` to save it again`,
+    );
+  }
+  if (team.store === undefined && team.token !== undefined) return team.token;
+  const token = await readSecret(apiUrl, slug, options);
+  if (token === undefined)
+    throw new KeyStoreError(
+      `the key for team ${slug} was not found in the ${keychainLabel()}; run \`sproutboat login --account ${slug}\` to save it again`,
+    );
+  return token;
+}
+
+async function tokenForProfile(apiUrl: string, profile: ProfileRecord, options: StoreOptions): Promise<string> {
+  if (profile.store === "file" || profile.store === undefined) {
+    if (profile.token !== undefined) return profile.token;
+  }
+  const token = await readSecret(apiUrl, undefined, options);
+  if (token === undefined)
+    throw new KeyStoreError(
+      `the saved key was not found in the ${keychainLabel()}; run \`sproutboat login\` to save it again`,
+    );
+  return token;
+}
+
+async function materializeLegacy(
+  data: StoreData,
+  options: StoreOptions,
+): Promise<{ fallback: boolean; forced: boolean }> {
+  let fallback = false;
+  let forced = false;
+  for (const profile of Object.values(data.profiles)) {
+    if (Object.keys(profile.teams).length === 0 && profile.token !== undefined && profile.store === undefined) {
+      const put = await putSecret(profile.apiUrl, undefined, profile.token, options);
+      fallback ||= put.fallback;
+      forced ||= put.forced;
+      profile.store = put.store;
+      if (put.store === "keychain") delete profile.token;
+    }
+    for (const [slug, team] of Object.entries(profile.teams)) {
+      if (team.store !== undefined) continue;
+      const token = team.token ?? "";
+      const put = await putSecret(profile.apiUrl, slug, token, options);
+      fallback ||= put.fallback;
+      forced ||= put.forced;
+      team.store = put.store;
+      if (put.store === "keychain") delete team.token;
+    }
+    profile.store = uniformProfileStore(profile) ?? profile.store;
+  }
+  return { fallback, forced };
+}
+
+// ---- Profile lookup ----
+
+let selected: string | undefined;
+
+export function selectProfile(name: string | undefined): void {
+  selected = name;
+}
+
+const sameUrl = (a: string, b: string) => a.replace(/\/$/, "") === b.replace(/\/$/, "");
+
+function findProfile(data: StoreData, apiUrl: string): { name: string; profile: ProfileRecord } | undefined {
+  if (selected !== undefined) {
+    const profile = data.profiles[selected];
+    return profile && sameUrl(profile.apiUrl, apiUrl) ? { name: selected, profile } : undefined;
+  }
+  const active = data.activeProfile;
+  if (active !== undefined && data.profiles[active] && sameUrl(data.profiles[active].apiUrl, apiUrl))
+    return { name: active, profile: data.profiles[active] };
+  const found = Object.entries(data.profiles).find(([, profile]) => sameUrl(profile.apiUrl, apiUrl));
+  return found ? { name: found[0], profile: found[1] } : undefined;
+}
+
+function writeTarget(data: StoreData, apiUrl: string): string {
+  if (selected !== undefined) {
+    const existing = data.profiles[selected];
+    if (existing && !sameUrl(existing.apiUrl, apiUrl))
+      throw new Error(
+        `the profile "${selected}" is for ${existing.apiUrl}, not ${apiUrl}; log out of it first, or use another profile name`,
+      );
+    return selected;
+  }
+  const found = findProfile(data, apiUrl);
+  if (found) return found.name;
+  const names = Object.keys(data.profiles);
+  return names.length === 0 ? DEFAULT_PROFILE : profileNameForUrl(apiUrl, new Set(names));
+}
+
+/** The first profile ever saved is the active one; a later login keeps it, and so does a failed one (#204). */
+function activateIfNone(data: StoreData, name: string): void {
+  if (data.activeProfile === undefined || !data.profiles[data.activeProfile]) data.activeProfile = name;
+}
+
+function activeUrl(data: StoreData): string | undefined {
+  return data.activeProfile === undefined ? undefined : data.profiles[data.activeProfile]?.apiUrl;
+}
+
+function today(): string {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${now.getFullYear()}-${month}-${day}`;
+}
+
+// ---- Public API ----
+
+export type ProfileSummary = { name: string; active: boolean; profile: Profile };
+
+export async function listProfiles(): Promise<ProfileSummary[]> {
+  const data = await readStore();
+  return Object.entries(data.profiles).map(([name, profile]) => ({
+    name,
+    active: name === data.activeProfile,
+    profile: publicProfile(profile),
+  }));
+}
+
+export async function getProfile(name: string): Promise<Profile | undefined> {
+  const profile = (await readStore()).profiles[name];
+  return profile === undefined ? undefined : publicProfile(profile);
+}
+
+export async function activeProfileName(): Promise<string | undefined> {
+  return (await readStore()).activeProfile;
+}
+
+export async function activeApiUrl(): Promise<string | undefined> {
+  return activeUrl(await readStore());
+}
+
+export async function useProfile(name: string): Promise<boolean> {
+  const data = await readStore();
+  if (!data.profiles[name]) return false;
+  data.activeProfile = name;
+  if (data.legacy) await writeLegacyStore(data);
+  else await writeNewStore(data);
+  return true;
+}
+
+export async function setDefaultTeam(profileName: string, slug: string): Promise<"ok" | "no-profile" | "no-team"> {
+  const data = await readStore();
+  const profile = data.profiles[profileName];
+  if (!profile) return "no-profile";
+  if (!profile.teams[slug]) return "no-team";
+  profile.team = slug;
+  if (data.legacy) await writeLegacyStore(data);
+  else await writeNewStore(data);
+  return "ok";
+}
+
+export async function savedProfileName(apiUrl: string): Promise<string | undefined> {
+  return findProfile(await readStore(), apiUrl)?.name;
+}
+
+export async function savedProfile(apiUrl: string): Promise<Profile | undefined> {
+  const found = findProfile(await readStore(), apiUrl);
+  return found === undefined ? undefined : publicProfile(found.profile);
+}
+
+export async function storedTeamToken(
+  apiUrl: string,
+  slug: string,
+  options: StoreOptions = {},
+): Promise<string | undefined> {
+  const found = findProfile(await readStore(), apiUrl);
+  const team = found?.profile.teams[slug];
+  if (!found || !team) return undefined;
+  return await tokenForTeam(apiUrl, slug, team, options);
+}
+
+export async function storedProfileToken(apiUrl: string, options: StoreOptions = {}): Promise<string | undefined> {
+  const found = findProfile(await readStore(), apiUrl);
+  if (!found) return undefined;
+  return await tokenForProfile(apiUrl, found.profile, options);
+}
+
+export async function storedToken(
+  apiUrl: string,
+  team?: string,
+  options: StoreOptions = {},
+): Promise<string | undefined> {
+  const found = findProfile(await readStore(), apiUrl);
+  if (!found) return undefined;
+  const slugs = Object.keys(found.profile.teams);
+  const slug = team ?? found.profile.team ?? slugs[0];
+  if (slug !== undefined && found.profile.teams[slug])
+    return await tokenForTeam(apiUrl, slug, found.profile.teams[slug]!, options);
+  if (team !== undefined) return undefined;
+  return await tokenForProfile(apiUrl, found.profile, options);
+}
+
+export async function savedToken(
+  apiUrl: string,
+  team?: string,
+  options: StoreOptions = {},
+): Promise<string | undefined> {
+  return await storedToken(apiUrl, team, options);
+}
+
+export type SavedLogin = {
+  profile: Profile;
+  teams: { slug: string; team: StoredTeam; token: string }[];
+  token?: string;
+};
+
+export async function savedLogin(apiUrl: string, options: StoreOptions = {}): Promise<SavedLogin | undefined> {
+  const found = findProfile(await readStore(), apiUrl);
+  if (!found) return undefined;
+  const teams: SavedLogin["teams"] = [];
+  for (const [slug, team] of Object.entries(found.profile.teams)) {
+    const token = await tokenForTeam(apiUrl, slug, team, options);
+    teams.push({ slug, team: publicTeam(team), token });
+  }
+  const login: SavedLogin = {
+    profile: publicProfile(found.profile),
+    teams,
+  };
+  if (teams.length === 0) login.token = await tokenForProfile(apiUrl, found.profile, options);
+  return login;
+}
+
+export type SaveResult = {
+  activeApiUrl: string;
+  profile: string;
+  activeProfile: string;
+  store: StoreKind;
+  item: string;
+  keyPath: string;
+  fallback: boolean;
+  forced: boolean;
+};
+
+function saved(
+  data: StoreData,
+  profile: string,
+  put: { store: StoreKind; fallback: boolean; forced: boolean },
+  item: string,
+): SaveResult {
+  const activeProfile = data.activeProfile!;
+  return {
+    activeApiUrl: data.profiles[activeProfile]!.apiUrl,
+    profile,
+    activeProfile,
+    store: put.store,
+    item,
+    keyPath: profilesPath(),
+    fallback: put.fallback,
+    forced: put.forced,
+  };
+}
+
+export async function saveToken(
+  apiUrl: string,
+  token: string,
+  kind?: EndpointKind,
+  options: StoreOptions = {},
+): Promise<SaveResult> {
+  const data = await readStore();
+  let fallback = false;
+  let forced = false;
+  if (data.legacy) {
+    const materialized = await materializeLegacy(data, options);
+    fallback ||= materialized.fallback;
+    forced ||= materialized.forced;
+  }
+  const name = writeTarget(data, apiUrl);
+  const put = await putSecret(apiUrl, undefined, token, options);
+  const profile: ProfileRecord = {
+    apiUrl,
+    kind: kind ?? data.profiles[name]?.kind,
+    store: put.store,
+    teams: {},
+  };
+  if (put.store === "file") profile.token = token;
+  if (put.store === "file" && put.forced) profile.insecure = true;
+  data.profiles[name] = profile;
+  activateIfNone(data, name);
+  await writeNewStore(data);
+  return saved(
+    data,
+    name,
+    { store: put.store, fallback: fallback || put.fallback, forced: forced || put.forced },
+    secretItemName(apiUrl),
+  );
+}
+
+export async function saveTeam(
+  apiUrl: string,
+  slug: string,
+  team: TeamInput,
+  options: StoreOptions = {},
+): Promise<SaveResult> {
+  const data = await readStore();
+  let fallback = false;
+  let forced = false;
+  if (data.legacy) {
+    const materialized = await materializeLegacy(data, options);
+    fallback ||= materialized.fallback;
+    forced ||= materialized.forced;
+  }
+  const name = writeTarget(data, apiUrl);
+  const previous = data.profiles[name];
+  const teams: Record<string, TeamRecord> = previous ? { ...previous.teams } : {};
+  const put = await putSecret(apiUrl, slug, team.token, options);
+  const record: TeamRecord = {
+    id: team.id,
+    name: team.name,
+    role: team.role,
+    keyId: team.keyId,
+    keyName: team.keyName,
+    created: team.created ?? previous?.teams[slug]?.created ?? today(),
+    store: put.store,
+  };
+  if (put.store === "file") record.token = team.token;
+  if (put.store === "file" && put.forced) record.insecure = true;
+  teams[slug] = record;
+  data.profiles[name] = { apiUrl, kind: "cloud", team: slug, store: put.store, teams };
+  activateIfNone(data, name);
+  await writeNewStore(data);
+  return saved(
+    data,
+    name,
+    { store: put.store, fallback: fallback || put.fallback, forced: forced || put.forced },
+    secretItemName(apiUrl, slug),
+  );
+}
+
+/** #79 `logout`: drop one team's key (or the whole profile with no team), its keychain item, and its metadata. */
+export async function forgetToken(
+  apiUrl: string,
+  team?: string,
+  options: StoreOptions = {},
+): Promise<{ removed: boolean; activeApiUrl?: string; remaining: string[] }> {
+  const data = await readStore();
+  const found = findProfile(data, apiUrl);
+  const urlNow = () => activeUrl(data);
+  if (!found) return { removed: false, remaining: [] };
+  const { name, profile } = found;
+  if (team !== undefined && !profile.teams[team]) return { removed: false, remaining: Object.keys(profile.teams) };
+  let remaining: string[] = [];
+  if (team !== undefined) {
+    const removed = profile.teams[team]!;
+    if (!data.legacy && removed.store === "keychain") await deleteSecret(apiUrl, team, options);
+    delete profile.teams[team];
+    remaining = Object.keys(profile.teams);
+    if (remaining.length > 0) {
+      const next = profile.team === team || profile.team === undefined ? remaining[0]! : profile.team;
+      profile.team = next;
+      profile.store = uniformProfileStore(profile) ?? profile.store;
+      if (data.legacy) await writeLegacyStore(data);
+      else await writeNewStore(data);
+      return { removed: true, activeApiUrl: urlNow(), remaining };
+    }
+  } else {
+    if (!data.legacy) {
+      for (const [slug, entry] of Object.entries(profile.teams)) {
+        if (entry.store === "keychain") await deleteSecret(apiUrl, slug, options);
+      }
+      if (Object.keys(profile.teams).length === 0 && profile.store === "keychain")
+        await deleteSecret(apiUrl, undefined, options);
+    }
+    delete data.profiles[name];
+    remaining = [];
+  }
+  delete data.profiles[name];
+  if (data.activeProfile === name) data.activeProfile = undefined;
+  if (data.legacy) await writeLegacyStore(data);
+  else await writeNewStore(data);
+  return { removed: true, activeApiUrl: urlNow(), remaining: [] };
+}
+
+// ---- Legacy migration ----
+
+export type MigrationTeam = { slug: string; team: StoredTeam; token: string };
+export type MigrationProfile = {
+  name: string;
+  apiUrl: string;
+  kind?: EndpointKind;
+  team?: string;
+  teams: MigrationTeam[];
+  teamless?: { token: string; meta: StoredTeam };
+};
+export type MigrationState = { activeProfile?: string; profiles: MigrationProfile[]; sourceFiles: string[] };
+export type MigrationResult = {
+  fallback: boolean;
+  forced: boolean;
+  keyPath: string;
+  entries: { profile: string; slug?: string; store: StoreKind }[];
+};
+
+/** The old files' logins, only while they are still unmigrated; `undefined` when the new store is already in use. */
+export async function readMigrationState(): Promise<MigrationState | undefined> {
+  const data = await readStore();
+  if (!data.legacy) return undefined;
+  const profiles: MigrationProfile[] = [];
+  for (const [name, profile] of Object.entries(data.profiles)) {
+    const teams: MigrationTeam[] = [];
+    for (const [slug, team] of Object.entries(profile.teams)) {
+      const token = team.token;
+      if (token !== undefined) teams.push({ slug, team: { ...publicTeam(team), store: team.store }, token });
+    }
+    const entry: MigrationProfile = { name, apiUrl: profile.apiUrl, kind: profile.kind, team: profile.team, teams };
+    if (teams.length === 0 && profile.token !== undefined) {
+      entry.teamless = { token: profile.token, meta: { id: "", name: "", role: "", keyId: "", keyName: "" } };
+    }
+    if (teams.length > 0 || entry.teamless) profiles.push(entry);
+  }
+  if (profiles.length === 0) return undefined;
+  return { activeProfile: data.activeProfile, profiles, sourceFiles: data.legacyFiles };
+}
+
+/** Moves validated keys into the keychain (or the plain file) and writes the one metadata file. */
+export async function applyMigration(state: MigrationState, options: StoreOptions = {}): Promise<MigrationResult> {
+  let fallback = false;
+  let forced = false;
+  let keychainWorks = !forcedFile(options);
+  forced = forcedFile(options);
+  const entries: MigrationResult["entries"] = [];
+  const profiles: Record<string, ProfileRecord> = {};
+  const put = async (apiUrl: string, slug: string | undefined, token: string) => {
+    if (forced) return { store: "file" as const, fallback: false };
+    if (keychainWorks) {
+      const result = await putSecret(apiUrl, slug, token, options);
+      if (result.fallback) {
+        keychainWorks = false;
+        fallback = true;
+      }
+      return { store: result.store, fallback: result.fallback };
+    }
+    return { store: "file" as const, fallback: true };
+  };
+  for (const profile of state.profiles) {
+    const teams: Record<string, TeamRecord> = {};
+    for (const entry of profile.teams) {
+      const stored = await put(profile.apiUrl, entry.slug, entry.token);
+      const team: TeamRecord = {
+        id: entry.team.id,
+        name: entry.team.name,
+        role: entry.team.role,
+        keyId: entry.team.keyId,
+        keyName: entry.team.keyName,
+        created: entry.team.created,
+        store: stored.store,
+      };
+      if (stored.store === "file") team.token = entry.token;
+      teams[entry.slug] = team;
+      entries.push({ profile: profile.name, slug: entry.slug, store: stored.store });
+    }
+    const record: ProfileRecord = {
+      apiUrl: profile.apiUrl,
+      kind: profile.kind,
+      team: profile.team,
+      teams,
+    };
+    if (Object.keys(teams).length === 0 && profile.teamless) {
+      const stored = await put(profile.apiUrl, undefined, profile.teamless.token);
+      record.store = stored.store;
+      if (stored.store === "file") record.token = profile.teamless.token;
+      entries.push({ profile: profile.name, store: stored.store });
+    } else {
+      record.store = uniformProfileStore(record) ?? record.store;
+    }
+    if (record.team !== undefined && !teams[record.team]) delete record.team;
+    profiles[profile.name] = record;
+  }
+  const activeProfile =
+    state.activeProfile !== undefined && profiles[state.activeProfile] ? state.activeProfile : undefined;
+  const data: StoreData = { activeProfile, profiles, legacy: false, legacyFiles: state.sourceFiles };
+  await writeNewStore(data);
+  return { fallback, forced, keyPath: profilesPath(), entries };
 }

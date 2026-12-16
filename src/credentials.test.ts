@@ -4,19 +4,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { activeApiUrl, forgetToken, saveToken } from "./credentials";
 
+// baronunread/sproutboat#204: saveToken() used to unconditionally repoint
+// the machine-wide active endpoint, so logging into a second endpoint for one
+// project silently became the deploy target for every other project.
 let directory: string;
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), "sb-credentials-"));
   process.env.SPROUTBOAT_CONFIG_DIR = directory;
+  process.env.SPROUTBOAT_INSECURE_STORAGE = "1";
 });
 afterEach(async () => {
   delete process.env.SPROUTBOAT_CONFIG_DIR;
+  delete process.env.SPROUTBOAT_INSECURE_STORAGE;
   await rm(directory, { recursive: true, force: true });
 });
 
-// baronunread/sproutboat#204 — saveToken() used to unconditionally repoint
-// the machine-wide active endpoint, so logging into a second endpoint for one
-// project silently became the deploy target for every other project.
 test("logging into a second endpoint does not repoint the active endpoint", async () => {
   const first = await saveToken("https://dashboard.sproutboat.com", "prod-token");
   expect(first.activeApiUrl).toBe("https://dashboard.sproutboat.com");

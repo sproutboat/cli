@@ -236,19 +236,20 @@ async function seedTeams(configDir: string, apiUrl: string): Promise<void> {
     id: `org_${slug}`,
     name,
     role: "developer",
-    keyId: `key_${slug}`,
+    keyId: `key_${slug}7f2a`,
     keyName: `CLI on ${slug}`,
+    store: "file",
   });
   await writeFile(
-    join(configDir, "sproutboat", "credentials.json"),
+    join(configDir, "sproutboat", "profiles.json"),
     JSON.stringify({
-      version: 1,
-      activeApiUrl: apiUrl,
+      version: 2,
+      activeProfile: "default",
       profiles: {
-        [apiUrl]: {
-          token: FAKE_KEY,
+        default: {
+          endpoint: apiUrl,
           kind: "cloud",
-          team: "acme",
+          store: "file",
           teams: { acme: team("acme", FAKE_KEY, "Acme Inc"), side: team("side", SIDE_KEY, "Side Project") },
         },
       },
@@ -382,11 +383,14 @@ describe("prompt prompts on a terminal", () => {
           term.write("\x1b[B");
           await term.waitFor("› side");
           term.write("\r");
+          await term.waitFor("use side as the default team on this machine? [Y/n]");
+          term.write("n\r");
         },
       );
       expect(run.code).toBe(0);
       expect(run.out).toContain("? Which team should this deploy go to?\n");
       expect(run.out).toContain("› side");
+      expect(run.out).toContain("use side as the default team on this machine? [Y/n]");
       expect(cloud.calls.filter((call) => call.method === "DELETE")).toEqual([
         expect.objectContaining({ path: "/v1/apps/hello", auth: `Bearer ${SIDE_KEY}` }),
       ]);
