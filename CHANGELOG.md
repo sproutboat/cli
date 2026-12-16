@@ -27,6 +27,10 @@ maintained going forward by the `release` skill.
 - Failures that have a fix print one shape: `✗ what happened`, one line of why, `  next: <the command>`, each under 100 columns. `kv`, `d1`, `r2`, `queues` (verbs the Cloud has no route for), `versions` and `rollback` on a Cloud now say `✗ kv namespace list is not available on Sproutboat Cloud` with the reason and the one command that works, instead of a 300-character sentence. `init` into a folder that already has the files ends with `next: sproutboat init <another-name>`.
 - `sproutboat run` on a program this machine cannot start prints `✗ cannot start dist/hello-app: it is a Linux x86-64 program and this machine is macOS arm64` and `next: sproutboat dev` (or `chmod +x` for a file that is not executable), not Bun's stack trace.
 
+### Fixed
+
+- `sproutboat dev` starts on machines without a system C compiler again: a host dev build now disables Zig's `-O0` UBSan trap, which aborted the app at startup on Porffor's deliberately wrapping hash arithmetic (cli #328). `@sproutboat/dev` is 0.1.6.
+
 ## [0.77.1] - 2026-12-15
 
 A first `sproutboat build` on a new machine works again: 0.76.0 and 0.77.0 failed with `no uSockets.a` until another kind of build had run once. `@sproutboat/dev` is 0.1.4.

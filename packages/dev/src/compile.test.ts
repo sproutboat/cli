@@ -9,6 +9,7 @@ import {
   ltoEnabled,
   optimizeLevel,
   preludePath,
+  standaloneExtraCflags,
   wrapNativeFetchHandler,
 } from "./compile";
 import { DEPLOY_TARGET, hostTarget, validateManifest } from "@sproutboat/artifact";
@@ -244,6 +245,22 @@ test("optimizeLevel: a deployable build is never -O0", () => {
   // And a host build that did not ask for the fast path.
   expect(optimizeLevel("release", "host")).toBe(3);
   expect(optimizeLevel(undefined, "host")).toBe(3);
+});
+
+test("standaloneExtraCflags: host dev builds disable Zig's -O0 UBSan (#328)", () => {
+  expect(standaloneExtraCflags({ optimize: "dev", target: "host" })).toEqual(["-fno-sanitize=undefined"]);
+  expect(standaloneExtraCflags({ optimize: "dev", target: "host", extraCflags: ["-I", "/inc"] })).toEqual([
+    "-I",
+    "/inc",
+    "-fno-sanitize=undefined",
+  ]);
+  expect(standaloneExtraCflags({ optimize: "release", target: "host" })).toBeUndefined();
+  expect(standaloneExtraCflags({ target: "host" })).toBeUndefined();
+  expect(standaloneExtraCflags({ optimize: "dev", target: "linux-x86_64" })).toBeUndefined();
+  expect(standaloneExtraCflags({ optimize: "dev", target: "linux-x86_64", extraCflags: ["-I", "/inc"] })).toEqual([
+    "-I",
+    "/inc",
+  ]);
 });
 
 test("prunePorfforBuilds drops build dirs unused for a week and keeps recent ones", async () => {

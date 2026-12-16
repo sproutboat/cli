@@ -223,6 +223,19 @@ export function optimizeLevel(optimize: CompileInput["optimize"], target: Compil
 }
 
 /**
+ * Extra C flags for the standalone compile. Zig cc (the host compiler fallback when no system C compiler is
+ * installed) enables UBSan at -O0, and Porffor's generated hash arithmetic wraps on purpose; the UBSan trap
+ * kills the app at startup (#328). Host dev builds disable it there, as sproutd's dev link does.
+ */
+export function standaloneExtraCflags(
+  input: Pick<CompileInput, "optimize" | "target" | "extraCflags">,
+): string[] | undefined {
+  const extra = [...(input.extraCflags ?? [])];
+  if (optimizeLevel(input.optimize, input.target) === 0) extra.push("-fno-sanitize=undefined");
+  return extra.length ? extra : undefined;
+}
+
+/**
  * Whether the alpha 22 link runs LTO: `SPROUTBOAT_FLTO` wins, then an explicit `lto`, then on for everything
  * except a host `dev` build.
  */
@@ -401,7 +414,7 @@ async function compileSproutA21(
     cxx,
     uwsDir,
     extraLink: input.extraLink,
-    extraCflags: input.extraCflags,
+    extraCflags: standaloneExtraCflags(input),
     optimize: optimizeLevel(input.optimize, input.target),
     // LTO on for optimized builds, zig's musl cross builds included (romeo, M4: +11% req/s on hello,
     // +7% on stress, and 4% smaller), except a standalone build without --release (`lto: false`),
