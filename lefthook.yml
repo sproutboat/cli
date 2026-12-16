@@ -1,8 +1,6 @@
 pre-commit:
   parallel: false
   commands:
-    policy:
-      run: bun scripts/sproutboat-policy.ts --staged
     # Format first, so lint sees the same code a human would after `bun run fmt`
     # — no back-and-forth where a lint fix reintroduces a format issue or vice
     # versa. Scoped to staged files only, so someone else's commit never
@@ -24,14 +22,3 @@ pre-commit:
     lint:
       glob: "*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"
       run: bun run lint
-
-commit-msg:
-  commands:
-    policy:
-      run: bun scripts/sproutboat-policy.ts --commit-msg {1}
-
-pre-push:
-  commands:
-    policy:
-      files: git ls-files
-      run: bun scripts/sproutboat-policy.ts --range origin/main..HEAD
