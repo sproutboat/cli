@@ -221,10 +221,10 @@ export const COMMANDS: readonly Command[] = [
     name: "login",
     group: "Account",
     short: "Sign in",
-    args: "[--api-url <url>] [--token <token>] [--account <team>]",
+    args: "[--api-url <url>] [--token <token>] [--account <team>] [--insecure-storage]",
     brief: "",
     summary:
-      "Sign in, as the profile named by --profile (the first login makes `default`). On the Cloud: the device-code flow (RFC 8628), which prints a code and a link, opens the browser when it can, and stores an account API key named `CLI on <hostname>` for the team you approve (--account preselects it). Elsewhere the browser flow, or store <token> for <url> directly.",
+      "Sign in, as the profile named by --profile (the first login makes `default`). On the Cloud: the device-code flow (RFC 8628), which prints a code and a link, opens the browser when it can, and stores an account API key named `CLI on <hostname> (<YYYY-MM-DD>, <4 chars>)` for the team you approve (--account preselects it). The key goes into the OS keychain (Bun.secrets, service `sproutboat-cli`, item `<endpoint host>/<team>`); when no keychain is available it is saved in plain text in profiles.json with a warning, and --insecure-storage chooses that file on purpose. Only profile names, endpoints and key metadata stay in profiles.json; earlier CLIs pinned in a project no longer see the login after a migration.",
   },
   {
     name: "logout",
@@ -233,7 +233,7 @@ export const COMMANDS: readonly Command[] = [
     args: "[--api-url <url>] [--account <team>]",
     brief: "",
     summary:
-      "Forget the stored credential of the profile in use, or for <url>. On the Cloud it also revokes the key on the server (the default team, or --account).",
+      "Forget the stored credential of the profile in use, or for <url>, removing its keychain item and metadata. On the Cloud it also revokes the key on the server (the default team, or --account).",
   },
   {
     name: "whoami",
@@ -242,16 +242,16 @@ export const COMMANDS: readonly Command[] = [
     args: "[--api-url <url>] [--account <team>]",
     brief: "",
     summary:
-      "Show the profile and endpoint in use, and the account or team the credential belongs to (exits 1 when not logged in or the key is rejected).",
+      "Show the profile and endpoint in use, each stored team's role and key name, where the key is stored (OS keychain with its item, plain file with its path, or the environment) and the account or team the credential belongs to (exits 1 when not logged in or the key is rejected).",
   },
   {
     name: "profile",
     group: "Account",
     short: "List login profiles or pick the default",
-    args: "<list | use <name>>",
-    brief: "<list | use>",
+    args: "<list | use <name> | team <slug>>",
+    brief: "<list | use | team>",
     summary:
-      "A profile is an endpoint, its stored credential and a default team. `list` shows them and marks the default, which a command uses when nothing else names one; `use <name>` makes another profile the default. `login --profile <name>` creates one, and `--profile <name>` or SPROUTBOAT_PROFILE picks one for a single command.",
+      "A profile is an endpoint, its stored teams and a default team. `list` shows name, endpoint, teams and where the keys live (keychain or plain file), and marks the default profile; `use <name>` makes another profile the default, and `team <slug>` sets that profile's default team so a command with several stored teams stops asking. `login --profile <name>` creates one, and `--profile <name>` or SPROUTBOAT_PROFILE picks one for a single command.",
   },
   {
     name: "complete",
@@ -388,7 +388,12 @@ export const ENV_VARS: readonly EnvVar[] = [
   {
     name: "SPROUTBOAT_CONFIG_DIR",
     purpose:
-      "Directory for credentials.json (default ~/Library/Preferences/sproutboat on macOS, ~/.config/sproutboat elsewhere; the old macOS place is still read).",
+      "Directory for profiles.json (default ~/Library/Preferences/sproutboat on macOS, ~/.config/sproutboat elsewhere; the old macOS place is still read).",
+  },
+  {
+    name: "SPROUTBOAT_INSECURE_STORAGE",
+    purpose:
+      "When set to a truthy value, saves keys in plain text in profiles.json instead of the OS keychain (same as login --insecure-storage).",
   },
   {
     name: "NO_COLOR",

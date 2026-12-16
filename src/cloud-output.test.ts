@@ -198,23 +198,25 @@ async function scratch(cloudUrl: string): Promise<{ configDir: string; project: 
     `{ "name": "hello-app", "main": "src/index.js", "compatibility_date": "2026-11-25" }`,
   );
   await writeFile(
-    join(configDir, "sproutboat", "credentials.json"),
+    join(configDir, "sproutboat", "profiles.json"),
     JSON.stringify({
-      version: 1,
-      activeApiUrl: cloudUrl,
+      version: 2,
+      activeProfile: "default",
       profiles: {
-        [cloudUrl]: {
-          token: FAKE_KEY,
+        default: {
+          endpoint: cloudUrl,
           kind: "cloud",
           team: "acme",
+          store: "file",
           teams: {
             acme: {
               token: FAKE_KEY,
               id: "org_acme",
               name: "Acme Inc",
               role: "developer",
-              keyId: "key_acme",
+              keyId: "key_7f2a",
               keyName: "CLI on testbox",
+              store: "file",
             },
           },
         },

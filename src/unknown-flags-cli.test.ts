@@ -47,14 +47,30 @@ beforeAll(async () => {
     '{ "name": "site-one", "main": "src/index.js", "compatibility_date": "2026-09-28" }\n',
   );
   await writeFile(
-    join(configDir, "sproutboat", "credentials.json"),
+    join(configDir, "sproutboat", "profiles.json"),
     JSON.stringify({
-      version: 1,
-      activeApiUrl: DECOY,
+      version: 2,
+      activeProfile: "default",
       profiles: {
-        [DECOY]: { token: "decoy" },
-        [PLANE]: { token: "bob-token" },
-        [CLOUD]: { token: FAKE_KEY, kind: "cloud" },
+        default: { endpoint: DECOY, store: "file", teams: {}, token: "decoy" },
+        "127.0.0.1-community": { endpoint: PLANE, store: "file", teams: {}, token: "bob-token" },
+        [PROFILE]: {
+          endpoint: CLOUD,
+          kind: "cloud",
+          team: "acme",
+          store: "file",
+          teams: {
+            acme: {
+              id: "org_acme",
+              name: "Acme Inc",
+              role: "developer",
+              keyId: "key_7f2a",
+              keyName: "CLI on macbook-air.local (2026-12-15, 4k7f)",
+              store: "file",
+              token: FAKE_KEY,
+            },
+          },
+        },
       },
     }),
   );
@@ -73,7 +89,14 @@ async function cli(args: string[], env: Record<string, string> = {}) {
   hits.length = 0;
   const child = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), ...args], {
     cwd: project,
-    env: { ...base, NO_COLOR: "1", SPROUTBOAT_NO_UPDATE_CHECK: "1", SPROUTBOAT_CONFIG_DIR: configDir, ...env },
+    env: {
+      ...base,
+      NO_COLOR: "1",
+      SPROUTBOAT_NO_UPDATE_CHECK: "1",
+      SPROUTBOAT_INSECURE_STORAGE: "1",
+      SPROUTBOAT_CONFIG_DIR: configDir,
+      ...env,
+    },
     stdout: "pipe",
     stderr: "pipe",
   });

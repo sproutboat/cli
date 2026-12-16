@@ -201,7 +201,7 @@ export const COMMAND_OPTIONS = {
     value: [...STORAGE_UNSUPPORTED_VALUE],
     flag: ["--json", "-y", "--skip-confirmation", ...STORAGE_UNSUPPORTED_FLAG],
   },
-  login: { value: ["--token", "--account"] },
+  login: { value: ["--token", "--account"], flag: ["--insecure-storage"] },
   logout: { value: ["--account"] },
   whoami: { value: ["--account"] },
   profile: {},

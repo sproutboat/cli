@@ -1,120 +1,202 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   activeApiUrl,
   activeProfileName,
+  applyMigration,
   forgetToken,
   listProfiles,
-  migrateV1,
   profileNameForUrl,
+  readMigrationState,
   savedProfile,
   savedProfileName,
+  savedToken,
+  saveTeam,
   saveToken,
   selectProfile,
+  setDefaultTeam,
   useProfile,
+  type TeamInput,
 } from "./credentials";
+import type { Keychain } from "./keychain";
 
 const CLOUD = "https://dash.sproutboat.com";
 const LOCAL = "http://localhost:8787";
+const team = (slug: string, token = `sbk_${slug}`): TeamInput => ({
+  token,
+  id: `org_${slug}`,
+  name: slug.toUpperCase(),
+  role: "developer",
+  keyId: `key_${slug}7f2a`,
+  keyName: `CLI on macbook-air.local (2026-12-15, 4k7f)`,
+});
 
+function memoryKeychain(fail = false) {
+  const items = new Map<string, string>();
+  const calls: string[] = [];
+  const backend: Keychain = {
+    async get(name) {
+      calls.push(`get ${name}`);
+      if (fail) throw new Error("no keychain");
+      return items.get(name) ?? null;
+    },
+    async set(name, value) {
+      calls.push(`set ${name}`);
+      if (fail) throw new Error("no keychain");
+      items.set(name, value);
+    },
+    async delete(name) {
+      calls.push(`delete ${name}`);
+      if (fail) throw new Error("no keychain");
+      items.delete(name);
+    },
+  };
+  return { items, calls, backend };
+}
+
+let root: string;
 let directory: string;
 beforeEach(async () => {
-  directory = await mkdtemp(join(tmpdir(), "sb-profiles-"));
-  process.env.SPROUTBOAT_CONFIG_DIR = directory;
-  directory = join(directory, "sproutboat");
+  root = await mkdtemp(join(tmpdir(), "sb-profiles-"));
+  process.env.SPROUTBOAT_CONFIG_DIR = root;
+  directory = join(root, "sproutboat");
   await mkdir(directory, { recursive: true });
   selectProfile(undefined);
 });
 afterEach(async () => {
   selectProfile(undefined);
   delete process.env.SPROUTBOAT_CONFIG_DIR;
-  await rm(join(directory, ".."), { recursive: true, force: true });
+  delete process.env.SPROUTBOAT_INSECURE_STORAGE;
+  await rm(root, { recursive: true, force: true });
 });
 
-const v1File = (activeApiUrl: string | undefined) =>
-  JSON.stringify({
-    version: 1,
-    activeApiUrl,
-    profiles: {
-      [LOCAL]: { token: "community-token" },
-      [CLOUD]: {
-        token: "cloud-token",
-        kind: "cloud",
-        team: "acme",
-        teams: { acme: { token: "cloud-token", id: "o1", name: "Acme", role: "owner", keyId: "k1", keyName: "CLI" } },
+describe("the one metadata file and the keychain", () => {
+  test("a keychain login keeps the token out of profiles.json, under service sproutboat-cli and host/team", async () => {
+    const keychain = memoryKeychain();
+    const saved = await saveTeam(CLOUD, "acme", team("acme"), { keychain: keychain.backend });
+    expect(saved).toMatchObject({ profile: "default", store: "keychain", item: "dash.sproutboat.com/acme" });
+    expect(keychain.items.get("dash.sproutboat.com/acme")).toBe("sbk_acme");
+    const raw = await readFile(join(directory, "profiles.json"), "utf8");
+    expect(raw).not.toContain("sbk_acme");
+    expect(JSON.parse(raw)).toMatchObject({
+      version: 2,
+      activeProfile: "default",
+      profiles: {
+        default: {
+          endpoint: CLOUD,
+          kind: "cloud",
+          team: "acme",
+          store: "keychain",
+          teams: { acme: { store: "keychain", keyName: team("acme").keyName } },
+        },
       },
-    },
-  });
-
-describe("migrating the credentials written before profiles", () => {
-  test("the active endpoint becomes the default profile and keeps working", async () => {
-    await writeFile(join(directory, "credentials.json"), v1File(LOCAL));
-    expect(await activeProfileName()).toBe("default");
-    expect(await activeApiUrl()).toBe(LOCAL);
-    expect((await savedProfile(LOCAL))?.token).toBe("community-token");
-    expect((await savedProfile(CLOUD))?.teams.acme?.name).toBe("Acme");
-  });
-
-  test("every other stored endpoint becomes a profile named after its host", async () => {
-    await writeFile(join(directory, "credentials.json"), v1File(LOCAL));
-    const names = (await listProfiles()).map(
-      (entry) => `${entry.name}${entry.active ? "*" : ""}=${entry.profile.apiUrl}`,
-    );
-    expect(names).toEqual([`default*=${LOCAL}`, `dash.sproutboat.com=${CLOUD}`]);
-  });
-
-  test("with no active endpoint there is no default profile, as before", async () => {
-    await writeFile(join(directory, "credentials.json"), v1File(undefined));
-    expect(await activeProfileName()).toBeUndefined();
-    expect(await activeApiUrl()).toBeUndefined();
-    expect((await listProfiles()).map((entry) => entry.name)).toEqual(["localhost-8787", "dash.sproutboat.com"]);
-  });
-
-  test("reading changes nothing on disk; a write keeps credentials.json version 1 and adds profiles.json", async () => {
-    const original = v1File(LOCAL);
-    await writeFile(join(directory, "credentials.json"), original);
-    await listProfiles();
-    expect(await readFile(join(directory, "credentials.json"), "utf8")).toBe(original);
-    expect(await readdir(directory)).toEqual(["credentials.json"]);
-
-    await saveToken("https://third.test", "t3");
-    const written = JSON.parse(await readFile(join(directory, "credentials.json"), "utf8"));
-    expect(written.version).toBe(1);
-    expect(written.activeApiUrl).toBe(LOCAL);
-    expect(Object.keys(written.profiles)).toEqual([LOCAL, CLOUD, "https://third.test"]);
-    const profiles = JSON.parse(await readFile(join(directory, "profiles.json"), "utf8"));
-    expect(profiles.activeProfile).toBe("default");
-    expect(Object.keys(profiles.profiles)).toEqual(["default", "dash.sproutboat.com", "third.test"]);
-    expect((await readdir(directory)).sort()).toEqual(["credentials.json", "profiles.json"]);
-  });
-
-  test("a stored profile round-trips", async () => {
-    await saveToken(CLOUD, "t1", "cloud");
-    await saveToken(LOCAL, "t2");
-    expect((await listProfiles()).map((entry) => [entry.name, entry.active])).toEqual([
-      ["default", true],
-      ["localhost-8787", false],
-    ]);
-    expect(await activeApiUrl()).toBe(CLOUD);
-    expect((await readdir(directory)).sort()).toEqual(["credentials.json", "profiles.json"]);
-  });
-
-  test("migrateV1 never repoints or drops anything", () => {
-    const profile = (apiUrl: string) => ({ apiUrl, token: apiUrl, teams: {} });
-    const migrated = migrateV1(CLOUD, {
-      [LOCAL]: profile(LOCAL),
-      [CLOUD]: profile(CLOUD),
-      "https://x.test": profile("https://x.test"),
     });
-    expect(migrated.activeProfile).toBe("default");
-    expect(migrated.profiles.default.apiUrl).toBe(CLOUD);
-    expect(
-      Object.values(migrated.profiles)
-        .map((entry) => entry.apiUrl)
-        .sort(),
-    ).toEqual([CLOUD, LOCAL, "https://x.test"].sort());
+    expect(JSON.parse(raw).profiles.default.teams.acme.token).toBeUndefined();
+    expect(await savedToken(CLOUD, "acme", { keychain: keychain.backend })).toBe("sbk_acme");
+    expect(await readdir(directory)).toEqual(["profiles.json"]);
+    expect((await stat(join(directory, "profiles.json"))).mode & 0o777).toBe(0o600);
+    expect((await stat(directory)).mode & 0o777).toBe(0o700);
+  });
+
+  test("several teams keep one keychain item each and the newest is the default", async () => {
+    const keychain = memoryKeychain();
+    await saveTeam(CLOUD, "acme", team("acme"), { keychain: keychain.backend });
+    await saveTeam(CLOUD, "beta", team("beta"), { keychain: keychain.backend });
+    expect([...keychain.items.keys()].sort()).toEqual(["dash.sproutboat.com/acme", "dash.sproutboat.com/beta"]);
+    const profile = await savedProfile(CLOUD);
+    expect(profile?.team).toBe("beta");
+    expect(Object.keys(profile?.teams ?? {})).toEqual(["acme", "beta"]);
+    expect(await savedToken(CLOUD, "acme", { keychain: keychain.backend })).toBe("sbk_acme");
+    expect(await savedToken(CLOUD, "beta", { keychain: keychain.backend })).toBe("sbk_beta");
+    expect(await activeProfileName()).toBe("default");
+    expect(await activeApiUrl()).toBe(CLOUD);
+  });
+
+  test("when the keychain throws, the key goes into profiles.json in plain text with a warning result", async () => {
+    const keychain = memoryKeychain(true);
+    const saved = await saveTeam(CLOUD, "acme", team("acme"), { keychain: keychain.backend });
+    expect(saved).toMatchObject({ store: "file", fallback: true, forced: false });
+    const raw = JSON.parse(await readFile(join(directory, "profiles.json"), "utf8"));
+    expect(raw.profiles.default.store).toBe("file");
+    expect(raw.profiles.default.teams.acme).toMatchObject({ store: "file", token: "sbk_acme" });
+    expect(await savedToken(CLOUD, "acme")).toBe("sbk_acme");
+  });
+
+  test("insecure storage forces the plain file on purpose and does not touch the keychain", async () => {
+    const keychain = memoryKeychain();
+    const saved = await saveTeam(CLOUD, "acme", team("acme"), { keychain: keychain.backend, insecure: true });
+    expect(saved).toMatchObject({ store: "file", fallback: false, forced: true });
+    expect(keychain.calls).toEqual([]);
+    expect(await savedToken(CLOUD, "acme")).toBe("sbk_acme");
+    process.env.SPROUTBOAT_INSECURE_STORAGE = "1";
+    const viaEnv = await saveTeam(LOCAL, "side", team("side"), { keychain: keychain.backend });
+    expect(viaEnv).toMatchObject({ store: "file", fallback: false, forced: true });
+    expect(keychain.calls).toEqual([]);
+  });
+
+  test("a keychain item that vanished names the login command", async () => {
+    const keychain = memoryKeychain();
+    await saveTeam(CLOUD, "acme", team("acme"), { keychain: keychain.backend });
+    keychain.items.clear();
+    await expect(savedToken(CLOUD, "acme", { keychain: keychain.backend })).rejects.toThrow(
+      "sproutboat login --account acme",
+    );
+  });
+
+  test("logout removes that team's keychain item and metadata, and leaves the other team alone", async () => {
+    const keychain = memoryKeychain();
+    await saveTeam(CLOUD, "acme", team("acme"), { keychain: keychain.backend });
+    await saveTeam(CLOUD, "beta", team("beta"), { keychain: keychain.backend });
+    expect(await forgetToken(CLOUD, "beta", { keychain: keychain.backend })).toMatchObject({
+      removed: true,
+      remaining: ["acme"],
+    });
+    expect(keychain.items.has("dash.sproutboat.com/beta")).toBe(false);
+    expect(keychain.items.has("dash.sproutboat.com/acme")).toBe(true);
+    expect((await savedProfile(CLOUD))?.team).toBe("acme");
+    expect(await forgetToken(CLOUD, "nope", { keychain: keychain.backend })).toMatchObject({ removed: false });
+    await forgetToken(CLOUD, "acme", { keychain: keychain.backend });
+    expect(keychain.items.size).toBe(0);
+    expect(await savedProfile(CLOUD)).toBeUndefined();
+    expect(await activeApiUrl()).toBeUndefined();
+  });
+
+  test("profile use changes the default; profile team sets its default team", async () => {
+    const keychain = memoryKeychain();
+    await saveTeam(LOCAL, "community", team("community"), { keychain: keychain.backend });
+    const second = await saveTeam(CLOUD, "acme", team("acme"), { keychain: keychain.backend });
+    expect(second).toMatchObject({ profile: "dash.sproutboat.com", activeProfile: "default", activeApiUrl: LOCAL });
+    expect(await useProfile("nope")).toBe(false);
+    expect(await useProfile("dash.sproutboat.com")).toBe(true);
+    expect(await activeApiUrl()).toBe(CLOUD);
+    expect(await setDefaultTeam("default", "community")).toBe("ok");
+    expect(await setDefaultTeam("default", "nope")).toBe("no-team");
+    expect(await setDefaultTeam("nope", "acme")).toBe("no-profile");
+    selectProfile(undefined);
+    expect(await savedProfileName(LOCAL)).toBe("default");
+  });
+
+  test("selected profile routes saves and lookups; two profiles keep separate keys", async () => {
+    const keychain = memoryKeychain();
+    await saveTeam(CLOUD, "acme", team("acme", "personal"), { keychain: keychain.backend });
+    selectProfile("work");
+    await saveTeam(CLOUD, "side", team("side", "work-key"), { keychain: keychain.backend });
+    expect(await savedToken(CLOUD, "side", { keychain: keychain.backend })).toBe("work-key");
+    selectProfile("default");
+    expect(await savedToken(CLOUD, "acme", { keychain: keychain.backend })).toBe("personal");
+    selectProfile(undefined);
+    expect(await savedProfileName(CLOUD)).toBe("default");
+  });
+
+  test("saveToken keeps a teamless key for the endpoint", async () => {
+    const keychain = memoryKeychain();
+    await saveToken(CLOUD, "teamless", "cloud", { keychain: keychain.backend });
+    expect(keychain.items.get("dash.sproutboat.com")).toBe("teamless");
+    expect(await savedToken(CLOUD, undefined, { keychain: keychain.backend })).toBe("teamless");
+    await forgetToken(CLOUD, undefined, { keychain: keychain.backend });
+    expect(keychain.items.size).toBe(0);
   });
 
   test("names made from hosts are unique", () => {
@@ -123,53 +205,85 @@ describe("migrating the credentials written before profiles", () => {
   });
 });
 
-describe("selecting a profile", () => {
-  test("lookups and saves go to the selected profile", async () => {
-    await saveToken(CLOUD, "cloud-1", "cloud");
-    selectProfile("work");
-    await saveToken(CLOUD, "cloud-2", "cloud");
-    expect((await savedProfile(CLOUD))?.token).toBe("cloud-2");
-    selectProfile("default");
-    expect((await savedProfile(CLOUD))?.token).toBe("cloud-1");
-    selectProfile(undefined);
-    expect(await savedProfileName(CLOUD)).toBe("default");
+describe("reading unmigrated files", () => {
+  const v1File = (activeApiUrl: string | undefined) =>
+    JSON.stringify({
+      version: 1,
+      activeApiUrl,
+      profiles: {
+        [LOCAL]: { token: "community-token" },
+        [CLOUD]: {
+          token: "cloud-token",
+          kind: "cloud",
+          team: "acme",
+          teams: {
+            acme: {
+              token: "cloud-token",
+              id: "o1",
+              name: "Acme",
+              role: "owner",
+              keyId: "k1",
+              keyName: "CLI on testbox",
+            },
+          },
+        },
+      },
+    });
+
+  test("an old credentials.json still answers metadata and tokens without being rewritten", async () => {
+    const original = v1File(LOCAL);
+    await writeFile(join(directory, "credentials.json"), original);
+    expect(await activeProfileName()).toBe("default");
+    expect(await activeApiUrl()).toBe(LOCAL);
+    expect((await savedProfile(LOCAL))?.teams).toEqual({});
+    expect((await savedProfile(CLOUD))?.teams.acme?.name).toBe("Acme");
+    expect(await savedToken(LOCAL)).toBe("community-token");
+    expect(await savedToken(CLOUD, "acme")).toBe("cloud-token");
+    expect(await readFile(join(directory, "credentials.json"), "utf8")).toBe(original);
+    expect(await readdir(directory)).toEqual(["credentials.json"]);
+    expect((await listProfiles()).map((entry) => entry.name)).toEqual(["default", "dash.sproutboat.com"]);
   });
 
-  test("two profiles on one endpoint keep separate credentials, and logging out of one leaves the other", async () => {
-    await saveToken(CLOUD, "personal");
-    selectProfile("work");
-    await saveToken(CLOUD, "work");
-    expect((await forgetToken(CLOUD)).removed).toBe(true);
-    selectProfile(undefined);
-    expect((await savedProfile(CLOUD))?.token).toBe("personal");
-  });
-
-  test("a selected profile is not used for a different endpoint, and cannot be saved over one", async () => {
-    await saveToken(LOCAL, "community");
-    selectProfile("default");
-    expect(await savedProfile(CLOUD)).toBeUndefined();
-    await expect(saveToken(CLOUD, "x")).rejects.toThrow('the profile "default" is for http://localhost:8787');
-  });
-
-  test("a login to a second endpoint becomes its own profile and leaves the default alone", async () => {
-    const first = await saveToken(LOCAL, "community");
-    expect(first).toMatchObject({ profile: "default", activeProfile: "default" });
-    const second = await saveToken(CLOUD, "cloud");
-    expect(second).toMatchObject({ profile: "dash.sproutboat.com", activeProfile: "default", activeApiUrl: LOCAL });
-  });
-
-  test("profile use changes the default; an unknown name changes nothing", async () => {
-    await saveToken(LOCAL, "community");
-    await saveToken(CLOUD, "cloud");
-    expect(await useProfile("nope")).toBe(false);
+  test("profile use on an old file keeps the old pair readable", async () => {
+    await writeFile(join(directory, "credentials.json"), v1File(LOCAL));
     expect(await useProfile("dash.sproutboat.com")).toBe(true);
+    const current = JSON.parse(await readFile(join(directory, "credentials.json"), "utf8"));
+    expect(current.version).toBe(1);
+    expect(current.activeApiUrl).toBe(CLOUD);
     expect(await activeApiUrl()).toBe(CLOUD);
   });
 
-  test("logging out of the default profile clears it", async () => {
-    await saveToken(LOCAL, "community");
-    await saveToken(CLOUD, "cloud");
-    expect(await forgetToken(LOCAL)).toEqual({ removed: true, activeApiUrl: undefined, remaining: [] });
-    expect(await activeProfileName()).toBeUndefined();
+  test("migration reads every key once and writes the one metadata file with keychain items", async () => {
+    await writeFile(join(directory, "credentials.json"), v1File(LOCAL));
+    const state = await readMigrationState();
+    expect(state?.profiles.map((entry) => entry.name)).toEqual(["default", "dash.sproutboat.com"]);
+    const keychain = memoryKeychain();
+    const kept = {
+      ...state!,
+      profiles: state!.profiles.map((profile) =>
+        profile.name === "dash.sproutboat.com"
+          ? { ...profile, teams: profile.teams.map((entry) => ({ ...entry, token: "moved" })) }
+          : { ...profile },
+      ),
+    };
+    const result = await applyMigration(kept, { keychain: keychain.backend });
+    expect(result.fallback).toBe(false);
+    expect(keychain.items.get("dash.sproutboat.com/acme")).toBe("moved");
+    expect(await readdir(directory)).toEqual(["profiles.json"]);
+    expect(await readMigrationState()).toBeUndefined();
+    expect(await savedToken("https://dash.sproutboat.com", "acme", { keychain: keychain.backend })).toBe("moved");
+  });
+
+  test("the pre-release version 2 credentials file is read as legacy", async () => {
+    await writeFile(
+      join(directory, "credentials.json"),
+      JSON.stringify({
+        version: 2,
+        activeProfile: "work",
+        profiles: { work: { apiUrl: CLOUD, token: "work-token", kind: "cloud", teams: {} } },
+      }),
+    );
+    expect(await activeApiUrl()).toBe(CLOUD);
+    expect(await savedToken(CLOUD)).toBe("work-token");
   });
 });

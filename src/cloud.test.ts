@@ -1,7 +1,7 @@
 import { withoutNotice } from "./test-notice";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir, platform } from "node:os";
 import { join } from "node:path";
 import { configAccount, parseProjectConfig } from "./account-field";
@@ -27,15 +27,25 @@ import {
 } from "./cloud-deploy";
 import { createCloudOutput } from "./cloud-output";
 import { FAKE_KEY, startFakeCloud } from "./cloud-fake";
-import { activeApiUrl, forgetToken, saveTeam, savedProfile, saveToken, type StoredTeam } from "./credentials";
+import {
+  activeApiUrl,
+  forgetToken,
+  saveTeam,
+  savedProfile,
+  savedToken,
+  saveToken,
+  type TeamInput,
+} from "./credentials";
 
 let dir: string;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "sb-cloud-"));
   process.env.SPROUTBOAT_CONFIG_DIR = dir;
+  process.env.SPROUTBOAT_INSECURE_STORAGE = "1";
 });
 afterEach(async () => {
   delete process.env.SPROUTBOAT_CONFIG_DIR;
+  delete process.env.SPROUTBOAT_INSECURE_STORAGE;
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -60,12 +70,12 @@ function fakeIo(overrides: Partial<CloudIo> = {}, verbosity: "quiet" | "normal" 
   return { io, lines, sleeps, opened };
 }
 
-const team = (slug: string, token = `sbk_${slug}`): StoredTeam => ({
+const team = (slug: string, token = `sbk_${slug}`): TeamInput => ({
   token,
   id: `org_${slug}`,
   name: slug.toUpperCase(),
   role: "developer",
-  keyId: "k",
+  keyId: "key_7f2a",
   keyName: "CLI on testbox",
 });
 const pending = { status: 400, body: { error: "authorization_pending" } };
@@ -73,21 +83,23 @@ const pending = { status: 400, body: { error: "authorization_pending" } };
 describe("credentials", () => {
   test("the file and its directory are private", async () => {
     await saveTeam("https://dash.test", "acme", team("acme"));
-    expect((await stat(join(dir, "sproutboat", "credentials.json"))).mode & 0o777).toBe(0o600);
+    expect((await stat(join(dir, "sproutboat", "profiles.json"))).mode & 0o777).toBe(0o600);
     expect((await stat(join(dir, "sproutboat"))).mode & 0o777).toBe(0o700);
   });
 
-  test("several teams per profile, the newest is the default, and the file carries a plain token", async () => {
+  test("several teams per profile, the newest is the default, and the plain-file fallback carries the token", async () => {
     await saveTeam("https://dash.test", "acme", team("acme"));
     await saveTeam("https://dash.test", "beta", team("beta"));
     const profile = await savedProfile("https://dash.test");
     expect(profile?.team).toBe("beta");
-    expect(profile?.token).toBe("sbk_beta");
+    expect(await savedToken("https://dash.test", "beta")).toBe("sbk_beta");
     expect(Object.keys(profile?.teams ?? {})).toEqual(["acme", "beta"]);
-    const raw = JSON.parse(await Bun.file(join(dir, "sproutboat", "credentials.json")).text());
-    expect(raw.version).toBe(1);
-    expect(raw.activeApiUrl).toBe("https://dash.test");
-    expect(raw.profiles["https://dash.test"]).toMatchObject({ team: "beta", token: "sbk_beta" });
+    const raw = JSON.parse(await Bun.file(join(dir, "sproutboat", "profiles.json")).text());
+    expect(raw.version).toBe(2);
+    expect(raw.activeProfile).toBe("default");
+    expect(raw.profiles.default).toMatchObject({ endpoint: "https://dash.test", team: "beta", store: "file" });
+    expect(raw.profiles.default.teams.beta).toMatchObject({ store: "file", token: "sbk_beta" });
+    expect(await Bun.file(join(dir, "sproutboat", "credentials.json")).exists()).toBe(false);
   });
 
   test("forgetting the default team promotes another; the last one removes the endpoint", async () => {
@@ -111,13 +123,12 @@ describe("credentials", () => {
         profiles: { "https://old.test": { token: "t" } },
       }),
     );
-    expect(await savedProfile("https://old.test")).toEqual({
+    expect(await savedProfile("https://old.test")).toMatchObject({
       apiUrl: "https://old.test",
-      token: "t",
       kind: undefined,
-      team: undefined,
       teams: {},
     });
+    expect(await savedToken("https://old.test")).toBe("t");
     await saveToken("https://old.test", "t2", "cloud");
     expect((await savedProfile("https://old.test"))?.kind).toBe("cloud");
   });
@@ -140,9 +151,9 @@ describe("credentials", () => {
           join(home, ".config", "sproutboat", "credentials.json"),
           JSON.stringify({ version: 1, profiles: { "https://old.test": { token: "old" } } }),
         );
-        expect((await savedProfile("https://old.test"))?.token).toBe("old");
+        expect(await savedToken("https://old.test")).toBe("old");
         await saveToken("https://new.test", "n");
-        expect((await stat(join(home, "Library", "Preferences", "sproutboat", "credentials.json"))).mode & 0o777).toBe(
+        expect((await stat(join(home, "Library", "Preferences", "sproutboat", "profiles.json"))).mode & 0o777).toBe(
           0o600,
         );
       } finally {
@@ -219,9 +230,10 @@ describe("device login", () => {
       expect(sleeps).toEqual([5000, 5000, 10000, 10000]);
       expect(opened).toEqual([`${cloud.url}/device?code=ABCD-EFGH&team=acme`]);
       expect(lines.join("\n")).toContain("ABCD-EFGH");
-      expect((await savedProfile(cloud.url))?.teams.acme?.token).toBe(FAKE_KEY);
+      expect(await savedToken(cloud.url, "acme")).toBe(FAKE_KEY);
       const start = cloud.calls.find((c) => c.path === "/v1/device/code")!;
-      expect(JSON.parse(start.body)).toEqual({ client_id: "sproutboat-cli", hostname: "testbox", os: "linux x64" });
+      expect(JSON.parse(start.body)).toMatchObject({ client_id: "sproutboat-cli", os: "linux x64" });
+      expect(JSON.parse(start.body).hostname).toMatch(/^testbox \(\d{4}-\d{2}-\d{2}, [a-z0-9]{4}\)$/);
     } finally {
       cloud.stop();
     }
@@ -341,30 +353,45 @@ describe("who and which team", () => {
     }
   });
 
-  test("one stored team is used; several need a choice", async () => {
+  test("one stored team is used; several use the saved default, else ask or fail", async () => {
     await saveTeam("https://x.test", "acme", team("acme"));
     const single = await resolveSession({ apiUrl: "https://x.test", io: fakeIo().io, env: {}, login });
     expect(single.slug).toBe("acme");
     await saveTeam("https://x.test", "beta", team("beta"));
+    // The newest login is the default team, so a non-interactive run uses it without asking.
+    expect((await resolveSession({ apiUrl: "https://x.test", io: fakeIo().io, env: {}, login })).slug).toBe("beta");
+    // Without a saved default, several teams fail non-interactively and ask in a terminal.
+    const file = join(dir, "sproutboat", "profiles.json");
+    const raw = JSON.parse(await readFile(file, "utf8"));
+    delete raw.profiles.default.team;
+    await writeFile(file, JSON.stringify(raw));
     await expect(resolveSession({ apiUrl: "https://x.test", io: fakeIo().io, env: {}, login })).rejects.toThrow(
       /account.*SPROUTBOAT_ACCOUNT/,
     );
     const asked: string[][] = [];
+    const lines: string[] = [];
     const picked = await resolveSession({
       apiUrl: "https://x.test",
-      io: fakeIo({ interactive: true, choose: async (_q, c) => (asked.push(c), c[1]!) }).io,
+      io: fakeIo({
+        interactive: true,
+        log: (line) => void lines.push(line),
+        choose: async (_q, c) => (asked.push(c), c[1]!),
+        confirm: async () => true,
+      }).io,
       env: {},
       login,
     });
     expect(asked).toEqual([["acme", "beta"]]);
     expect(picked.slug).toBe("beta");
+    expect(lines.join("\n")).toContain("✓ saved            default team beta");
+    expect((await savedProfile("https://x.test"))?.team).toBe("beta");
     expect(
       (await resolveSession({ apiUrl: "https://x.test", io: fakeIo().io, account: "acme", env: {}, login })).slug,
     ).toBe("acme");
     expect(
-      (await resolveSession({ apiUrl: "https://x.test", io: fakeIo().io, env: { SPROUTBOAT_ACCOUNT: "beta" }, login }))
+      (await resolveSession({ apiUrl: "https://x.test", io: fakeIo().io, env: { SPROUTBOAT_ACCOUNT: "acme" }, login }))
         .slug,
-    ).toBe("beta");
+    ).toBe("acme");
     await expect(
       resolveSession({ apiUrl: "https://x.test", io: fakeIo().io, account: "gamma", env: {}, login }),
     ).rejects.toThrow("login --account gamma");
@@ -390,12 +417,13 @@ describe("who and which team", () => {
     try {
       await saveTeam(cloud.url, "acme", team("acme", FAKE_KEY));
       const out = await cloudLogout(cloud.url);
-      expect(out).toEqual({
+      expect(out).toMatchObject({
         kind: "done",
         slug: "acme",
-        keyName: "CLI on testbox",
+        keyName: "CLI on testbox (older key, id ends 7f2a)",
         server: "revoked",
         remaining: [],
+        store: "file",
       });
       expect(cloud.revoked).toBe(true);
       expect(await savedProfile(cloud.url)).toBeUndefined();
@@ -697,6 +725,7 @@ describe("the CLI end to end", () => {
         ...process.env,
         SPROUTBOAT_CONFIG_DIR: dir,
         SPROUTBOAT_NO_UPDATE_CHECK: "1",
+        SPROUTBOAT_INSECURE_STORAGE: "1",
         SPROUTBOAT_API_TOKEN: "",
         SPROUTBOAT_TOKEN: "",
         ...env,
@@ -740,7 +769,7 @@ describe("the CLI end to end", () => {
       expect(who.code).toBe(0);
       expect(who.stdout).toContain("acme");
       expect(who.stdout).toContain("✓ acme (Acme Inc)  CLI on testbox");
-      expect(who.stdout).toContain("source    SPROUTBOAT_API_TOKEN (the stored login is not used)");
+      expect(who.stdout).toContain("store     environment (SPROUTBOAT_API_TOKEN; the stored login is not used)");
     } finally {
       cloud.stop();
     }
@@ -1065,9 +1094,10 @@ describe("the CLI end to end", () => {
       expect(loggedIn.stdout).toContain("✓ logged in        acme");
       expect(loggedIn.stdout + loggedIn.stderr).not.toContain(FAKE_KEY);
       const who = await run(["whoami"], env);
-      expect(who.stdout).toContain("✓ acme (Acme Inc)  developer · CLI on testbox");
+      expect(who.stdout).toContain("✓ acme (Acme Inc)  developer · CLI on testbox (older key, id ends 7f2a)");
+      expect(who.stdout).toContain("store     plain file at ");
       const out = await run(["logout"], env);
-      expect(out.stdout).toContain("✓ revoked          CLI on testbox on the server");
+      expect(out.stdout).toContain("✓ revoked          CLI on testbox (older key, id ends 7f2a) on the server");
       expect(out.stdout).toContain("✓ logged out       acme");
       expect(cloud.revoked).toBe(true);
       expect((await run(["whoami"], env)).code).toBe(1);

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { FAKE_KEY, startFakeCloud } from "./cloud-fake";
 import { formatFailure, refusedEnvKey, refusedKey } from "./failure";
 import { formatWhoami, type WhoamiTeam } from "./whoami-output";
+import { profileFixture } from "./test-store";
 
 const MAIN = join(import.meta.dir, "main.ts");
 const SIDE_KEY = "sbk_sidekey0123456789";
@@ -38,24 +39,13 @@ async function scratch(seed?: {
         id: `org_${slug}`,
         name: slug === "side" ? "Side Project" : "Acme Inc",
         role: team.role ?? "developer",
-        keyId: `key_${slug}`,
+        keyId: `key_${slug}7f2a`,
         keyName: team.keyName ?? `CLI on ${slug}`,
       };
     const defaultSlug = seed.defaultTeam ?? Object.keys(seed.teams)[0]!;
     await writeFile(
-      join(configDir, "sproutboat", "credentials.json"),
-      JSON.stringify({
-        version: 1,
-        activeApiUrl: seed.apiUrl,
-        profiles: {
-          [seed.apiUrl]: {
-            token: seed.teams[defaultSlug]!.token,
-            kind: "cloud",
-            team: defaultSlug,
-            teams,
-          },
-        },
-      }),
+      join(configDir, "sproutboat", "profiles.json"),
+      JSON.stringify(profileFixture(seed.apiUrl, teams, { defaultTeam: defaultSlug })),
     );
   }
   return { configDir, project };
@@ -75,6 +65,7 @@ function cliEnv(configDir: string, extra: Record<string, string> = {}) {
     ...env,
     SPROUTBOAT_CONFIG_DIR: configDir,
     SPROUTBOAT_NO_UPDATE_CHECK: "1",
+    SPROUTBOAT_INSECURE_STORAGE: "1",
     CI: "",
     NO_COLOR: "1",
     ...extra,
@@ -302,7 +293,7 @@ describe("whoami end to end", () => {
       const run = await piped(configDir, project, ["whoami"]);
       expect(run).toEqual({
         code: 0,
-        stdout: `${header(cloud.url)}✓ acme (Acme Inc)  developer · CLI on testbox\n  email     robin@example.test\n`,
+        stdout: `${header(cloud.url)}✓ acme (Acme Inc)  developer · CLI on testbox (older key, id ends 7f2a)\n  email     robin@example.test\n  store     plain file at ${join(configDir, "sproutboat", "profiles.json")}\n`,
         stderr: "",
       });
       const terminal = await onTerminal(configDir, project, ["whoami"]);
@@ -321,7 +312,9 @@ describe("whoami end to end", () => {
       });
       const terminal = await onTerminal(configDir, project, ["whoami"], { NO_COLOR: "" });
       expect(terminal.code).toBe(0);
-      expect(terminal.out).toContain("\x1b[92m✓\x1b[0m acme (Acme Inc)  \x1b[2mdeveloper · CLI on testbox\x1b[0m");
+      expect(terminal.out).toContain(
+        "\x1b[92m✓\x1b[0m acme (Acme Inc)  \x1b[2mdeveloper · CLI on testbox (older key, id ends 7f2a)\x1b[0m",
+      );
       expect(terminal.out).toContain("  email     \x1b[2mrobin@example.test\x1b[0m");
       expect(terminal.out).not.toContain("\x1b[31m");
     } finally {
@@ -347,9 +340,10 @@ describe("whoami end to end", () => {
         code: 0,
         stdout: [
           header(cloud.url) +
-            "✓ acme (Acme Inc)      developer · CLI on testbox\n✓ side (Side Project)  admin · CLI on side",
+            "✓ acme (Acme Inc)      developer · CLI on testbox (older key, id ends 7f2a)\n✓ side (Side Project)  admin · CLI on side (older key, id ends 7f2a)",
           "  default   acme",
           "  email     robin@example.test",
+          `  store     plain file at ${join(configDir, "sproutboat", "profiles.json")}`,
           "",
         ].join("\n"),
         stderr: "",
@@ -375,9 +369,10 @@ describe("whoami end to end", () => {
       expect(run).toEqual({
         code: 1,
         stdout: [
-          header(cloud.url) + "✓ acme (Acme Inc)      developer · CLI on testbox",
+          header(cloud.url) + "✓ acme (Acme Inc)      developer · CLI on testbox (older key, id ends 7f2a)",
           "  default   acme",
           "  email     robin@example.test",
+          `  store     plain file at ${join(configDir, "sproutboat", "profiles.json")}`,
           "",
         ].join("\n"),
         stderr:
@@ -402,7 +397,7 @@ describe("whoami end to end", () => {
       const run = await piped(configDir, project, ["whoami"]);
       expect(run).toEqual({
         code: 1,
-        stdout: `${header(cloud.url)}  default   acme\n`,
+        stdout: `${header(cloud.url)}  default   acme\n  store     plain file at ${join(configDir, "sproutboat", "profiles.json")}\n`,
         stderr: [
           "✗ acme (Acme Inc)      key refused: it was revoked or has expired",
           "  next: sproutboat login --account acme",
@@ -455,7 +450,7 @@ describe("whoami end to end", () => {
           `endpoint  ${cloud.url}  (SPROUTBOAT_API_URL)`,
           "✓ acme (Acme Inc)  CLI on testbox",
           "  email     robin@example.test",
-          "  source    SPROUTBOAT_API_TOKEN (the stored login is not used)",
+          "  store     environment (SPROUTBOAT_API_TOKEN; the stored login is not used)",
           "",
         ].join("\n"),
         stderr: "",
@@ -504,7 +499,7 @@ describe("whoami end to end", () => {
     const run = await piped(configDir, project, ["whoami"]);
     expect(run).toEqual({
       code: 1,
-      stdout: header(url),
+      stdout: `${header(url)}  store     plain file at ${join(configDir, "sproutboat", "profiles.json")}\n`,
       stderr: "! acme (Acme Inc)  could not check the key: the Cloud was unreachable\n",
     });
   });

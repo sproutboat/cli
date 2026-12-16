@@ -47,13 +47,48 @@ beforeAll(async () => {
     join(project, "sproutboat.jsonc"),
     '{ "name": "site-one", "main": "src/index.js", "compatibility_date": "2026-09-28" }\n',
   );
-  // What 0.53 wrote: A is the active endpoint, B is also stored.
+  const bobProfile = `127.0.0.1-${new URL(B).port}`;
   await writeFile(
-    join(configDir, "sproutboat", "credentials.json"),
+    join(configDir, "sproutboat", "profiles.json"),
     JSON.stringify({
-      version: 1,
-      activeApiUrl: A,
-      profiles: { [A]: { token: "alice-token", kind: "cloud" }, [B]: { token: "bob-token", kind: "cloud" } },
+      version: 2,
+      activeProfile: "default",
+      profiles: {
+        default: {
+          endpoint: A,
+          kind: "cloud",
+          team: "alice",
+          store: "file",
+          teams: {
+            alice: {
+              id: "org_1",
+              name: "alice",
+              role: "",
+              keyId: "key_7f2a",
+              keyName: "CLI",
+              store: "file",
+              token: "alice-token",
+            },
+          },
+        },
+        [bobProfile]: {
+          endpoint: B,
+          kind: "cloud",
+          team: "bob",
+          store: "file",
+          teams: {
+            bob: {
+              id: "org_1",
+              name: "bob",
+              role: "",
+              keyId: "key_7f2a",
+              keyName: "CLI",
+              store: "file",
+              token: "bob-token",
+            },
+          },
+        },
+      },
     }),
   );
 });
@@ -72,7 +107,14 @@ async function cli(args: string[], env: Record<string, string> = {}, cwd = join(
     delete base[name];
   const child = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), ...args], {
     cwd,
-    env: { ...base, NO_COLOR: "1", SPROUTBOAT_NO_UPDATE_CHECK: "1", SPROUTBOAT_CONFIG_DIR: configDir, ...env },
+    env: {
+      ...base,
+      NO_COLOR: "1",
+      SPROUTBOAT_NO_UPDATE_CHECK: "1",
+      SPROUTBOAT_INSECURE_STORAGE: "1",
+      SPROUTBOAT_CONFIG_DIR: configDir,
+      ...env,
+    },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -155,12 +197,12 @@ test("login --profile makes a new profile and leaves the default alone", async (
   const result = await cli(["login", "--profile", "ci", "--api-url", B, "--token", "bob-token"]);
   expect(result.code).toBe(0);
   expect(result.stdout).toContain(`saved the key for bob on ${B}`);
-  const file = JSON.parse(await readFile(join(configDir, "sproutboat", "credentials.json"), "utf8"));
-  expect(file.version).toBe(1);
-  expect(file.activeApiUrl).toBe(A);
   const names = JSON.parse(await readFile(join(configDir, "sproutboat", "profiles.json"), "utf8"));
+  expect(names.version).toBe(2);
   expect(names.activeProfile).toBe("default");
   expect(names.profiles.ci.endpoint).toBe(B);
+  expect(names.profiles.default.endpoint).toBe(A);
+  expect(await Bun.file(join(configDir, "sproutboat", "credentials.json")).exists()).toBe(false);
   expect((await cli(["whoami", "--profile", "ci"])).stdout).toContain("✓ bob  CLI");
   const out = await cli(["logout", "--profile", "ci"]);
   expect(out.stdout).toContain("✓ logged out       bob");

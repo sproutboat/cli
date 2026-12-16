@@ -90,12 +90,19 @@ not pinned to anything, so keep it for `init`, `login` and `whoami`:
 npm i -g sproutboat       # then: sproutboat init, sproutboat whoami, ...
 ```
 
-`login` is one-time. It writes the credential to `credentials.json` in the user
-config directory (mode 0600), keyed by API URL, so you can hold logins for
-several instances at once. Profile names and the default profile are in `profiles.json` beside it;
-`credentials.json` keeps the format older CLIs read, so projects pinned to an older version keep working. The directory follows Wrangler: `SPROUTBOAT_CONFIG_DIR`
+`login` is one-time. It stores the key in the OS keychain by default (`Bun.secrets`, service
+`sproutboat-cli`, one item per endpoint host and team, like `gh auth login`). The one metadata
+file `profiles.json` in the user config directory (mode 0600) keeps profile names, endpoints,
+teams, roles, key ids, key names and dates, never a key. When no keychain is available (Linux
+servers without a secret service, containers, some CI images) the key is written in plain text
+into `profiles.json` with a warning that says so and where the file is; `login --insecure-storage`
+forces that on purpose. Logins saved by older CLIs in `credentials.json` and `profiles.json` are
+moved on the first command that needs a login: each key is checked with the Cloud, refused keys
+are dropped, and the old files are deleted without a backup, so older CLI versions pinned in a
+project no longer see the login afterward. `SPROUTBOAT_API_TOKEN` in CI is unaffected. The directory follows Wrangler: `SPROUTBOAT_CONFIG_DIR`
 or `XDG_CONFIG_HOME` if set, else `~/Library/Preferences/sproutboat` on macOS and
-`~/.config/sproutboat` elsewhere (the old macOS place is still read).
+`~/.config/sproutboat` elsewhere (the old macOS place is still read). `whoami` shows where each
+key lives and `profile list` shows each profile's teams and store.
 
 ### Sproutboat Cloud
 
@@ -111,9 +118,11 @@ sproutboat logout          # deletes the key on the server, then the local copy
 
 Open the link on any device where you are signed in, pick the team, check the
 machine name and Approve. That mints an account API key named
-`CLI on <hostname>` for that team, with your role capped at Developer. It shows
+`CLI on <hostname> (<YYYY-MM-DD>, <4 chars>)` for that team, with your role capped at Developer. It shows
 up under Settings, API keys, where you can revoke it. `--account <team>`
-preselects the team on the approval page.
+preselects the team on the approval page. `sproutboat profile team <slug>` saves
+a default team for a profile, and a terminal command with several stored teams
+asks once whether to save the team you pick.
 
 - **Which target.** Like Wrangler, there is one target, chosen by your
   credentials: the endpoint you are logged in to (`--api-url`, then

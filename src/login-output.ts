@@ -69,14 +69,14 @@ export function formatLoginApproved(
 
 /** The lines after the device flow saved the key: saved, key, logged in, and the next command. */
 export function formatLoginComplete(
-  input: { slug: string; keyName: string; nextAccount?: string },
+  input: { slug: string; keyName: string; nextAccount?: string; savedValue?: string },
   style: { color: boolean },
 ): LoginLine[] {
   const lines: LoginLine[] = [
     {
       stream: "out",
       text: formatStep(
-        { mark: "ok", step: "saved", value: `the key for ${input.slug}` },
+        { mark: "ok", step: "saved", value: input.savedValue ?? `the key for ${input.slug}` },
         { verbosity: "normal", ...style },
       ),
     },
@@ -108,6 +108,8 @@ export type LogoutView = {
   server: "revoked" | "already-gone" | "unreachable";
   remaining: readonly string[];
   envToken?: boolean;
+  /** Where the local key was removed from: `the key from the macOS keychain`, `the key from the plain file`. */
+  removedFrom?: string;
 };
 
 /** The logout steps: revoked on the server (or the unreachable warning), removed here, logged out, and the rest. */
@@ -138,7 +140,7 @@ export function formatLogout(view: LogoutView, style: { color: boolean }): Login
   lines.push({
     stream: "out",
     text: formatStep(
-      { mark: "ok", step: "removed", value: "the key from this machine" },
+      { mark: "ok", step: "removed", value: view.removedFrom ?? "the key from this machine" },
       { verbosity: "normal", ...style },
     ),
   });

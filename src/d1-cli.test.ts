@@ -600,19 +600,40 @@ describe("global flags", () => {
     const elsewhere = mkdtempSync(join(tmpdir(), "sb-d1-elsewhere-"));
     roots.push(elsewhere);
     // The default login is a place nothing listens on; the named profile is the fake Cloud.
+    const name = `127.0.0.1-${new URL(cloud.url).port}`;
     writeFileSync(
-      join(config, "sproutboat", "credentials.json"),
+      join(config, "sproutboat", "profiles.json"),
       JSON.stringify({
-        version: 1,
-        activeApiUrl: "http://127.0.0.1:9",
+        version: 2,
+        activeProfile: "default",
         profiles: {
-          "http://127.0.0.1:9": { token: "nobody", kind: "community" },
-          [cloud.url]: { token: FAKE_KEY, kind: "cloud" },
+          default: { endpoint: "http://127.0.0.1:9", store: "file", teams: {}, token: "nobody" },
+          [name]: {
+            endpoint: cloud.url,
+            kind: "cloud",
+            team: "acme",
+            store: "file",
+            teams: {
+              acme: {
+                id: "org_acme",
+                name: "Acme Inc",
+                role: "developer",
+                keyId: "key_7f2a",
+                keyName: "CLI on macbook-air.local (2026-12-15, 4k7f)",
+                store: "file",
+                token: FAKE_KEY,
+              },
+            },
+          },
         },
       }),
     );
-    const env = { SPROUTBOAT_CONFIG_DIR: config, SPROUTBOAT_API_URL: "", SPROUTBOAT_PROFILE: "" };
-    const name = `127.0.0.1-${new URL(cloud.url).port}`;
+    const env = {
+      SPROUTBOAT_CONFIG_DIR: config,
+      SPROUTBOAT_API_URL: "",
+      SPROUTBOAT_PROFILE: "",
+      SPROUTBOAT_INSECURE_STORAGE: "1",
+    };
     try {
       const query = ["--remote", "--command", "SELECT 1 AS one"];
       for (const args of [
