@@ -49,7 +49,7 @@
   "scripts": {
     "prepare": "lefthook install || true",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint .",
+    "lint": "oxlint --disable-nested-config .",
     "check:comments": "bun scripts/check-comment-only.ts",
     "examples": "bun examples/smoke.ts",
     "examples:types": "bun examples/typecheck.ts",
