@@ -22,7 +22,7 @@ import { BEARSSL_VERSION } from "./bearssl";
 import {
   cachedPorfforA21Root,
   CURRENT_ALPHA,
-  PORFFOR_A26_COMMIT,
+  PORFFOR_A28_COMMIT,
   porfforA21Version,
   standaloneChannel,
   type StandaloneChannel,
@@ -744,7 +744,7 @@ function uwsCommit(): string {
 
 /** Compact provenance string for the artifact manifest. */
 export function toolchainStamp(): string {
-  return `zig-musl/${ZIG_VERSION}+porffor/${PORFFOR_A26_COMMIT}+uws/${uwsCommit()}`;
+  return `zig-musl/${ZIG_VERSION}+porffor/${PORFFOR_A28_COMMIT}+uws/${uwsCommit()}`;
 }
 
 /**
