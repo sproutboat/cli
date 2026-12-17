@@ -66,11 +66,11 @@ export {
 } from "@sproutboat/runtime";
 
 /**
- * The Porffor channel a native compile uses: `alpha-26`, the toolchain's one alpha (the patched tree the
+ * The Porffor channel a native compile uses: `alpha-28`, the toolchain's one alpha (the patched tree the
  * toolchain ships, composed in sproutd's worker shape and served by the toolchain's vendored uWebSockets shim
  * over its flat native-fetch bridge; sproutd-alpha22-standalone-port.md). The toolchain's `standaloneChannel()`
- * decides, so the CLI and the runtime's native tests agree. `SPROUTBOAT_PORFFOR_CHANNEL` may name `alpha-26`;
- * alpha 19 and 21 to 25 are errors that say they are no longer supported.
+ * decides, so the CLI and the runtime's native tests agree. `SPROUTBOAT_PORFFOR_CHANNEL` may name `alpha-28`;
+ * alpha 19 and 21 to 27 are errors that say they are no longer supported.
  */
 export type PorfforChannel = StandaloneChannel;
 export function porfforChannel(): PorfforChannel {

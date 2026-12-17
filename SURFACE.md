@@ -72,7 +72,7 @@ usage: sproutboat <init [name] [--template <name>] [--list-templates] [--git | -
 | `CC` | C compiler for a host build (default `cc` if present, else the pinned Zig cross-compiler targeting this host, downloaded on first use). |
 | `CXX` | C++ compiler for a host build's native-fetch link step (default `c++` if present, else the pinned Zig cross-compiler targeting this host, downloaded on first use). |
 | `AR` | Archiver used to assemble uSockets.a for a host build (default `ar` if present, else Zig's). |
-| `SPROUTBOAT_PORFFOR_CHANNEL` | Porffor channel for standalone builds: `alpha-26` (the default, and the only one). `alpha-19`, `alpha-21`, `alpha-22`, `alpha-23`, `alpha-24` and `alpha-25` are errors that say they are no longer supported. |
+| `SPROUTBOAT_PORFFOR_CHANNEL` | Porffor channel for standalone builds: `alpha-28` (the default, and the only one). `alpha-19`, `alpha-21`, `alpha-22`, `alpha-23`, `alpha-24`, `alpha-25`, `alpha-26` and `alpha-27` are errors that say they are no longer supported. |
 | `SPROUTBOAT_RELEASE` | Same as `build --standalone --release`: link with LTO. Any value but empty, `0` or `false` turns it on. |
 | `SPROUTBOAT_FLTO` | Overrides link-time optimization on alpha 22 builds: `1` turns it on, `0` turns it off. |
 | `SPROUTBOAT_TOOLCHAIN_CACHE` | Managed Porffor and compiler cache root (default ~/.cache/sproutboat). |
@@ -104,7 +104,7 @@ usage: sproutboat <init [name] [--template <name>] [--list-templates] [--git | -
 | | |
 | --- | --- |
 | Zig | `0.16.0` (`zig cc -target x86_64-linux-musl`, static) |
-| Provenance stamp | `zig-musl/0.16.0+porffor/8037e56+uws/360c276d` |
+| Provenance stamp | `zig-musl/0.16.0+porffor/728a70c+uws/360c276d` |
 | Artifact schema | `2` |
 | Runtime | `native-fetch` |
 | Capability profile | `http-sync-v0` |

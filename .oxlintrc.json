@@ -11,6 +11,7 @@
     ".cursor/**",
     ".gemini/**",
     ".opencode/**",
+    ".sproutboat-packages/**",
     ".pi/**",
     ".roo/**",
     ".windsurf/**",
