@@ -32,5 +32,5 @@ test("alpha 19 and 21 to 27 are errors that say they are no longer supported", (
 });
 
 test("the recorded Porffor version names the channel's release", () => {
-  expect(porfforVersion("alpha-28")).toStartWith("alpha-26 (");
+  expect(porfforVersion("alpha-28")).toStartWith("alpha-28 (");
 });

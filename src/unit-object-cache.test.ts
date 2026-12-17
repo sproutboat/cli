@@ -60,7 +60,7 @@ native(
       const edited = await build(literal("two"));
       expect(edited.compileCache).toBe("miss");
       const afterLiteral = await mtimes();
-      expect(changed(objects, afterLiteral).filter((name) => name.startsWith("porf__main"))).toHaveLength(1);
+      expect(changed(objects, afterLiteral).filter((name) => name.startsWith("porf_main"))).toHaveLength(1);
       // the unit holding the 7 MB prelude is untouched, which is the expensive one to recompile
       expect(changed(objects, afterLiteral).some((name) => name.startsWith("shared-prelude"))).toBe(false);
       expect(changed(objects, afterLiteral).length).toBeLessThanOrEqual(2);
@@ -71,7 +71,7 @@ native(
       );
       const afterLogic = await mtimes();
       const logicChanged = changed(afterLiteral, afterLogic);
-      expect(logicChanged.some((name) => name.startsWith("porf__main"))).toBe(true);
+      expect(logicChanged.some((name) => name.startsWith("porf_main"))).toBe(true);
       expect(logicChanged.length).toBeLessThan(Object.keys(afterLogic).length);
     } finally {
       await rm(projectDir, { recursive: true, force: true });
