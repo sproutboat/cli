@@ -8,7 +8,8 @@
 //   GET  /quote, /egress              outbound fetch and its refusal of private addresses
 //   GET  /peer                        service binding
 //   GET  /hash                        crypto.subtle digest and HMAC vectors, and crypto.scryptVerify
-//   GET  /throttle                    rate-limiter binding
+//   GET  /throttle                    rate-limiter binding, and its result as a promise
+//   GET  /cache                       the Cache API, and every method's promise
 //   GET  /async                       a promise-returning handler, handed back untouched
 //   GET  /admin/stats                 secret gate, and one number per binding
 //   scheduled(), queue()              cron heartbeat, queue consumer
@@ -180,14 +181,40 @@ async function route(request, env) {
 
   if (path === "/hash") return json(await hashVectors());
 
-  // GET /throttle -> the rate-limiter binding: 3 a minute per key, and resetAt (epoch ms) for a Retry-After
+  // GET /throttle -> the rate-limiter binding: 3 a minute per key, and resetAt (epoch ms) for a Retry-After.
+  // `promise` reports whether limit() answered with a promise, which is what workerd does.
   if (path === "/throttle") {
-    const { success, resetAt } = await env.THROTTLE.limit({ key: "demo:" + (url.searchParams.get("key") || "test") });
+    const pending = env.THROTTLE.limit({ key: "demo:" + (url.searchParams.get("key") || "test") });
+    const promise = pending instanceof Promise;
+    const { success, resetAt } = await pending;
     if (!success) {
       const retry = Math.max(1, Math.ceil((resetAt - Date.now()) / 1000));
-      return Response.json({ success, resetAt }, { status: 429, headers: { "retry-after": String(retry) } });
+      return Response.json({ success, resetAt, promise }, { status: 429, headers: { "retry-after": String(retry) } });
     }
-    return json({ success, resetAt });
+    return json({ success, resetAt, promise });
+  }
+
+  // GET /cache -> the Cache API: open, a miss, a put, a hit and a delete, plus whether each answered with a promise.
+  // workerd's answer is a promise, and a caller's Promise.all or .then() depends on that, not just on await working.
+  if (path === "/cache") {
+    const key = "https://conformance.test/cache/" + (url.searchParams.get("key") || "one");
+    const opened = caches.open("conformance");
+    const miss = caches.default.match(key);
+    const put = caches.default.put(key, new Response("cached", { headers: { "cache-control": "max-age=600" } }));
+    await put;
+    const hit = caches.default.match(key);
+    const removed = caches.default.delete(key);
+    const cache = await opened;
+    const stored = await hit;
+    const promised = (call) => call instanceof Promise;
+    return json({
+      promised: promised(opened) && promised(miss) && promised(put) && promised(hit) && promised(removed),
+      same: cache === (await caches.open("conformance")),
+      miss: (await miss) === undefined,
+      body: stored === undefined ? null : await stored.text(),
+      removed: (await removed) === true,
+      gone: (await caches.default.match(key)) === undefined,
+    });
   }
 
   // GET /quote -> outbound fetch to env.QUOTE_URL

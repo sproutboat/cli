@@ -7,7 +7,7 @@ The binding conformance fixture. It is **not an example**: nothing here is writt
 ```
 src/index.js                    the worker: root routes, a ViewCounter Durable Object, scheduled() and queue()
 public/                         index.html (the page and SPA fallback) and binary-fixture.bin (every byte value once)
-conformance.ts                  the checks, driven over HTTP: 34 on the broker, 37 on a standalone binary
+conformance.ts                  the checks, driven over HTTP: 38 on the broker, 41 on a standalone binary
 harness.ts                      broker backend: host sprout + in-process broker + a stub upstream
 harness-standalone.ts           one binary with the bindings compiled in (the same checks)
 sproutboat.jsonc                every binding, with the service binding
@@ -40,7 +40,8 @@ bun run conformance:standalone   # one standalone binary
 | Analytics Engine | `/admin/stats` | `query()` reports the data points written |
 | Service binding | `GET /peer` | `env.PEER.fetch()` reaches another deployment (broker only) |
 | Crypto | `GET /hash` | SHA-256 and HMAC vectors, repeated HMAC over raw digest bytes (h1-regression), `crypto.scryptVerify` (#153) |
-| Rate limiting | `GET /throttle` | 3 then a refusal, `resetAt` within one period |
+| Rate limiting | `GET /throttle` | 3 then a refusal, `resetAt` within one period, and a promise back |
+| Cache API | `GET /cache` | `open`, a miss, a put, a hit and a delete, each a promise, and one instance per cache name |
 | Async handlers | `GET /async` | a promise-returning handler is handed back untouched |
 
 ## Adding to it
