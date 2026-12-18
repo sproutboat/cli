@@ -20,20 +20,23 @@ A comment-only change is checked with `bun run check:comments` (necessary, not s
 
 ## Tooling
 
-Pinned once here, so a bump is one decision (sproutboat/cloud#327). cli, cloud, packages and ikada use the same oxlint and
-`@oxlint/plugins`. They are exact versions in `package.json`, and CI installs from the lockfile.
+Pinned once here, so a bump is one decision (sproutboat/cloud#327). CI pins Bun 1.5.0; cli, cloud, packages and ikada
+share `@oxlint/plugins` for the custom JS plugin rules loaded by `bun lint`. Exact versions live in `package.json`, and
+CI installs from the lockfile.
 
 | Tool | Pin |
 | --- | --- |
-| oxlint, `@oxlint/plugins` | 1.97.0 |
+| Bun | 1.5.0 |
+| `@oxlint/plugins` | 1.97.0 |
 | TypeScript | 7.0.2 |
-| lefthook | 2.1.14 (pre-commit: oxfmt on staged files, then whole-tree `oxlint`) |
-| oxfmt | 0.70.0 |
+| lefthook | 2.1.14 (pre-commit: `bun fmt --staged`, then whole-tree `bun lint`) |
 
-`oxlint` runs oxlint's default rules (the correctness category) as errors, with unused disable directives reported. No
-preset, no off-list, no baseline. A genuine false positive gets an inline `oxlint-disable-next-line <rule> -- <reason>`.
-The anti-slop rules (`tools/oxlint/anti-slop`, see its `PROVENANCE.md`) are all on at error. Type-aware rules
-(`oxlint-tsgolint`) come later, one rule at a time once the tree is at zero for it.
+`bun lint` reads `.oxlintrc.json`, runs the correctness rules as errors with unused disable directives reported, and
+loads the anti-slop and sproutboat JS plugins. No preset, no off-list, no baseline. A genuine false positive gets an
+inline `oxlint-disable-next-line <rule> -- <reason>`. `bun fmt` reads `.oxfmtrc.json`. The anti-slop rules
+(`tools/oxlint/anti-slop`, see its `PROVENANCE.md`) are all on at error. Type-aware rules come later, one rule at a
+time once the tree is at zero for it. `bun run typecheck` still runs `tsc --noEmit` until the published
+`@sproutboat/toolchain` package drops unused `@ts-expect-error` comments that `bun check` reports.
 
 ## Before claiming something works
 

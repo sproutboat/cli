@@ -9,14 +9,14 @@ pre-commit:
     # This glob must stay a superset of what `bun run fmt` would rewrite, or a
     # file gets formatted by the tree-wide run and never by the hook, and the
     # tree drifts with nothing to catch it — .mjs was in exactly that hole.
-    # oxfmt also rewrites .md, .yml/.yaml and .css; .oxfmtrc.json's
+    # bun fmt also rewrites .md, .yml/.yaml and .css; .oxfmtrc.json's
     # ignorePatterns turns all three off, so this stays the JS/TS/JSON family.
     # Widen both together or not at all.
     format:
       glob: "*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,json,jsonc}"
-      run: bunx oxfmt --write {staged_files}
+      run: bun fmt --no-script --staged
       stage_fixed: true
-    # Whole-tree, not staged-file-scoped: oxlint is ~100ms here, and a lint
+    # Whole-tree, not staged-file-scoped: bun lint is fast here, and a lint
     # issue anywhere should block every commit, not just ones that happen to
     # touch the file it's in.
     lint:

@@ -111,7 +111,7 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -157,7 +157,7 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -209,7 +209,7 @@ jobs:
           sparse-checkout: tools
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - uses: actions/download-artifact@v4
         with:
           pattern: cli-*
@@ -256,7 +256,7 @@ jobs:
           sparse-checkout: tools
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -294,7 +294,7 @@ jobs:
           sparse-checkout: tools
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -320,7 +320,7 @@ jobs:
           sparse-checkout: tools
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - name: npm serves the platform packages and @sproutboat/dev
         shell: bash
         env:
@@ -352,7 +352,7 @@ jobs:
           sparse-checkout: tools
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -375,7 +375,7 @@ jobs:
           sparse-checkout: tools
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - name: npm serves sproutboat
         shell: bash
         env:
