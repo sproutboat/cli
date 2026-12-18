@@ -31,7 +31,7 @@ import {
 import { emitLog } from "./log";
 import { LINUX_TARGETS, type LinuxTarget } from "./targets";
 
-export const ZIG_VERSION = "0.16.0";
+export const ZIG_VERSION = "0.17.1";
 /** The CLI's sqlite.ts builds this version; it lives here so the toolchain report needs no CLI module. */
 export const SQLITE_VERSION = "3.50.4";
 
@@ -41,10 +41,10 @@ export type ZigPlatform = "x86_64-linux" | "aarch64-linux" | "x86_64-macos" | "a
 // sha256 of the official ziglang.org tarballs for ZIG_VERSION, keyed by
 // `<arch>-<os>` (the download naming). Bump alongside ZIG_VERSION.
 const ZIG_SHA256 = {
-  "x86_64-linux": "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00",
-  "aarch64-linux": "ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17",
-  "x86_64-macos": "0387557ed1877bc6a2e1802c8391953baddba76081876301c522f52977b52ba7",
-  "aarch64-macos": "b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489",
+  "x86_64-linux": "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a",
+  "aarch64-linux": "a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795",
+  "x86_64-macos": "9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7",
+  "aarch64-macos": "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d",
 } satisfies Record<ZigPlatform, string>;
 
 // The Porffor identity is the toolchain package's pin (one alpha at a time). PORFFOR_VERSION overrides.

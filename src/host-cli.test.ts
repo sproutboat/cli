@@ -375,7 +375,7 @@ describe("the commands, as a user runs them", () => {
     const cached = join(root, "cache", "sproutd-kit", "compile-2026.12.22");
     const zig = join(
       cached,
-      `zig-${arch() === "arm64" ? "aarch64" : "x86_64"}-${platform() === "darwin" ? "macos" : "linux"}-0.16.0`,
+      `zig-${arch() === "arm64" ? "aarch64" : "x86_64"}-${platform() === "darwin" ? "macos" : "linux"}-0.17.1`,
     );
     mkdirSync(zig, { recursive: true });
     writeFileSync(join(zig, ".complete"), "");

@@ -40,7 +40,7 @@ export class DevEngineError extends Error {
 
 const COMPILER_FIX = "Install a C compiler (macOS: `xcode-select --install`; Linux: `apt install build-essential`).";
 const DOWNLOAD_FIX =
-  "Check the network and run again, or install a C compiler, or set SPROUTBOAT_ZIG to a Zig 0.16.0 binary.";
+  "Check the network and run again, or install a C compiler, or set SPROUTBOAT_ZIG to a Zig 0.17.1 binary.";
 
 /** A toolchain failure becomes `DevEngineUnavailable` with the fix; anything else in the Worker's own build is a `DevBuildError`. */
 export function classifyBuildError(error: Error, stage: "compile" | "start"): Error {

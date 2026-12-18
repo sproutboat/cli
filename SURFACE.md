@@ -103,8 +103,8 @@ usage: sproutboat <init [name] [--template <name>] [--list-templates] [--git | -
 
 | | |
 | --- | --- |
-| Zig | `0.16.0` (`zig cc -target x86_64-linux-musl`, static) |
-| Provenance stamp | `zig-musl/0.16.0+porffor/728a70c+uws/360c276d` |
+| Zig | `0.17.1` (`zig cc -target x86_64-linux-musl`, static) |
+| Provenance stamp | `zig-musl/0.17.1+porffor/728a70c+uws/360c276d` |
 | Artifact schema | `2` |
 | Runtime | `native-fetch` |
 | Capability profile | `http-sync-v0` |

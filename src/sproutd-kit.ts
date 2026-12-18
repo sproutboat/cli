@@ -72,7 +72,7 @@ export function kitZigHint(
   const host = hostZigPlatform();
   return [
     "Zig (about 55 MB to download) is not in the cache and the kit could not fetch it: retry with a network connection,",
-    `put zig-${host}-0.16.0.tar.xz at ~/.cache/sproutboat/zig-archive-0.16.0-${host}.tar.xz, or set SPROUTD_ZIG to a Zig 0.16.0 binary`,
+    `put zig-${host}-0.17.1.tar.xz at ~/.cache/sproutboat/zig-archive-0.17.1-${host}.tar.xz, or set SPROUTD_ZIG to a Zig 0.17.1 binary`,
   ].join(" ");
 }
 
