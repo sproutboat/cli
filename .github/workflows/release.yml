@@ -89,7 +89,7 @@ jobs:
             fs.writeFileSync("release-notes.md", `${body}\n\n${footer}\n`);
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\ndev_version=${dev.version}\npublish=${process.env.PUBLISH}\n`);
           '
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-notes
           path: release-notes.md
@@ -171,7 +171,7 @@ jobs:
           cat "$RUNNER_TEMP/sprout.log"
           exit 1
       # The package as npm will get it: publish-platform downloads this directory and publishes it unchanged.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: cli-${{ matrix.dir }}
           path: platform-packages/${{ matrix.dir }}
@@ -196,7 +196,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.5.0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: cli-*
           path: artifacts
@@ -216,7 +216,7 @@ jobs:
           done
           cat SHA256SUMS
           { echo '### SHA256SUMS'; echo '```'; cat SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-checksums
           path: SHA256SUMS
@@ -248,7 +248,7 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
       - run: npm install -g npm@latest # Trusted Publishing needs npm >= 11.5.1
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: cli-${{ matrix.dir }}
           path: platform-packages/${{ matrix.dir }}
@@ -382,10 +382,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-notes
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-checksums
       - name: notes and checksums
@@ -479,7 +479,7 @@ jobs:
     continue-on-error: true
     timeout-minutes: 10
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: cli-darwin-arm64
           path: cli
