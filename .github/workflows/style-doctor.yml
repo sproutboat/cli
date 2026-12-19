@@ -21,4 +21,4 @@ jobs:
       # --blocking error (default): only error-severity findings fail the build.
       # --min 90: also fail if the score drops below 90. The naive passive-voice
       # and em-dash-density checks stay advisory.
-      - run: bunx style-doctor@latest --quiet --min 90
+      - run: bunx style-doctor@0.5.2 --quiet --min 90
