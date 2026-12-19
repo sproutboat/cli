@@ -365,21 +365,16 @@ jobs:
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           echo "$RESULTS" | jq -e 'to_entries | map(select(.key != "changes")) | length == 2 and all(.value.result == "success")' > /dev/null
 
-  # The four legs of the packaged-CLI check, with the same steps (the alias `*packaged-steps`); only the runner, the target directory and
-  # whether the binary is run or only checked differ.
-  # GitHub's hosted macOS pools are routinely starved (jobs cancelled after ~15 min unacquired), so a pull request must not wait on them. On a
-  # pull_request the macOS legs cross-build on Linux and only check the Mach-O architecture; on push to main they run natively on macOS and
-  # smoke-test the binary (the release workflows do the same before publishing). The job names stay the same: the ruleset requires them.
-  # macOS x64 is never run: the macOS image is arm64, so it is always cross-built and checked.
+  # The four legs of the packaged-CLI check, with the same steps (the alias `*packaged-steps`); only the runner and the target
+  # directory differ. Bun AOT builds only the platform it runs on, so every leg runs natively and smoke-tests its binary: macOS
+  # arm64 on macos-15, macOS x64 on macos-15-intel, Linux on ubuntu. The job names stay the same: the ruleset requires them.
   packaged-cli-macos-x64:
     name: packaged CLI (macOS x64)
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.code == 'true' && needs.changes.outputs.light != 'true')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || 'macos-15' }}
+    runs-on: macos-15-intel
     env:
       TARGET_DIR: darwin-x64
-      MACHO: x86_64
-      CROSS: "true"
     steps: &packaged-steps
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
@@ -406,17 +401,7 @@ jobs:
             echo "@sproutboat/$name -> $(bun -e "console.log(Bun.resolveSync('@sproutboat/$name', process.cwd()))")"
           done
       - run: bun scripts/build-cli.ts --target "$TARGET_DIR"
-      - name: Check the cross-built macOS executable's architecture
-        if: env.CROSS == 'true'
-        shell: bash
-        run: |
-          cli="platform-packages/$TARGET_DIR/bin/sproutboat"
-          test -x "$cli"
-          file "$cli"
-          # newer `file` prints "executable x86_64", older "x86_64 executable"
-          file "$cli" | grep -qE "Mach-O 64-bit ($MACHO executable|executable $MACHO)" || { echo "not a Mach-O $MACHO binary"; exit 1; }
       - name: Exercise the packaged executable with a cold host cache
-        if: env.CROSS != 'true'
         shell: bash
         run: |
           cli="platform-packages/$TARGET_DIR/bin/sproutboat"
@@ -451,11 +436,9 @@ jobs:
     name: packaged CLI (macOS arm64)
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.code == 'true' && needs.changes.outputs.light != 'true')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || 'macos-15' }}
+    runs-on: macos-15
     env:
       TARGET_DIR: darwin-arm64
-      MACHO: arm64
-      CROSS: ${{ github.event_name == 'pull_request' }}
     steps: *packaged-steps
 
   packaged-cli-linux-x64:
@@ -465,7 +448,6 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       TARGET_DIR: linux-x64
-      CROSS: "false"
     steps: *packaged-steps
 
   packaged-cli-linux-arm64:
@@ -475,5 +457,4 @@ jobs:
     runs-on: ubuntu-24.04-arm
     env:
       TARGET_DIR: linux-arm64
-      CROSS: "false"
     steps: *packaged-steps
