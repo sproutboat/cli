@@ -51,9 +51,9 @@ describe("the first standalone build and its Zig", () => {
     expect(run.stdout).not.toContain(join(root, "cache"));
     expect(run.stderr).toContain("could not download pinned Zig");
     expect(run.stderr).toContain("Retry with a network connection");
-    expect(run.stderr).toContain(join(root, "cache", `zig-archive-0.16.0-${hostKey}.tar.xz`));
+    expect(run.stderr).toContain(join(root, "cache", `zig-archive-0.17.1-${hostKey}.tar.xz`));
     expect(run.stderr).toContain("SPROUTBOAT_ZIG_URL");
-    expect(run.stderr).toContain("SPROUTBOAT_ZIG to a Zig 0.16.0 binary");
+    expect(run.stderr).toContain("SPROUTBOAT_ZIG to a Zig 0.17.1 binary");
     expect(existsSync(join(root, "cache")) ? readdirSync(join(root, "cache")) : []).toEqual([]);
   }, 30_000);
 
@@ -112,7 +112,7 @@ describe("the status line and the kit's Zig hint", () => {
   test("a failed kit compile with no Zig in the cache names the ways out", () => {
     const hint = kitZigHint("2099.01.01", {}, join(tmpdir(), "no-such-home"));
     expect(hint).toContain("retry with a network connection");
-    expect(hint).toContain(`zig-archive-0.16.0-${hostKey}.tar.xz`);
+    expect(hint).toContain(`zig-archive-0.17.1-${hostKey}.tar.xz`);
     expect(hint).toContain("SPROUTD_ZIG");
   });
 

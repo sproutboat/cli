@@ -270,7 +270,7 @@ hello → me@box (sproutd 2026.12.14)
 
 On the box it prints when the box's Zig cache (`~/.cache/sproutd`) has no kit yet; here, when
 the kit or its Zig is not in the cache and `SPROUTD_ZIG` is not set. The kit seeds its Zig from
-`~/.cache/sproutboat/zig-archive-0.16.0-<arch>-<os>.tar.xz`, the archive a standalone `build` keeps there
+`~/.cache/sproutboat/zig-archive-0.17.1-<arch>-<os>.tar.xz`, the archive a standalone `build` keeps there
 (and the CLI reads the kit's own download the same way), so the 55 MB archive is fetched once for both. If the
 kit cannot fetch Zig the failure says so and names the ways out: a network, that archive file, or `SPROUTD_ZIG`. `-q` leaves it out. The
 size and the kit path are in `--verbose`.

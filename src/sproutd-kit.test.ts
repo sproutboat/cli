@@ -376,7 +376,7 @@ describe("whether the kit still has to fetch its Zig", () => {
       expect(needsZigDownload("2026.12.30", {}, home)).toBe(true);
       mkdirSync(join(kitCompileCache("2026.12.30"), "digest"), { recursive: true });
       expect(needsZigDownload("2026.12.30", {}, home)).toBe(true);
-      const folder = join(kitCompileCache("2026.12.30"), `zig-${host}-0.16.0`);
+      const folder = join(kitCompileCache("2026.12.30"), `zig-${host}-0.17.1`);
       mkdirSync(folder, { recursive: true });
       expect(needsZigDownload("2026.12.30", {}, home)).toBe(true);
       mkdirSync(`${folder}.stage`, { recursive: true });
@@ -387,11 +387,11 @@ describe("whether the kit still has to fetch its Zig", () => {
       expect(needsZigDownload("2026.12.31", {}, home)).toBe(true);
       expect(needsZigDownload("2026.12.31", { SPROUTD_ZIG: "/opt/zig/zig" }, home)).toBe(false);
       mkdirSync(join(kitCompileCache("2026.12.31"), "archives"), { recursive: true });
-      writeFileSync(join(kitCompileCache("2026.12.31"), "archives", `zig-${host}-0.16.0.tar.xz`), "");
+      writeFileSync(join(kitCompileCache("2026.12.31"), "archives", `zig-${host}-0.17.1.tar.xz`), "");
       expect(needsZigDownload("2026.12.31", {}, home)).toBe(false);
       expect(needsZigDownload("2027.01.01", {}, home)).toBe(true);
       mkdirSync(join(home, ".cache/sproutboat"), { recursive: true });
-      writeFileSync(join(home, ".cache/sproutboat", `zig-archive-0.16.0-${host}.tar.xz`), "");
+      writeFileSync(join(home, ".cache/sproutboat", `zig-archive-0.17.1-${host}.tar.xz`), "");
       expect(needsZigDownload("2027.01.01", {}, home)).toBe(false);
     } finally {
       if (saved === undefined) delete process.env.SPROUTBOAT_TOOLCHAIN_CACHE;
