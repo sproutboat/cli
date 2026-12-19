@@ -1,7 +1,7 @@
 /**
- * Build platform package executable(s); npm's root launcher resolves one at install time. No args: the host's own target.
- * `--all`: cross-compile all four. `--target <os>-<arch>`: exactly one, as CI's darwin-x64 leg does on an arm64 runner,
- * because GitHub's only x64 macOS image routinely sits queued for half an hour.
+ * Build the platform package executable for this host; npm's root launcher resolves one at install time. No args: the host's
+ * own target. `--target <os>-<arch>`: the host's target, spelled out for CI. Bun AOT builds only the platform it runs on,
+ * so each CI leg runs on its own OS and architecture.
  */
 import { chmod, copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -45,11 +45,16 @@ async function buildOne(target: Target): Promise<void> {
       process.execPath,
       "build",
       "--compile",
-      // Bytecode halves warm start (31 -> 14 ms on darwin-arm64, +4 MB); it needs ESM output to parse main.ts.
-      "--bytecode",
+      "--aot",
+      // The CLI runs Porffor's cached ESM launcher through its private __porffor mode, a dynamic import from disk.
+      "--aot-allow-code-from-disk",
+      // Keep the JIT build's startup autoload behavior; --aot defaults both off.
+      "--compile-autoload-dotenv",
+      "--compile-autoload-bunfig",
       "--format=esm",
       `--target=${target.bunTarget}`,
-      `--define:process.env.SPROUTBOAT_CLI_VERSION=${JSON.stringify(version)}`,
+      "--define",
+      `process.env.SPROUTBOAT_CLI_VERSION=${JSON.stringify(version)}`,
       "--outfile",
       out,
       "src/main.ts",
@@ -72,7 +77,16 @@ function named(spec: string): Target {
   return match;
 }
 
-const all = process.argv.includes("--all");
-const only = process.argv[process.argv.indexOf("--target") + 1];
-const selected = all ? TARGETS : process.argv.includes("--target") ? [named(only ?? "")] : [hostTarget()];
-for (const target of selected) await buildOne(target);
+const host = hostTarget();
+const hostName = `${host.platform}-${host.arch}`;
+if (process.argv.includes("--all"))
+  throw new Error(
+    `Bun AOT builds only the host target (${hostName}); run build-cli.ts on each platform instead of --all`,
+  );
+const target = process.argv.includes("--target")
+  ? named(process.argv[process.argv.indexOf("--target") + 1] ?? "")
+  : host;
+const targetName = `${target.platform}-${target.arch}`;
+if (targetName !== hostName)
+  throw new Error(`Bun AOT builds only the host target (${hostName}); cannot build ${targetName} here`);
+await buildOne(target);
