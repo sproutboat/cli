@@ -60,7 +60,7 @@ async function cli(args: string[], extra: Record<string, string> = {}) {
   return { code, stdout, stderr };
 }
 
-const storePath = () => join(configDir, "sproutboat", "profiles.json");
+const storePath = () => join(configDir, "sproutboat", "logins.json");
 
 describe("login, whoami, profile list and logout with the one plain-file store", () => {
   test("login --token --insecure-storage, whoami store line, profile list table, profile team and logout", async () => {

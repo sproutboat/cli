@@ -124,7 +124,7 @@ describe("moving saved logins from the old two files", () => {
     const cloud = startFakeCloud();
     const { configDir } = await scratch();
     const credentials = join(configDir, "sproutboat", "credentials.json");
-    const profiles = join(configDir, "sproutboat", "profiles.json");
+    const profiles = join(configDir, "sproutboat", "logins.json");
     await writeFile(credentials, legacyLogin(cloud.url));
     const previous = process.env.SPROUTBOAT_CONFIG_DIR;
     process.env.SPROUTBOAT_CONFIG_DIR = configDir;
@@ -185,10 +185,10 @@ describe("moving saved logins from the old two files", () => {
       );
       expect(run.stderr).toContain("! sproutboat versions older than this one no longer see this login\n");
       expect(run.stdout).toContain(
-        `✓ acme (Acme Inc)  developer · CLI on testbox (older key, id ends 7f2a)\n  email     robin@example.test\n  store     plain file at ${join(configDir, "sproutboat", "profiles.json")}\n`,
+        `✓ acme (Acme Inc)  developer · CLI on testbox (older key, id ends 7f2a)\n  email     robin@example.test\n  store     plain file at ${join(configDir, "sproutboat", "logins.json")}\n`,
       );
       expect(run.stderr).not.toContain("could not check");
-      const store = JSON.parse(await readFile(join(configDir, "sproutboat", "profiles.json"), "utf8"));
+      const store = JSON.parse(await readFile(join(configDir, "sproutboat", "logins.json"), "utf8"));
       expect(store.profiles.default.teams.acme).toMatchObject({ store: "file", token: FAKE_KEY });
       expect(await Bun.file(credentials).exists()).toBe(false);
     } finally {
@@ -207,7 +207,7 @@ describe("moving saved logins from the old two files", () => {
       "! could not check the saved keys with 127.0.0.1:1; they stay where they are for now and move on the next run\n",
     );
     expect(await readFile(credentials, "utf8")).toBe(original);
-    expect(await Bun.file(join(configDir, "sproutboat", "profiles.json")).exists()).toBe(false);
+    expect(await Bun.file(join(configDir, "sproutboat", "logins.json")).exists()).toBe(false);
   });
 
   test("whoami only reads the stored key: it prints no plain-text warning, run after run", async () => {
@@ -215,7 +215,7 @@ describe("moving saved logins from the old two files", () => {
     try {
       const { configDir, project } = await scratch();
       await writeFile(
-        join(configDir, "sproutboat", "profiles.json"),
+        join(configDir, "sproutboat", "logins.json"),
         JSON.stringify({
           version: 2,
           activeProfile: "default",
@@ -240,7 +240,7 @@ describe("moving saved logins from the old two files", () => {
           },
         }),
       );
-      const path = join(configDir, "sproutboat", "profiles.json");
+      const path = join(configDir, "sproutboat", "logins.json");
       for (let round = 0; round < 2; round += 1) {
         const run = await cli(configDir, project, ["whoami"]);
         expect(run.code).toBe(0);
@@ -297,7 +297,7 @@ describe("moving saved logins from the old two files", () => {
         keychain: failing,
       });
       expect(fallback).toMatchObject({ slug: "acme", store: "file", fallback: true, forced: false });
-      const stored = JSON.parse(await readFile(join(configDir, "sproutboat", "profiles.json"), "utf8"));
+      const stored = JSON.parse(await readFile(join(configDir, "sproutboat", "logins.json"), "utf8"));
       expect(stored.profiles.default.teams.acme).toMatchObject({ store: "file", token: FAKE_KEY });
       expect(stored.profiles.default.teams.acme.insecure).toBeUndefined();
 
@@ -314,7 +314,7 @@ describe("moving saved logins from the old two files", () => {
       expect(saved).toMatchObject({ slug: "acme", store: "keychain", fallback: false, forced: false });
       expect(saved.item).toBe(`${new URL(cloud.url).host}/acme`);
       expect(keychain.items.get(saved.item)).toBe(FAKE_KEY);
-      const keychainStore = JSON.parse(await readFile(join(configDir, "sproutboat", "profiles.json"), "utf8"));
+      const keychainStore = JSON.parse(await readFile(join(configDir, "sproutboat", "logins.json"), "utf8"));
       expect(keychainStore.profiles.default.teams.acme.token).toBeUndefined();
       expect(keychainStore.profiles.default.teams.acme.store).toBe("keychain");
     } finally {
@@ -324,7 +324,7 @@ describe("moving saved logins from the old two files", () => {
     }
   });
 
-  test("login --insecure-storage saves the key in plain text in profiles.json on purpose, with no warning", async () => {
+  test("login --insecure-storage saves the key in plain text in logins.json on purpose, with no warning", async () => {
     const cloud = startFakeCloud();
     try {
       const { configDir, project } = await scratch();
@@ -339,7 +339,7 @@ describe("moving saved logins from the old two files", () => {
       expect(run.code).toBe(0);
       expect(run.stderr).toBe("");
       expect(run.stdout).toContain("saved the key for acme");
-      const store = JSON.parse(await readFile(join(configDir, "sproutboat", "profiles.json"), "utf8"));
+      const store = JSON.parse(await readFile(join(configDir, "sproutboat", "logins.json"), "utf8"));
       expect(store.version).toBe(2);
       expect(store.profiles.default.store).toBe("file");
       expect(store.profiles.default.teams.acme).toMatchObject({ store: "file", token: FAKE_KEY });
@@ -392,7 +392,7 @@ describe("the plain-text warning is printed once per run, and only when a key is
     const cloud = startFakeCloud();
     try {
       const { configDir, project } = await scratch();
-      const path = join(configDir, "sproutboat", "profiles.json");
+      const path = join(configDir, "sproutboat", "logins.json");
       const login = await cli(configDir, project, ["login", "--api-url", cloud.url, "--token", FAKE_KEY]);
       expect(login.code).toBe(0);
       expect(login.stderr).toBe(
@@ -476,7 +476,7 @@ describe("the old names-only profiles.json in the old macOS folder", () => {
       });
       return child.exited;
     };
-    return { folder, newFile: join(home, "Library", "Preferences", "sproutboat", "profiles.json"), run };
+    return { folder, newFile: join(home, "Library", "Preferences", "sproutboat", "logins.json"), run };
   }
 
   macOnly("is folded into the new file and then removed with credentials.json", async () => {

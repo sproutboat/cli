@@ -50,7 +50,8 @@ import {
   forgetToken,
   listProfiles,
   PROFILE_NAME,
-  profilesFilePath,
+  LoginsNotMovedError,
+  loginStoreFilePath,
   savedProfile,
   savedProfileName,
   selectProfile,
@@ -1179,7 +1180,7 @@ async function logout(args: string[]) {
     );
     return;
   }
-  const result = await forgetToken(apiUrl);
+  const result = await guard(() => forgetToken(apiUrl));
   if (!result.removed) {
     console.log(`no stored credential for ${apiUrl}`);
     return;
@@ -1196,7 +1197,8 @@ async function profile(args: string[]) {
   if (sub === "use") {
     const name = args[1];
     if (!name || args.length > 2) usageError("profile use needs a profile name", PROFILE_USAGE);
-    if (!(await useProfile(name))) {
+    await guard(() => ensureLoginStore(terminalIo()));
+    if (!(await guard(() => useProfile(name)))) {
       const known = (await listProfiles()).map((entry) => entry.name);
       fail(
         `no profile named "${name}"${known.length > 0 ? ` (profiles: ${known.join(", ")})` : ""}; create it with \`sproutboat login --profile ${name}\``,
@@ -1208,9 +1210,10 @@ async function profile(args: string[]) {
   if (sub === "team") {
     const slug = args[1];
     if (!slug || args.length > 2) usageError("profile team needs a team", PROFILE_USAGE);
+    await guard(() => ensureLoginStore(terminalIo()));
     const name = globalFlags().profile ?? (await activeProfileName());
     if (name === undefined) fail("no profile stored; run `sproutboat login`");
-    const outcome = await setDefaultTeam(name, slug);
+    const outcome = await guard(() => setDefaultTeam(name, slug));
     if (outcome === "no-profile") {
       const known = (await listProfiles()).map((entry) => entry.name);
       fail(
@@ -1449,7 +1452,7 @@ async function whoami(args: string[]) {
       store: entry.store,
       item: secretItemName(apiUrl, entry.slug.length > 0 ? entry.slug : undefined),
     })),
-    profilesFilePath(),
+    loginStoreFilePath(),
   );
   writeLines(formatWhoami(teams, style, { email: firstOk?.email, store: storeLine }));
   if (teams.some((team) => team.state !== "ok")) process.exitCode = 1;
@@ -1582,6 +1585,12 @@ async function guard<T>(step: () => Promise<T>): Promise<T> {
     return await step();
   } catch (error) {
     if (error instanceof CloudError) return failCloud(error);
+    if (error instanceof LoginsNotMovedError)
+      return failWith({
+        what: error.message,
+        why: "the Cloud could not check them, so they stay in the older files for now",
+        next: "sproutboat whoami",
+      });
     throw error;
   }
 }

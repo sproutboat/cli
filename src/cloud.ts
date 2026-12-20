@@ -19,7 +19,7 @@ import { requiredSecretsMessage } from "./required-secrets";
 import {
   applyMigration,
   forgetToken,
-  profilesFilePath,
+  loginStoreFilePath,
   readMigrationState,
   requireKeyringIfAsked,
   setDefaultTeam,
@@ -529,9 +529,10 @@ export async function ensureLoginStore(
     }
   }
   const activeProfile =
-    state.activeProfile !== undefined && keptProfiles.some((p) => p.name === state.activeProfile)
+    state.activeProfile !== undefined &&
+    (keptProfiles.some((p) => p.name === state.activeProfile) || state.kept[state.activeProfile] !== undefined)
       ? state.activeProfile
-      : keptProfiles[0]?.name;
+      : (keptProfiles[0]?.name ?? Object.keys(state.kept)[0]);
   const keptState: MigrationState = { ...state, activeProfile, profiles: keptProfiles };
   const result = await withKeyringFailure(() =>
     applyMigration(keptState, { insecure: options.insecure, keychain: options.keychain }),
@@ -797,7 +798,7 @@ export async function cloudLogout(apiUrl: string, account?: string): Promise<Log
       remaining: [],
       store,
       item,
-      keyPath: profilesFilePath(),
+      keyPath: loginStoreFilePath(),
     };
   }
   let token: string | undefined;
@@ -816,6 +817,6 @@ export async function cloudLogout(apiUrl: string, account?: string): Promise<Log
     remaining: result.remaining,
     store: team.store ?? profile.store ?? "keychain",
     item: secretItemName(apiUrl, slug),
-    keyPath: profilesFilePath(),
+    keyPath: loginStoreFilePath(),
   };
 }

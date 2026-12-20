@@ -47,7 +47,7 @@ beforeAll(async () => {
     '{ "name": "site-one", "main": "src/index.js", "compatibility_date": "2026-09-28" }\n',
   );
   await writeFile(
-    join(configDir, "sproutboat", "profiles.json"),
+    join(configDir, "sproutboat", "logins.json"),
     JSON.stringify({
       version: 2,
       activeProfile: "default",

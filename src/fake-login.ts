@@ -1,5 +1,5 @@
 /**
- * Test helper: a profiles.json holding two stored logins, a decoy that is the default and the fake Cloud under a
+ * Test helper: a logins.json holding two stored logins, a decoy that is the default and the fake Cloud under a
  * name of its own, so a test can tell `--profile` from "whatever is stored". Nothing listens at the decoy.
  */
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -14,7 +14,7 @@ export function fakeLogin(cloudUrl: string) {
   mkdirSync(join(dir, "sproutboat"), { recursive: true });
   const profile = `127.0.0.1-${new URL(cloudUrl).port}`;
   writeFileSync(
-    join(dir, "sproutboat", "profiles.json"),
+    join(dir, "sproutboat", "logins.json"),
     JSON.stringify({
       version: 2,
       activeProfile: "default",

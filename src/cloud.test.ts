@@ -83,7 +83,7 @@ const pending = { status: 400, body: { error: "authorization_pending" } };
 describe("credentials", () => {
   test("the file and its directory are private", async () => {
     await saveTeam("https://dash.test", "acme", team("acme"));
-    expect((await stat(join(dir, "sproutboat", "profiles.json"))).mode & 0o777).toBe(0o600);
+    expect((await stat(join(dir, "sproutboat", "logins.json"))).mode & 0o777).toBe(0o600);
     expect((await stat(join(dir, "sproutboat"))).mode & 0o777).toBe(0o700);
   });
 
@@ -94,7 +94,7 @@ describe("credentials", () => {
     expect(profile?.team).toBe("beta");
     expect(await savedToken("https://dash.test", "beta")).toBe("sbk_beta");
     expect(Object.keys(profile?.teams ?? {})).toEqual(["acme", "beta"]);
-    const raw = JSON.parse(await Bun.file(join(dir, "sproutboat", "profiles.json")).text());
+    const raw = JSON.parse(await Bun.file(join(dir, "sproutboat", "logins.json")).text());
     expect(raw.version).toBe(2);
     expect(raw.activeProfile).toBe("default");
     expect(raw.profiles.default).toMatchObject({ endpoint: "https://dash.test", team: "beta", store: "file" });
@@ -153,7 +153,7 @@ describe("credentials", () => {
         );
         expect(await savedToken("https://old.test")).toBe("old");
         await saveToken("https://new.test", "n");
-        expect((await stat(join(home, "Library", "Preferences", "sproutboat", "profiles.json"))).mode & 0o777).toBe(
+        expect((await stat(join(home, "Library", "Preferences", "sproutboat", "logins.json"))).mode & 0o777).toBe(
           0o600,
         );
       } finally {
@@ -361,7 +361,7 @@ describe("who and which team", () => {
     // The newest login is the default team, so a non-interactive run uses it without asking.
     expect((await resolveSession({ apiUrl: "https://x.test", io: fakeIo().io, env: {}, login })).slug).toBe("beta");
     // Without a saved default, several teams fail non-interactively and ask in a terminal.
-    const file = join(dir, "sproutboat", "profiles.json");
+    const file = join(dir, "sproutboat", "logins.json");
     const raw = JSON.parse(await readFile(file, "utf8"));
     delete raw.profiles.default.team;
     await writeFile(file, JSON.stringify(raw));

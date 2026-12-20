@@ -1,4 +1,4 @@
-/** Test fixture builder for the version 2 profiles.json store; plain-file teams need no keychain. */
+/** Test fixture builder for the version 2 logins.json store; plain-file teams need no keychain. */
 export type FixtureTeam = {
   token?: string;
   id?: string;

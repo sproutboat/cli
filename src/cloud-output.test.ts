@@ -198,7 +198,7 @@ async function scratch(cloudUrl: string): Promise<{ configDir: string; project: 
     `{ "name": "hello-app", "main": "src/index.js", "compatibility_date": "2026-11-25" }`,
   );
   await writeFile(
-    join(configDir, "sproutboat", "profiles.json"),
+    join(configDir, "sproutboat", "logins.json"),
     JSON.stringify({
       version: 2,
       activeProfile: "default",

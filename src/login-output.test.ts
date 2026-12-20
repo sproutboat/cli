@@ -373,7 +373,7 @@ describe("logout through the CLI", () => {
     const dir = await mkdtemp(join(tmpdir(), "sb-logout-cli-"));
     await mkdir(join(dir, "sproutboat"), { recursive: true });
     await writeFile(
-      join(dir, "sproutboat", "profiles.json"),
+      join(dir, "sproutboat", "logins.json"),
       JSON.stringify({
         version: 2,
         activeProfile: "default",

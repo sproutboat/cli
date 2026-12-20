@@ -92,19 +92,21 @@ npm i -g sproutboat       # then: sproutboat init, sproutboat whoami, ...
 
 `login` is one-time. It stores the key in the OS keychain by default (`Bun.secrets`, service
 `sproutboat-cli`, one item per endpoint host and team, like `gh auth login`). The one metadata
-file `profiles.json` in the user config directory (mode 0600) keeps profile names, endpoints,
+file `logins.json` in the user config directory (mode 0600) keeps profile names, endpoints,
 teams, roles, key ids, key names and dates, never a key. When no keychain is available (Linux
 servers without a secret service, containers, some CI images) the key is written in plain text
-into `profiles.json` with a warning that says so and where the file is; `login --insecure-storage`
+into `logins.json` with a warning that says so and where the file is; `login --insecure-storage`
 forces that on purpose. Logins saved by older CLIs in `credentials.json` and `profiles.json` are
 moved on the first command that needs a login: each key is checked with the Cloud, refused keys
-are dropped, and the old files are deleted without a backup, so older CLI versions pinned in a
-project no longer see the login afterward. The warning is printed once, by the command that saves the
+are dropped, and the old files are deleted without a backup. If the Cloud cannot be reached,
+nothing moves and the old files stay until the next run. Once `logins.json` exists it is the
+only store: this CLI never writes `credentials.json` or `profiles.json` and ignores them if an
+older CLI writes them later. The warning is printed once, by the command that saves the
 key, and never when the file was chosen on purpose; `whoami` does not repeat it.
 
 `SPROUTBOAT_AUTH_USE_KEYRING` chooses where a key is saved, and is read again on every call:
 
-- `false`: the plain file `profiles.json`, no warning (the choice for a server or CI box).
+- `false`: the plain file `logins.json`, no warning (the choice for a server or CI box).
 - `true`: the OS keychain only. If none is available the command fails with a `next:` step and
   nothing is saved in the file.
 - unset: the keychain, with the plain file and the warning as the fallback.
@@ -113,11 +115,11 @@ The variable wins over `login --insecure-storage` and `SPROUTBOAT_INSECURE_STORA
 the same choice as `false`), and those win over the choice saved with a team. In CI, set
 `SPROUTBOAT_API_TOKEN` instead of logging in; it is unaffected.
 
-After upgrading, do not run `login` with an older CLI (0.77.1 or earlier): it overwrites
-`profiles.json` and the other teams' keys stay live on the server. Log out with the new CLI first,
-or revoke the keys in the dashboard (Settings, API keys). An older CLI pinned in a project also
-starts its own login when a Cloud command finds no login at a terminal, so move every project to
-the new CLI together.
+An older CLI (0.77.1 or earlier) does not see these logins: they live in `logins.json`, a name
+no older CLI reads or writes, so it cannot overwrite them. If you must use an older CLI, log in
+again with it. That creates its own separate login and key in its own `credentials.json` and
+`profiles.json`. Keys from the older CLI are separate from the keys of this CLI, so log out in
+each one to revoke its key.
 
 The directory follows Wrangler: `SPROUTBOAT_CONFIG_DIR`
 or `XDG_CONFIG_HOME` if set, else `~/Library/Preferences/sproutboat` on macOS and
