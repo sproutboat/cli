@@ -9,6 +9,6 @@
     "test": "bun harness.ts"
   },
   "devDependencies": {
-    "sproutboat": "0.77.1"
+    "sproutboat": "0.78.0"
   }
 }
