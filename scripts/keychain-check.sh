@@ -14,14 +14,17 @@ SB() { bun "$DIR/cli/src/main.ts" "$@"; }
 COMMIT=$(git -C "$DIR/cli" rev-parse --short HEAD)
 CONF="$HOME/Library/Preferences/sproutboat/logins.json"
 
-# prints "<host>/<slug>" for each team in logins.json, no keys
+# prints the keychain item name of each keychain login in logins.json ("<host>/<slug>", or "<host>" for a login with no team), no keys
 items() {
   [ -f "$CONF" ] || return 0
   bun -e '
     const j = JSON.parse(await Bun.file(process.argv[1]).text());
     for (const p of Object.values(j.profiles ?? {})) {
-      let host = p.apiUrl; try { host = new URL(p.apiUrl).host } catch {}
-      for (const slug of Object.keys(p.teams ?? {})) console.log(`${host}/${slug}`);
+      const url = p.endpoint ?? p.apiUrl;
+      let host = url; try { host = new URL(url).host } catch {}
+      const teams = Object.entries(p.teams ?? {});
+      for (const [slug, team] of teams) if ((team.store ?? p.store) === "keychain") console.log(`${host}/${slug}`);
+      if (teams.length === 0 && p.store === "keychain") console.log(host);
     }' "$CONF"
 }
 # attributes only: no -w and no -g, so it never reads or prints the key and never prompts
@@ -59,8 +62,14 @@ SB logout; say "logout exit: $?"
 say
 say "== after logout"
 report
+# logout removes one team: only the items that left logins.json must be gone; the others are still logged in
+AFTER_ITEMS=$(items)
 if [ -n "$BEFORE_ITEMS" ]; then
-  while IFS= read -r it; do [ -n "$it" ] && say "gone from keychain after logout: $it: $([ "$(in_keychain "$it")" = no ] && echo yes || echo NO)"; done <<<"$BEFORE_ITEMS"
+  while IFS= read -r it; do
+    [ -n "$it" ] || continue
+    if grep -qxF "$it" <<<"$AFTER_ITEMS"; then say "still logged in (kept): $it: keychain item $(in_keychain "$it")"
+    else say "gone from keychain after logout: $it: $([ "$(in_keychain "$it")" = no ] && echo yes || echo NO)"; fi
+  done <<<"$BEFORE_ITEMS"
 fi
 say
 say "Done. To stay logged in run: bun $DIR/cli/src/main.ts login   (or use your normal sproutboat after the release)"

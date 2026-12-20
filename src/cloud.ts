@@ -550,15 +550,18 @@ export async function ensureLoginStore(
   io.log(painter(style.color)("2")(migrationMoveLine(result.fallback || result.forced ? "file" : "keychain")));
   const storeOf = new Map<string, "keychain" | "file">();
   for (const entry of result.entries) storeOf.set(`${entry.profile}\n${entry.slug ?? ""}`, entry.store);
-  const writeStep = (mark: "ok" | "fail" | "warn", step: string, value: string) => {
+  const writeStep = (mark: "ok" | "fail", step: string, value: string) => {
     const line = formatStep({ mark, step, value }, { verbosity: "normal", ...style });
     if (mark === "ok") io.log(line);
     else io.warn(line);
   };
   const moved = (store: "keychain" | "file" | undefined) =>
     store === "file" ? "key saved in plain file" : "key moved";
-  const notChecked = (apiUrl: string, store: "keychain" | "file" | undefined) =>
-    `${moved(store)}, not checked yet: ${endpointHost(apiUrl)} did not answer`;
+  const silent = new Set<string>();
+  const notChecked = (apiUrl: string, store: "keychain" | "file" | undefined) => {
+    silent.add(endpointHost(apiUrl));
+    return `${moved(store)}, not checked yet`;
+  };
   for (const profile of state.profiles) {
     for (const entry of profile.teams) {
       const checkResult = checks.get(`${profile.name}\n${entry.slug}`);
@@ -566,7 +569,7 @@ export async function ensureLoginStore(
         const slug = entry.slug || checkResult.who.slug;
         writeStep("ok", slug, moved(storeOf.get(`${profile.name}\n${slug}`)));
       } else if (checkResult?.state === "unreachable") {
-        writeStep("warn", entry.slug, notChecked(profile.apiUrl, storeOf.get(`${profile.name}\n${entry.slug}`)));
+        writeStep("ok", entry.slug, notChecked(profile.apiUrl, storeOf.get(`${profile.name}\n${entry.slug}`)));
       } else {
         writeStep("fail", entry.slug, "key refused by the server, dropped");
         io.warn(`  next: sproutboat login --account ${entry.slug}`);
@@ -577,7 +580,7 @@ export async function ensureLoginStore(
       if (checkResult?.state === "ok") {
         writeStep("ok", checkResult.who.slug, moved(storeOf.get(`${profile.name}\n${checkResult.who.slug}`)));
       } else if (checkResult?.state === "unreachable") {
-        writeStep("warn", profile.name, notChecked(profile.apiUrl, storeOf.get(`${profile.name}\n`)));
+        writeStep("ok", profile.name, notChecked(profile.apiUrl, storeOf.get(`${profile.name}\n`)));
       } else {
         writeStep("fail", profile.name, "key refused by the server, dropped");
         io.warn("  next: sproutboat login");
@@ -585,6 +588,8 @@ export async function ensureLoginStore(
     }
   }
   writeStep("ok", "cleaned", "keys removed from credentials.json and profiles.json");
+  for (const host of silent)
+    io.warn(formatWarning(`${host} did not answer: its keys are checked the first time they are used`, style).text);
   io.warn(`${painter(style.color)("33")("!")} sproutboat versions older than this one no longer see this login`);
   return { migrated: true, fallback: result.fallback };
 }
@@ -680,7 +685,7 @@ async function checkMovedKey(apiUrl: string, slug: string, token: string): Promi
       throw new KeyRefusedError(error.message, refusedKey(slug, endpointHost(apiUrl)));
     throw error;
   }
-  await markChecked(apiUrl, slug);
+  await markChecked(apiUrl, [slug]);
 }
 
 /** A profile written by `login --token` before the team was known has no teams: ask the Cloud which one it is. */

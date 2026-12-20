@@ -862,16 +862,20 @@ export async function savedProfile(apiUrl: string): Promise<Profile | undefined>
   return found === undefined ? undefined : publicProfile(found.profile, oldKeyFile(data));
 }
 
-/** A key moved unchecked answered the Cloud: it is an ordinary login from now on. */
-export async function markChecked(apiUrl: string, slug?: string): Promise<void> {
+/** Keys moved unchecked answered the Cloud: ordinary logins from now on. No `slugs` means the login with no team. One write for all. */
+export async function markChecked(apiUrl: string, slugs?: readonly string[]): Promise<void> {
   const data = await readStore();
   if (data.legacy) return;
   const found = findProfile(data, apiUrl);
   if (!found) return;
-  const holder = slug === undefined ? found.profile : found.profile.teams[slug];
-  if (holder?.unchecked !== true) return;
-  delete holder.unchecked;
-  await writeNewStore(data);
+  const holders = slugs === undefined ? [found.profile] : slugs.map((slug) => found.profile.teams[slug]);
+  let changed = false;
+  for (const holder of holders) {
+    if (holder?.unchecked !== true) continue;
+    delete holder.unchecked;
+    changed = true;
+  }
+  if (changed) await writeNewStore(data);
 }
 
 export async function storedTeamToken(

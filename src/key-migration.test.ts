@@ -204,12 +204,10 @@ describe("moving saved logins from the old two files", () => {
     const plainFile = { SPROUTBOAT_INSECURE_STORAGE: "1" };
     const first = await cli(configDir, project, ["whoami"], plainFile);
     expect(first.code).toBe(1);
-    expect(first.stderr).toContain(
-      "! acme             key saved in plain file, not checked yet: 127.0.0.1:1 did not answer\n",
-    );
-    expect(first.stderr).toContain(
-      "! side             key saved in plain file, not checked yet: 127.0.0.1:1 did not answer\n",
-    );
+    expect(first.stdout).toContain("✓ acme             key saved in plain file, not checked yet\n");
+    expect(first.stdout).toContain("✓ side             key saved in plain file, not checked yet\n");
+    expect(first.stderr.split("did not answer").length - 1).toBe(1);
+    expect(first.stderr).toContain("! 127.0.0.1:1 did not answer: its keys are checked the first time they are used\n");
     expect(first.stderr).not.toContain("not moved yet");
     expect(await readdir(folder)).toEqual(["logins.json"]);
     const stored = JSON.parse(await readFile(join(folder, "logins.json"), "utf8"));

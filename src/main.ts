@@ -1411,6 +1411,7 @@ async function whoami(args: string[]) {
     });
   }
 
+  const unchecked = entries.filter((entry) => entry.unchecked);
   const checked = await Promise.all(
     entries.map(async (entry): Promise<{ team: WhoamiTeam; email?: string }> => {
       if (entry.token === undefined) {
@@ -1427,10 +1428,7 @@ async function whoami(args: string[]) {
       }
       try {
         const who = await fetchWhoami(apiUrl, entry.token, false);
-        if (entry.unchecked) {
-          await markChecked(apiUrl, entry.slug.length > 0 && storedTeams.length > 0 ? entry.slug : undefined);
-          entry.unchecked = false;
-        }
+        entry.unchecked = false;
         return {
           team: {
             team: entry.slug || who.slug,
@@ -1459,6 +1457,9 @@ async function whoami(args: string[]) {
   );
   const teams = checked.map((result) => result.team);
   const firstOk = checked.find((result) => result.team.state === "ok");
+  const answered = unchecked.filter((entry) => !entry.unchecked);
+  if (answered.length > 0)
+    await markChecked(apiUrl, storedTeams.length > 0 ? answered.map((entry) => entry.slug) : undefined);
 
   if (teams.length === 1 && teams[0]!.state === "refused") return failWith(refusedKey(teams[0]!.team, host));
   const storeLine = storeLines(

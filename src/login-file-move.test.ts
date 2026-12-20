@@ -276,8 +276,11 @@ describe("migration into logins.json", () => {
     await writeFile(join(folder, "profiles.json"), oldNames("http://127.0.0.1:1"));
     const whoami = await cli(configDir, project, ["whoami"]);
     expect(whoami.code).toBe(1);
+    expect(whoami.stdout).toContain("✓ acme             key saved in plain file, not checked yet\n");
+    expect(whoami.stdout).toContain("✓ side             key saved in plain file, not checked yet\n");
+    expect(whoami.stderr.split("did not answer").length - 1).toBe(1);
     expect(whoami.stderr).toContain(
-      "! acme             key saved in plain file, not checked yet: 127.0.0.1:1 did not answer",
+      "! 127.0.0.1:1 did not answer: its keys are checked the first time they are used\n",
     );
     expect(await readdir(folder)).toEqual(["logins.json"]);
     const moved = JSON.parse(await readFile(join(folder, "logins.json"), "utf8"));
@@ -449,10 +452,12 @@ describe("one live endpoint and one that no longer answers (an old dev endpoint 
       expect([first.code, first.stdout]).toEqual([0, expect.stringContaining("✓ acme")]);
       expect(first.stdout).toContain("✓ side");
       expect(first.stdout).toContain("✓ acme             key saved in plain file");
-      expect(first.stderr).toContain(
-        "! dev              key saved in plain file, not checked yet: 127.0.0.1:1 did not answer\n",
-      );
+      expect(first.stdout).toContain("✓ dev              key saved in plain file, not checked yet\n");
       expect(first.stderr.split("did not answer").length - 1).toBe(1);
+      expect(first.stderr).toContain(
+        "! 127.0.0.1:1 did not answer: its keys are checked the first time they are used\n",
+      );
+      expect(first.stderr).not.toContain(new URL(cloud.url).host);
       expect(first.stdout).toContain(`  store     plain file at ${logins}\n`);
       expect(await readdir(folder)).toEqual(["logins.json"]);
       const moved = JSON.parse(await readFile(logins, "utf8"));
@@ -511,6 +516,42 @@ describe("one live endpoint and one that no longer answers (an old dev endpoint 
     }
   });
 
+  test("a dead profile saved with no team and no kind moves unchecked and is dropped with --profile logout", async () => {
+    const cloud = startFakeCloud();
+    try {
+      const { configDir, folder, project } = await scratch();
+      const credentials = {
+        version: 1,
+        activeApiUrl: cloud.url,
+        profiles: {
+          [cloud.url]: { token: FAKE_KEY, kind: "cloud", team: "acme", teams: { acme: { token: FAKE_KEY } } },
+          [DEAD]: { token: DEV_KEY },
+        },
+      };
+      const names = {
+        version: 1,
+        activeProfile: "default",
+        profiles: { default: { endpoint: cloud.url }, dev: { endpoint: DEAD } },
+      };
+      await writeFile(join(folder, "credentials.json"), JSON.stringify(credentials));
+      await writeFile(join(folder, "profiles.json"), JSON.stringify(names));
+      const first = await cli(configDir, project, ["whoami"]);
+      expect(first.code).toBe(0);
+      expect(first.stdout).toContain("✓ dev              key saved in plain file, not checked yet\n");
+      const moved = JSON.parse(await readFile(join(folder, "logins.json"), "utf8"));
+      expect(moved.profiles.dev).toMatchObject({ endpoint: DEAD, store: "file", token: DEV_KEY, unchecked: true });
+      const listed = await cli(configDir, project, ["profile", "list"]);
+      expect(listed.stdout).toMatch(/ dev +127\.0\.0\.1:1 +- +file, not checked yet\n/);
+      const drop = await cli(configDir, project, ["--profile", "dev", "logout"]);
+      expect([drop.code, drop.stdout]).toEqual([0, expect.stringContaining(`forgot the credential for ${DEAD}`)]);
+      expect(Object.keys(JSON.parse(await readFile(join(folder, "logins.json"), "utf8")).profiles)).toEqual([
+        "default",
+      ]);
+    } finally {
+      cloud.stop();
+    }
+  });
+
   test("logout before anything moved: the live team logs out against the Cloud, and nothing is lost", async () => {
     const cloud = startFakeCloud({ keys: { [SIDE_OK]: { slug: "side", name: "side" } } });
     try {
@@ -534,30 +575,24 @@ describe("one live endpoint and one that no longer answers (an old dev endpoint 
 });
 
 describe("a key moved unchecked is checked the first time it is used", () => {
-  function uncheckedStore(apiUrl: string, token: string) {
+  function uncheckedStore(apiUrl: string, token: string, extra: Record<string, string> = {}) {
+    const team = (slug: string, key: string) => ({
+      id: `org_${slug}`,
+      name: slug,
+      role: "developer",
+      keyId: `key_${slug}`,
+      keyName: "CLI on testbox",
+      store: "file",
+      unchecked: true,
+      token: key,
+    });
+    const teams = Object.fromEntries(
+      [["acme", token], ...Object.entries(extra)].map(([slug, key]) => [slug, team(slug!, key!)]),
+    );
     return JSON.stringify({
       version: 2,
       activeProfile: "default",
-      profiles: {
-        default: {
-          endpoint: apiUrl,
-          kind: "cloud",
-          team: "acme",
-          store: "file",
-          teams: {
-            acme: {
-              id: "org_acme",
-              name: "Acme Inc",
-              role: "developer",
-              keyId: "key_7f2a",
-              keyName: "CLI on testbox",
-              store: "file",
-              unchecked: true,
-              token,
-            },
-          },
-        },
-      },
+      profiles: { default: { endpoint: apiUrl, kind: "cloud", team: "acme", store: "file", teams } },
     });
   }
 
@@ -589,16 +624,19 @@ describe("a key moved unchecked is checked the first time it is used", () => {
     }
   });
 
-  test('whoami checks it: the store line loses "not checked yet" once the Cloud answers', async () => {
-    const cloud = startFakeCloud();
+  test('whoami checks them: every team that answers loses "not checked yet", in one write', async () => {
+    const cloud = startFakeCloud({ keys: { sbk_side_ok: { slug: "side", name: "side" } } });
     try {
       const { configDir, folder, project } = await scratch();
       const logins = join(folder, "logins.json");
-      await writeFile(logins, uncheckedStore(cloud.url, FAKE_KEY));
+      await writeFile(logins, uncheckedStore(cloud.url, FAKE_KEY, { side: "sbk_side_ok", gone: "sbk_gone" }));
       const run = await cli(configDir, project, ["whoami"], { SPROUTBOAT_API_URL: cloud.url });
-      expect(run.code).toBe(0);
-      expect(run.stdout).toContain(`  store     plain file at ${logins}\n`);
-      expect(JSON.parse(await readFile(logins, "utf8")).profiles.default.teams.acme.unchecked).toBeUndefined();
+      expect(run.code).toBe(1);
+      expect(run.stdout).toContain(`  store     acme  plain file at ${logins}\n`);
+      expect(run.stdout).toContain(`            side  plain file at ${logins}\n`);
+      expect(run.stdout).toContain(`            gone  plain file at ${logins}, not checked yet\n`);
+      const teams = JSON.parse(await readFile(logins, "utf8")).profiles.default.teams;
+      expect([teams.acme.unchecked, teams.side.unchecked, teams.gone.unchecked]).toEqual([undefined, undefined, true]);
     } finally {
       cloud.stop();
     }

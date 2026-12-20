@@ -271,7 +271,7 @@ describe("reading unmigrated files", () => {
     const keychain = memoryKeychain();
     await setDefaultTeam("dash.sproutboat.com", "acme", { keychain: keychain.backend });
     expect((await savedProfile(CLOUD))?.teams.acme?.oldFile).toBeUndefined();
-    await markChecked(CLOUD, "acme");
+    await markChecked(CLOUD, ["acme"]);
     expect((await savedProfile(CLOUD))?.teams.acme?.unchecked).toBeUndefined();
     await markChecked(LOCAL);
     expect((await savedProfile(LOCAL))?.unchecked).toBeUndefined();
