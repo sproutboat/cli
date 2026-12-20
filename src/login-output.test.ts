@@ -203,7 +203,7 @@ describe("logout formatter", () => {
     const lines = formatLogout(view, plain);
     expect(lines).toEqual([
       { stream: "err", text: "! could not reach dash.sproutboat.com, so the key may still work" },
-      { stream: "err", text: "  next: delete it under Settings, API keys" },
+      { stream: "err", text: "  next: delete it under Settings, API keys on dash.sproutboat.com" },
       { stream: "out", text: "✓ removed          the key from this machine" },
       { stream: "out", text: "✓ logged out       acme" },
     ]);
@@ -452,7 +452,7 @@ describe("logout through the CLI", () => {
       const out = await cliLogout(dir, "http://127.0.0.1:1");
       expect(out.code).toBe(0);
       expect(out.stderr).toContain("! could not reach 127.0.0.1:1, so the key may still work");
-      expect(out.stderr).toContain("  next: delete it under Settings, API keys");
+      expect(out.stderr).toContain("  next: delete it under Settings, API keys on 127.0.0.1:1");
       expect(out.stdout).toContain("✓ removed          the key from the plain file");
       expect(out.stdout).toContain("✓ logged out       acme");
     } finally {

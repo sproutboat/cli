@@ -50,8 +50,8 @@ import {
   forgetToken,
   listProfiles,
   PROFILE_NAME,
-  LoginsNotMovedError,
   loginStoreFilePath,
+  markChecked,
   savedProfile,
   savedProfileName,
   selectProfile,
@@ -62,7 +62,7 @@ import {
 } from "./credentials";
 import { KeyStoreError, secretItemName } from "./keychain";
 import { displayKeyName } from "./key-names";
-import { formatPlaintextWarning, removedFromValue, savedStoreValue, storeLineValue } from "./store-output";
+import { formatPlaintextWarning, removedFromValue, savedStoreValue, storeLines } from "./store-output";
 import { extractGlobalFlags, globalFlags, locateProject, setGlobalFlags } from "./global-flags";
 import { checkOptions, ENDPOINT_COMMANDS } from "./options";
 import { chooseTarget, TargetError, type Target } from "./target";
@@ -1243,8 +1243,14 @@ async function profile(args: string[]) {
   }
   const rows = entries.map(({ name, active, profile: stored }) => {
     const teams = Object.keys(stored.teams);
-    const stores = new Set(Object.values(stored.teams).map((team) => team.store ?? stored.store ?? "keychain"));
-    const store = stores.size === 1 ? [...stores][0]! : stores.size === 0 ? (stored.store ?? "-") : "mixed";
+    const stores = new Set(
+      Object.values(stored.teams).map((team) =>
+        team.oldFile !== undefined ? "older CLI file" : (team.store ?? stored.store ?? "keychain"),
+      ),
+    );
+    const place = stores.size === 1 ? [...stores][0]! : stores.size === 0 ? (stored.store ?? "-") : "mixed";
+    const unchecked = stored.unchecked === true || Object.values(stored.teams).some((team) => team.unchecked === true);
+    const store = unchecked ? `${place}, not checked yet` : place;
     return {
       name,
       marker: active ? "*" : " ",
@@ -1321,7 +1327,7 @@ async function whoami(args: string[]) {
         style,
         {
           email: who.person?.email,
-          store: `environment (${fromEnv.source}; the stored login is not used)`,
+          store: [`environment (${fromEnv.source}; the stored login is not used)`],
         },
       ),
     );
@@ -1341,6 +1347,8 @@ async function whoami(args: string[]) {
     keyName: string;
     keyId: string;
     store: "keychain" | "file";
+    oldFile?: string;
+    unchecked: boolean;
     insecure: boolean;
     isDefault: boolean;
     tokenError?: string;
@@ -1367,6 +1375,8 @@ async function whoami(args: string[]) {
         keyName: team.keyName,
         keyId: team.keyId,
         store: team.store ?? saved.store ?? "keychain",
+        oldFile: team.oldFile,
+        unchecked: team.unchecked === true,
         insecure: team.insecure ?? saved.insecure ?? false,
         isDefault: slug === defaultTeam,
         tokenError,
@@ -1394,6 +1404,7 @@ async function whoami(args: string[]) {
       keyName: "",
       keyId: "",
       store: saved.store ?? "keychain",
+      unchecked: saved.unchecked === true,
       insecure: saved.insecure ?? false,
       isDefault: true,
       tokenError,
@@ -1416,6 +1427,10 @@ async function whoami(args: string[]) {
       }
       try {
         const who = await fetchWhoami(apiUrl, entry.token, false);
+        if (entry.unchecked) {
+          await markChecked(apiUrl, entry.slug.length > 0 && storedTeams.length > 0 ? entry.slug : undefined);
+          entry.unchecked = false;
+        }
         return {
           team: {
             team: entry.slug || who.slug,
@@ -1446,11 +1461,13 @@ async function whoami(args: string[]) {
   const firstOk = checked.find((result) => result.team.state === "ok");
 
   if (teams.length === 1 && teams[0]!.state === "refused") return failWith(refusedKey(teams[0]!.team, host));
-  const storeLine = storeLineValue(
+  const storeLine = storeLines(
     entries.map((entry) => ({
       slug: entry.slug.length > 0 ? entry.slug : undefined,
       store: entry.store,
-      item: secretItemName(apiUrl, entry.slug.length > 0 ? entry.slug : undefined),
+      item: secretItemName(apiUrl, entry.slug.length > 0 && storedTeams.length > 0 ? entry.slug : undefined),
+      oldFile: entry.oldFile,
+      unchecked: entry.unchecked,
     })),
     loginStoreFilePath(),
   );
@@ -1585,12 +1602,6 @@ async function guard<T>(step: () => Promise<T>): Promise<T> {
     return await step();
   } catch (error) {
     if (error instanceof CloudError) return failCloud(error);
-    if (error instanceof LoginsNotMovedError)
-      return failWith({
-        what: error.message,
-        why: "the Cloud could not check them, so they stay in the older files for now",
-        next: "sproutboat whoami",
-      });
     throw error;
   }
 }

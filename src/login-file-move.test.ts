@@ -6,7 +6,8 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ensureLoginStore, type CloudIo } from "./cloud";
+import { ensureLoginStore, KeyRefusedError, resolveSession, type CloudIo } from "./cloud";
+import { refusedKey } from "./failure";
 import { FAKE_KEY, startFakeCloud } from "./cloud-fake";
 import {
   forgetToken,
@@ -269,23 +270,26 @@ describe("migration into logins.json", () => {
     }
   });
 
-  test("the Cloud is unreachable: the old files stay byte for byte, nothing is written, and writers stop", async () => {
+  test("the only Cloud is unreachable: keys move unchecked, nothing is lost, and no command stops", async () => {
     const { configDir, folder, project } = await scratch();
-    const credentials = oldCredentials("http://127.0.0.1:1");
-    const names = oldNames("http://127.0.0.1:1");
-    await writeFile(join(folder, "credentials.json"), credentials);
-    await writeFile(join(folder, "profiles.json"), names);
+    await writeFile(join(folder, "credentials.json"), oldCredentials("http://127.0.0.1:1"));
+    await writeFile(join(folder, "profiles.json"), oldNames("http://127.0.0.1:1"));
     const whoami = await cli(configDir, project, ["whoami"]);
     expect(whoami.code).toBe(1);
-    expect(whoami.stderr).toContain("they stay where they are for now and move on the next run");
-    for (const args of [["profile", "use", "default"], ["profile", "team", "acme"], ["logout"]]) {
+    expect(whoami.stderr).toContain(
+      "! acme             key saved in plain file, not checked yet: 127.0.0.1:1 did not answer",
+    );
+    expect(await readdir(folder)).toEqual(["logins.json"]);
+    const moved = JSON.parse(await readFile(join(folder, "logins.json"), "utf8"));
+    expect(moved.profiles.default.teams.acme).toMatchObject({ token: FAKE_KEY, unchecked: true });
+    expect(moved.profiles.default.teams.side).toMatchObject({ token: SIDE_KEY, unchecked: true });
+    for (const args of [["profile", "use", "default"], ["profile", "team", "side"], ["logout"]]) {
       const run = await cli(configDir, project, args);
-      expect(run.code).toBe(1);
-      expect(run.stderr).toContain("the logins saved by an older CLI have not moved yet");
+      expect([args.join(" "), run.code]).toEqual([args.join(" "), 0]);
+      expect(run.stderr).not.toContain("have not moved yet");
     }
-    expect((await readdir(folder)).sort()).toEqual(["credentials.json", "profiles.json"]);
-    expect(await readFile(join(folder, "credentials.json"), "utf8")).toBe(credentials);
-    expect(await readFile(join(folder, "profiles.json"), "utf8")).toBe(names);
+    const after = JSON.parse(await readFile(join(folder, "logins.json"), "utf8"));
+    expect(Object.keys(after.profiles.default.teams)).toEqual(["acme"]);
   });
 
   test("files that are not a known old format are left alone, and a login still works beside them", async () => {
@@ -390,6 +394,211 @@ describe("an older CLI that logs in after the migration", () => {
       expect([after.code, after.stderr]).toEqual([1, "✗ not logged in\n  next: sproutboat login\n"]);
       expect(await readFile(join(folder, "credentials.json"), "utf8")).toBe(credentials);
       expect(await readFile(join(folder, "profiles.json"), "utf8")).toBe(names);
+    } finally {
+      cloud.stop();
+    }
+  });
+});
+
+describe("one live endpoint and one that no longer answers (an old dev endpoint beside the real one)", () => {
+  const SIDE_OK = "sbk_side_live_0123456789";
+  const DEAD = "http://127.0.0.1:1";
+  const DEV_KEY = "sbk_dev_unreachable_0123456789";
+
+  /** What v0.77.1 leaves after logins to two teams on the real Cloud and one to a local dev Cloud that is gone now. */
+  function twoEndpoints(live: string) {
+    const entry = (slug: string, token: string) => ({
+      token,
+      id: `org_${slug}`,
+      name: slug,
+      role: "developer",
+      keyId: `key_${slug}7f2a`,
+      keyName: "CLI on testbox",
+    });
+    const credentials = {
+      version: 1,
+      activeApiUrl: live,
+      profiles: {
+        [live]: {
+          token: FAKE_KEY,
+          kind: "cloud",
+          team: "acme",
+          teams: { acme: entry("acme", FAKE_KEY), side: entry("side", SIDE_OK) },
+        },
+        [DEAD]: { token: DEV_KEY, kind: "cloud", team: "dev", teams: { dev: entry("dev", DEV_KEY) } },
+      },
+    };
+    const names = {
+      version: 1,
+      activeProfile: "default",
+      profiles: { default: { endpoint: live }, dev: { endpoint: DEAD } },
+    };
+    return { credentials: `${JSON.stringify(credentials, null, 2)}\n`, names: `${JSON.stringify(names, null, 2)}\n` };
+  }
+
+  test("the live keys move checked, the dead one moves unchecked, and whoami, profile and logout all work", async () => {
+    const cloud = startFakeCloud({ keys: { [SIDE_OK]: { slug: "side", name: "side" } } });
+    try {
+      const { configDir, folder, project } = await scratch();
+      const old = twoEndpoints(cloud.url);
+      await writeFile(join(folder, "credentials.json"), old.credentials);
+      await writeFile(join(folder, "profiles.json"), old.names);
+      const logins = join(folder, "logins.json");
+
+      const first = await cli(configDir, project, ["whoami"]);
+      expect([first.code, first.stdout]).toEqual([0, expect.stringContaining("✓ acme")]);
+      expect(first.stdout).toContain("✓ side");
+      expect(first.stdout).toContain("✓ acme             key saved in plain file");
+      expect(first.stderr).toContain(
+        "! dev              key saved in plain file, not checked yet: 127.0.0.1:1 did not answer\n",
+      );
+      expect(first.stderr.split("did not answer").length - 1).toBe(1);
+      expect(first.stdout).toContain(`  store     plain file at ${logins}\n`);
+      expect(await readdir(folder)).toEqual(["logins.json"]);
+      const moved = JSON.parse(await readFile(logins, "utf8"));
+      expect(moved.activeProfile).toBe("default");
+      expect(moved.profiles.default.teams.acme).toMatchObject({ store: "file", token: FAKE_KEY });
+      expect(moved.profiles.default.teams.acme.unchecked).toBeUndefined();
+      expect(moved.profiles.default.teams.side).toMatchObject({ store: "file", token: SIDE_OK });
+      expect(moved.profiles.dev).toMatchObject({ endpoint: DEAD, team: "dev" });
+      expect(moved.profiles.dev.teams.dev).toMatchObject({ store: "file", token: DEV_KEY, unchecked: true });
+
+      // An older CLI logs in again later and writes its own pair: this CLI neither reads nor touches it.
+      await writeFile(join(folder, "credentials.json"), old.credentials);
+      await writeFile(join(folder, "profiles.json"), old.names);
+      const before = await readFile(logins, "utf8");
+
+      const runs: [string[], number][] = [
+        [["whoami"], 0],
+        [["profile", "list"], 0],
+        [["profile", "team", "side"], 0],
+        [["profile", "use", "default"], 0],
+        [["--profile", "dev", "whoami"], 1],
+      ];
+      for (const [args, code] of runs) {
+        const run = await cli(configDir, project, args);
+        expect([args.join(" "), run.code]).toEqual([args.join(" "), code]);
+        expect(run.stdout + run.stderr).not.toContain("have not moved yet");
+        expect(run.stdout + run.stderr).not.toContain("moving saved logins");
+        if (args[0] !== "--profile") expect(run.stderr).not.toContain("127.0.0.1:1");
+      }
+      const listed = await cli(configDir, project, ["profile", "list"]);
+      expect(listed.stdout).toMatch(/ dev +127\.0\.0\.1:1 +dev +file, not checked yet\n/);
+      const deadWhoami = await cli(configDir, project, ["--profile", "dev", "whoami"]);
+      expect(deadWhoami.stderr).toContain("could not check the key: the Cloud was unreachable");
+      expect(deadWhoami.stdout).toContain(`  store     plain file at ${logins}, not checked yet\n`);
+      expect(JSON.parse(await readFile(logins, "utf8")).profiles).toEqual({
+        ...JSON.parse(before).profiles,
+        default: { ...JSON.parse(before).profiles.default, team: "side" },
+      });
+
+      const out = await cli(configDir, project, ["logout"]);
+      expect([out.code, out.stderr]).toEqual([0, ""]);
+      expect(out.stdout).toContain("✓ revoked");
+      expect(out.stdout).toContain("✓ logged out       side");
+      const dropDead = await cli(configDir, project, ["--profile", "dev", "logout"]);
+      expect(dropDead.code).toBe(0);
+      expect(dropDead.stderr).toContain("! could not reach 127.0.0.1:1, so the key may still work");
+      expect(dropDead.stderr).toContain("  next: delete it under Settings, API keys on 127.0.0.1:1");
+      expect(dropDead.stdout).toContain("✓ logged out       dev");
+      const after = JSON.parse(await readFile(logins, "utf8"));
+      expect(Object.keys(after.profiles)).toEqual(["default"]);
+      expect(Object.keys(after.profiles.default.teams)).toEqual(["acme"]);
+      expect(await readFile(join(folder, "credentials.json"), "utf8")).toBe(old.credentials);
+      expect(await readFile(join(folder, "profiles.json"), "utf8")).toBe(old.names);
+    } finally {
+      cloud.stop();
+    }
+  });
+
+  test("logout before anything moved: the live team logs out against the Cloud, and nothing is lost", async () => {
+    const cloud = startFakeCloud({ keys: { [SIDE_OK]: { slug: "side", name: "side" } } });
+    try {
+      const { configDir, folder, project } = await scratch();
+      const old = twoEndpoints(cloud.url);
+      await writeFile(join(folder, "credentials.json"), old.credentials);
+      await writeFile(join(folder, "profiles.json"), old.names);
+      const out = await cli(configDir, project, ["logout"]);
+      expect(out.code).toBe(0);
+      expect(out.stdout).toContain("✓ logged out       acme");
+      expect(out.stdout + out.stderr).not.toContain("have not moved yet");
+      expect(cloud.revoked).toBe(true);
+      const after = JSON.parse(await readFile(join(folder, "logins.json"), "utf8"));
+      expect(Object.keys(after.profiles.default.teams)).toEqual(["side"]);
+      expect(after.profiles.dev.teams.dev).toMatchObject({ token: DEV_KEY, unchecked: true });
+      expect(await readdir(folder)).toEqual(["logins.json"]);
+    } finally {
+      cloud.stop();
+    }
+  });
+});
+
+describe("a key moved unchecked is checked the first time it is used", () => {
+  function uncheckedStore(apiUrl: string, token: string) {
+    return JSON.stringify({
+      version: 2,
+      activeProfile: "default",
+      profiles: {
+        default: {
+          endpoint: apiUrl,
+          kind: "cloud",
+          team: "acme",
+          store: "file",
+          teams: {
+            acme: {
+              id: "org_acme",
+              name: "Acme Inc",
+              role: "developer",
+              keyId: "key_7f2a",
+              keyName: "CLI on testbox",
+              store: "file",
+              unchecked: true,
+              token,
+            },
+          },
+        },
+      },
+    });
+  }
+
+  test("a command that answers clears the mark; a refusal stops with the refused-key failure and keeps the key", async () => {
+    const cloud = startFakeCloud();
+    try {
+      const { configDir, folder } = await scratch();
+      const logins = join(folder, "logins.json");
+      await withConfig(configDir, async () => {
+        const { io } = captureIo();
+        const login = async () => {
+          throw new Error("no login expected");
+        };
+        await writeFile(logins, uncheckedStore(cloud.url, "sbk_refused_key"));
+        const refused = await resolveSession({ apiUrl: cloud.url, io, login, env: {} }).catch((error) => error);
+        expect(refused).toBeInstanceOf(KeyRefusedError);
+        expect(refused.failure).toEqual(refusedKey("acme", new URL(cloud.url).host));
+        expect(JSON.parse(await readFile(logins, "utf8")).profiles.default.teams.acme).toMatchObject({
+          unchecked: true,
+          token: "sbk_refused_key",
+        });
+        await writeFile(logins, uncheckedStore(cloud.url, FAKE_KEY));
+        const session = await resolveSession({ apiUrl: cloud.url, io, login, env: {} });
+        expect(session).toMatchObject({ slug: "acme", token: FAKE_KEY });
+        expect(JSON.parse(await readFile(logins, "utf8")).profiles.default.teams.acme.unchecked).toBeUndefined();
+      });
+    } finally {
+      cloud.stop();
+    }
+  });
+
+  test('whoami checks it: the store line loses "not checked yet" once the Cloud answers', async () => {
+    const cloud = startFakeCloud();
+    try {
+      const { configDir, folder, project } = await scratch();
+      const logins = join(folder, "logins.json");
+      await writeFile(logins, uncheckedStore(cloud.url, FAKE_KEY));
+      const run = await cli(configDir, project, ["whoami"], { SPROUTBOAT_API_URL: cloud.url });
+      expect(run.code).toBe(0);
+      expect(run.stdout).toContain(`  store     plain file at ${logins}\n`);
+      expect(JSON.parse(await readFile(logins, "utf8")).profiles.default.teams.acme.unchecked).toBeUndefined();
     } finally {
       cloud.stop();
     }

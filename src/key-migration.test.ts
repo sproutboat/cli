@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureLoginStore, loginAndStore, type CloudIo } from "./cloud";
@@ -196,18 +196,30 @@ describe("moving saved logins from the old two files", () => {
     }
   });
 
-  test("offline: nothing is moved, a warning is printed, and the old files stay for the next run", async () => {
+  test("offline: the keys move unchecked, the old file goes, and the warning is printed once, in that run only", async () => {
     const { configDir, project } = await scratch();
-    const credentials = join(configDir, "sproutboat", "credentials.json");
-    const original = legacyLogin("http://127.0.0.1:1");
-    await writeFile(credentials, original);
-    const run = await cli(configDir, project, ["whoami"]);
-    expect(run.code).toBe(1);
-    expect(run.stderr).toContain(
-      "! could not check the saved keys with 127.0.0.1:1; they stay where they are for now and move on the next run\n",
+    const folder = join(configDir, "sproutboat");
+    await writeFile(join(folder, "credentials.json"), legacyLogin("http://127.0.0.1:1"));
+    // The plain file, never the real keychain: this runs on developer Macs too.
+    const plainFile = { SPROUTBOAT_INSECURE_STORAGE: "1" };
+    const first = await cli(configDir, project, ["whoami"], plainFile);
+    expect(first.code).toBe(1);
+    expect(first.stderr).toContain(
+      "! acme             key saved in plain file, not checked yet: 127.0.0.1:1 did not answer\n",
     );
-    expect(await readFile(credentials, "utf8")).toBe(original);
-    expect(await Bun.file(join(configDir, "sproutboat", "logins.json")).exists()).toBe(false);
+    expect(first.stderr).toContain(
+      "! side             key saved in plain file, not checked yet: 127.0.0.1:1 did not answer\n",
+    );
+    expect(first.stderr).not.toContain("not moved yet");
+    expect(await readdir(folder)).toEqual(["logins.json"]);
+    const stored = JSON.parse(await readFile(join(folder, "logins.json"), "utf8"));
+    expect(stored.profiles.default.teams.acme).toMatchObject({ store: "file", unchecked: true, token: FAKE_KEY });
+    expect(stored.profiles.default.teams.side).toMatchObject({ store: "file", unchecked: true, token: SIDE_KEY });
+    expect(first.stdout).toContain(`  store     plain file at ${join(folder, "logins.json")}, not checked yet\n`);
+    const second = await cli(configDir, project, ["whoami"], plainFile);
+    expect(second.code).toBe(1);
+    expect(second.stderr).not.toContain("did not answer");
+    expect(second.stdout).not.toContain("moving saved logins");
   });
 
   test("whoami only reads the stored key: it prints no plain-text warning, run after run", async () => {

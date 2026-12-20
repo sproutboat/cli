@@ -233,10 +233,50 @@ describe("device login", () => {
       expect(await savedToken(cloud.url, "acme")).toBe(FAKE_KEY);
       const start = cloud.calls.find((c) => c.path === "/v1/device/code")!;
       expect(JSON.parse(start.body)).toMatchObject({ client_id: "sproutboat-cli", os: "linux x64" });
-      expect(JSON.parse(start.body).hostname).toMatch(/^testbox \(\d{4}-\d{2}-\d{2}, [a-z0-9]{4}\)$/);
+      expect(JSON.parse(start.body).hostname).toMatch(/^testbox \([a-z0-9]{4}\)$/);
     } finally {
       cloud.stop();
     }
+  });
+
+  describe("the Cloud's 32-character key name limit", () => {
+    const hosts = {
+      "5 characters": "box-1",
+      "17 characters": "macbook-air.local",
+      "30 characters": "build-runner-eu-west-3.example",
+      "64 characters": `ci-${"x".repeat(55)}.local`,
+      "multi-byte": `ünï-😀-日本語-${"😀".repeat(10)}.local`,
+    };
+    for (const [label, hostname] of Object.entries(hosts)) {
+      test(`a login from a ${label} host gets a key`, async () => {
+        const cloud = startFakeCloud();
+        const { io } = fakeIo();
+        try {
+          const done = await loginAndStore({ ...options(cloud.url, io), hostname });
+          expect(done.slug).toBe("acme");
+          expect(cloud.mintedKeyNames).toHaveLength(1);
+          expect(cloud.mintedKeyNames[0]!.length).toBeLessThanOrEqual(32);
+          expect(cloud.mintedKeyNames[0]).toMatch(/^CLI on .+ \([a-z0-9]{4}\)$/);
+          expect(await savedToken(cloud.url, "acme")).toBe(FAKE_KEY);
+        } finally {
+          cloud.stop();
+        }
+      });
+    }
+
+    test("the earlier dated name is refused with the Cloud's own error (the failure seen on a real Mac)", async () => {
+      const cloud = startFakeCloud();
+      const { io } = fakeIo();
+      try {
+        const earlier = `macbook-air.local (2026-12-20, ab12)`;
+        await expect(deviceLogin({ ...options(cloud.url, io), hostname: earlier })).rejects.toThrow(
+          "login failed: The name length is either too large or too small.",
+        );
+        expect(cloud.mintedKeyNames).toEqual([]);
+      } finally {
+        cloud.stop();
+      }
+    });
   });
 
   test("without a terminal the address is printed and no browser is opened", async () => {
@@ -1097,7 +1137,7 @@ describe("the CLI end to end", () => {
       expect(who.stdout).toContain("✓ acme (Acme Inc)  developer · CLI on testbox (older key, id ends 7f2a)");
       expect(who.stdout).toContain("store     plain file at ");
       const out = await run(["logout"], env);
-      expect(out.stdout).toContain("✓ revoked          CLI on testbox (older key, id ends 7f2a) on the server");
+      expect(out.stdout).toMatch(/✓ revoked {10}CLI on .+ \([a-z0-9]{4}\) on the server/);
       expect(out.stdout).toContain("✓ logged out       acme");
       expect(cloud.revoked).toBe(true);
       expect((await run(["whoami"], env)).code).toBe(1);

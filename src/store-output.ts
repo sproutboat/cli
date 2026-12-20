@@ -10,28 +10,29 @@ export function savedStoreValue(store: StoreKind, item: string, system: string =
   return store === "keychain" ? `${keychainLabel(system)}: ${KEYCHAIN_SERVICE} / ${item}` : "plain file";
 }
 
-/** The `store` value in `whoami`: one team names its item; several teams share the label; the plain file names its path. */
-export function storeLineValue(
-  stores: readonly { slug?: string; store: StoreKind; item?: string }[],
+/** Where one key is now. `oldFile` is set only while the key is still in an older CLI's file, which was just read. */
+export type KeyLocation = { slug?: string; store: StoreKind; item: string; oldFile?: string; unchecked?: boolean };
+
+function locationText(entry: KeyLocation, keyPath: string, system: string): string {
+  const where =
+    entry.oldFile !== undefined
+      ? `${entry.oldFile} (saved by an older CLI, not moved yet)`
+      : entry.store === "keychain"
+        ? savedStoreValue("keychain", entry.item, system)
+        : `plain file at ${keyPath}`;
+  return entry.unchecked === true ? `${where}, not checked yet` : where;
+}
+
+/** The `store` lines in `whoami`: the real place of each key, one line per team when their places differ. */
+export function storeLines(
+  entries: readonly KeyLocation[],
   keyPath: string,
   system: string = process.platform,
-): string {
-  if (stores.length === 0) return "";
-  const allKeychain = stores.every((entry) => entry.store === "keychain");
-  if (allKeychain) {
-    const single = stores.length === 1 ? stores[0]! : undefined;
-    return single?.item
-      ? `${keychainLabel(system)} (item ${KEYCHAIN_SERVICE} / ${single.item})`
-      : keychainLabel(system);
-  }
-  const allFile = stores.every((entry) => entry.store === "file");
-  if (allFile) return `plain file at ${keyPath}`;
-  return stores
-    .map((entry) => {
-      const label = entry.store === "keychain" ? keychainLabel(system) : `plain file at ${keyPath}`;
-      return `${entry.slug ?? "default"}: ${label}`;
-    })
-    .join("; ");
+): string[] {
+  const places = new Set(entries.map((entry) => locationText(entry, keyPath, system)));
+  if (places.size <= 1) return [...places];
+  const width = Math.max(0, ...entries.map((entry) => (entry.slug ?? "default").length));
+  return entries.map((entry) => `${(entry.slug ?? "default").padEnd(width)}  ${locationText(entry, keyPath, system)}`);
 }
 
 /** The plain-file notice: exact wording from FLOW.md, on stderr with the amber `!` mark. */

@@ -73,6 +73,8 @@ milliseconds with `SB_HARNESS_REQUEST_TIMEOUT_MS` (default 30000),
 
 ## Releasing
 
+**Real keychain gate.** No test can prove the OS keychain: the tests use an in-memory keychain or the plain file, and the fake Cloud is not the real one. Before any release that changes login, the key store or key names, a person runs `scripts/keychain-check.sh <ref>` on a real Mac against the real Cloud: it clones that ref, runs `login`, `whoami`, `profile list` and `logout`, and prints where each key is, never a key. A failed or skipped run blocks the release. Never point a test or an agent at the real keychain: `Bun.secrets` is not scoped by `HOME`.
+
 A release is a "release: vX.Y.Z" PR (the version in `package.json`, `packages/dev` when it changed, the four `platform-packages/*/package.json`, `bun.lock`, `SURFACE.md`, and the CHANGELOG `[Unreleased]` section turned into `## [X.Y.Z] - YYYY-MM-DD`), then the `vX.Y.Z` tag on its merge commit. **Pushing the tag is the last manual step**: `release.yml` does the rest, in order, and nobody touches it:
 
 - `plan` checks the tag, every package version, the optional-dependency pins and the CHANGELOG section; `check` runs typecheck and tests; `build` makes the four platform executables (all on Linux; the two darwin ones are cross-built).

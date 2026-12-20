@@ -98,8 +98,12 @@ servers without a secret service, containers, some CI images) the key is written
 into `logins.json` with a warning that says so and where the file is; `login --insecure-storage`
 forces that on purpose. Logins saved by older CLIs in `credentials.json` and `profiles.json` are
 moved on the first command that needs a login: each key is checked with the Cloud, refused keys
-are dropped, and the old files are deleted without a backup. If the Cloud cannot be reached,
-nothing moves and the old files stay until the next run. Once `logins.json` exists it is the
+are dropped, and the old files are deleted without a backup. Each endpoint is checked on its own:
+the keys of an endpoint that does not answer move too, marked as not checked yet (`whoami` and
+`profile list` say so), and are checked the first time they are used. `logout` always works on
+what it can: when the endpoint does not answer it removes the local login and says the key may
+still work and where to delete it. `sproutboat --profile <name> logout` drops a profile for an
+endpoint that is gone, one team per run. Once `logins.json` exists it is the
 only store: this CLI never writes `credentials.json` or `profiles.json` and ignores them if an
 older CLI writes them later. The warning is printed once, by the command that saves the
 key, and never when the file was chosen on purpose; `whoami` does not repeat it.
@@ -140,8 +144,9 @@ sproutboat logout          # deletes the key on the server, then the local copy
 
 Open the link on any device where you are signed in, pick the team, check the
 machine name and Approve. That mints an account API key named
-`CLI on <hostname> (<YYYY-MM-DD>, <4 chars>)` for that team, with your role capped at Developer. It shows
-up under Settings, API keys, where you can revoke it. `--account <team>`
+`CLI on <hostname> (<4 chars>)` for that team, with your role capped at Developer (the hostname is cut
+to 18 characters, so the whole name fits the Cloud limit of 32). It shows up under Settings, API keys,
+with the date it was made, where you can revoke it. `--account <team>`
 preselects the team on the approval page. `sproutboat profile team <slug>` saves
 a default team for a profile, and a terminal command with several stored teams
 asks once whether to save the team you pick.
