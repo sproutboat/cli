@@ -59,7 +59,7 @@ import {
   storedTeamToken,
   useProfile,
 } from "./credentials";
-import { insecureStorageFromEnv, KeyStoreError, secretItemName } from "./keychain";
+import { KeyStoreError, secretItemName } from "./keychain";
 import { displayKeyName } from "./key-names";
 import { formatPlaintextWarning, removedFromValue, savedStoreValue, storeLineValue } from "./store-output";
 import { extractGlobalFlags, globalFlags, locateProject, setGlobalFlags } from "./global-flags";
@@ -1325,7 +1325,7 @@ async function whoami(args: string[]) {
     return;
   }
 
-  const migration = await guard(() => ensureLoginStore(terminalIo()));
+  await guard(() => ensureLoginStore(terminalIo()));
   const saved = await savedProfile(apiUrl);
   if (!saved) return failWith({ what: "not logged in", next: "sproutboat login" });
   if (saved.kind !== "cloud") return fail(notCloudMessage(apiUrl));
@@ -1442,12 +1442,6 @@ async function whoami(args: string[]) {
   const teams = checked.map((result) => result.team);
   const firstOk = checked.find((result) => result.team.state === "ok");
 
-  const plaintext = entries.filter((entry) => entry.store === "file");
-  if (!migration.fallback && plaintext.some((entry) => !entry.insecure) && !insecureStorageFromEnv()) {
-    for (const line of formatPlaintextWarning(profilesFilePath(), style)) {
-      if (line.stream === "err") writeErr(line.text);
-    }
-  }
   if (teams.length === 1 && teams[0]!.state === "refused") return failWith(refusedKey(teams[0]!.team, host));
   const storeLine = storeLineValue(
     entries.map((entry) => ({
@@ -1542,8 +1536,9 @@ async function login(args: string[]) {
   await printTarget(target);
   await guard(async () => {
     await requireCloud(apiUrl);
-    await ensureLoginStore(terminalIo(), { insecure: insecureStorage });
-    await cloudLogin(apiUrl, directToken, account, insecureStorage);
+    const migration = await ensureLoginStore(terminalIo(), { insecure: insecureStorage });
+    // The migration already printed the plain-text warning when it saved keys in the file: say it once per run.
+    await cloudLogin(apiUrl, directToken, account, insecureStorage, migration.fallback);
   });
 }
 
@@ -1698,6 +1693,7 @@ async function cloudLogin(
   directToken: string | undefined,
   account: string | undefined,
   insecureStorage: boolean,
+  warned = false,
 ) {
   if (directToken) {
     let stored;
@@ -1707,7 +1703,7 @@ async function cloudLogin(
       if (error instanceof KeyRefusedError) failWith(refusedGivenKey(endpointHost(apiUrl)));
       throw error;
     }
-    if (stored.fallback) writeLoginLines(formatPlaintextWarning(stored.keyPath, { color: colorEnabled }));
+    if (stored.fallback && !warned) writeLoginLines(formatPlaintextWarning(stored.keyPath, { color: colorEnabled }));
     console.log(ok(`saved the key for ${stored.slug} on ${apiUrl}`));
     return;
   }
@@ -1729,7 +1725,7 @@ async function cloudLogin(
   } finally {
     process.off("SIGINT", cancel);
   }
-  if (done.fallback) writeLoginLines(formatPlaintextWarning(done.keyPath, { color: colorEnabled }));
+  if (done.fallback && !warned) writeLoginLines(formatPlaintextWarning(done.keyPath, { color: colorEnabled }));
   reportSaved(done);
   writeLoginLines(
     formatLoginComplete(
