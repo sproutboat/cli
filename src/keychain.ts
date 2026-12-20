@@ -1,4 +1,6 @@
 /** OS keychain access through Bun.secrets, behind a small seam so tests never touch the machine's real keychain. */
+import type { Failure } from "./failure";
+
 export const KEYCHAIN_SERVICE = "sproutboat-cli";
 
 export type Keychain = {
@@ -6,6 +8,17 @@ export type Keychain = {
   set(name: string, value: string): Promise<void>;
   delete(name: string): Promise<void>;
 };
+
+/**
+ * SPROUTBOAT_AUTH_USE_KEYRING: `true` makes the keychain the only store (no plain-file fallback), `false` makes the plain file the
+ * store, with no warning. Unset, empty or any other value is no override. Read from the environment on every call, never cached.
+ */
+export function keyringPreferenceFromEnv(env: Record<string, string | undefined> = process.env): boolean | undefined {
+  const value = env.SPROUTBOAT_AUTH_USE_KEYRING?.trim().toLowerCase();
+  if (value === "true" || value === "1") return true;
+  if (value === "false" || value === "0") return false;
+  return undefined;
+}
 
 /** `true` when the user (or a test) asked for the plain-file store instead of the keychain. */
 export function insecureStorageFromEnv(env: Record<string, string | undefined> = process.env): boolean {
@@ -75,6 +88,21 @@ export function bunKeychain(): Keychain {
 export class KeyStoreError extends Error {
   constructor(message: string) {
     super(message);
+  }
+}
+
+/** SPROUTBOAT_AUTH_USE_KEYRING=true and the keychain did not take the key: a hard stop with the shared failure shape, never a fallback. */
+export class KeyringRequiredError extends KeyStoreError {
+  readonly failure: Failure;
+
+  constructor(system: string = process.platform) {
+    const failure: Failure = {
+      what: `no ${keychainLabel(system)} is available here (SPROUTBOAT_AUTH_USE_KEYRING=true)`,
+      why: "the key is never saved in plain text while the keychain is required",
+      next: "unset SPROUTBOAT_AUTH_USE_KEYRING, or set it to false to use the plain file",
+    };
+    super(failure.what);
+    this.failure = failure;
   }
 }
 

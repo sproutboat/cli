@@ -99,7 +99,27 @@ into `profiles.json` with a warning that says so and where the file is; `login -
 forces that on purpose. Logins saved by older CLIs in `credentials.json` and `profiles.json` are
 moved on the first command that needs a login: each key is checked with the Cloud, refused keys
 are dropped, and the old files are deleted without a backup, so older CLI versions pinned in a
-project no longer see the login afterward. `SPROUTBOAT_API_TOKEN` in CI is unaffected. The directory follows Wrangler: `SPROUTBOAT_CONFIG_DIR`
+project no longer see the login afterward. The warning is printed once, by the command that saves the
+key, and never when the file was chosen on purpose; `whoami` does not repeat it.
+
+`SPROUTBOAT_AUTH_USE_KEYRING` chooses where a key is saved, and is read again on every call:
+
+- `false`: the plain file `profiles.json`, no warning (the choice for a server or CI box).
+- `true`: the OS keychain only. If none is available the command fails with a `next:` step and
+  nothing is saved in the file.
+- unset: the keychain, with the plain file and the warning as the fallback.
+
+The variable wins over `login --insecure-storage` and `SPROUTBOAT_INSECURE_STORAGE=1` (both are
+the same choice as `false`), and those win over the choice saved with a team. In CI, set
+`SPROUTBOAT_API_TOKEN` instead of logging in; it is unaffected.
+
+After upgrading, do not run `login` with an older CLI (0.77.1 or earlier): it overwrites
+`profiles.json` and the other teams' keys stay live on the server. Log out with the new CLI first,
+or revoke the keys in the dashboard (Settings, API keys). An older CLI pinned in a project also
+starts its own login when a Cloud command finds no login at a terminal, so move every project to
+the new CLI together.
+
+The directory follows Wrangler: `SPROUTBOAT_CONFIG_DIR`
 or `XDG_CONFIG_HOME` if set, else `~/Library/Preferences/sproutboat` on macOS and
 `~/.config/sproutboat` elsewhere (the old macOS place is still read). `whoami` shows where each
 key lives and `profile list` shows each profile's teams and store.

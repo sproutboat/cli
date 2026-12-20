@@ -21,6 +21,7 @@ import {
   forgetToken,
   profilesFilePath,
   readMigrationState,
+  requireKeyringIfAsked,
   setDefaultTeam,
   savedProfile,
   savedProfileName,
@@ -36,7 +37,7 @@ import {
   type StoredTeam,
   type TeamInput,
 } from "./credentials";
-import { KeyStoreError, secretItemName, type Keychain } from "./keychain";
+import { KeyringRequiredError, KeyStoreError, secretItemName, type Keychain } from "./keychain";
 import { displayKeyName, formatKeyHostname } from "./key-names";
 import { formatStep } from "./host-output";
 import { formatPlaintextWarning, migrationMoveLine } from "./store-output";
@@ -400,7 +401,7 @@ export type SessionOptions = {
   login: (account?: string) => Promise<StoredLogin>;
 };
 
-export type StoredLogin = { slug: string; team: TeamInput };
+export type StoredLogin = { slug: string; team: TeamInput; fallback?: boolean; keyPath?: string };
 
 function endpointHost(apiUrl: string): string {
   try {
@@ -419,6 +420,16 @@ function keyStoreFailure(error: KeyStoreError, slug?: string): CloudError {
     what: error.message,
     next: slug === undefined ? "sproutboat login" : `sproutboat login --account ${slug}`,
   });
+}
+
+/** SPROUTBOAT_AUTH_USE_KEYRING=true and no keychain: the command stops with the shared failure shape, and nothing falls back to the file. */
+async function withKeyringFailure<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof KeyringRequiredError) throw new CloudError(error.message, error.failure);
+    throw error;
+  }
 }
 
 /** Moves an old two-file login store into the keychain and one metadata file, once, after checking every key with the Cloud. */
@@ -522,7 +533,9 @@ export async function ensureLoginStore(
       ? state.activeProfile
       : keptProfiles[0]?.name;
   const keptState: MigrationState = { ...state, activeProfile, profiles: keptProfiles };
-  const result = await applyMigration(keptState, { insecure: options.insecure, keychain: options.keychain });
+  const result = await withKeyringFailure(() =>
+    applyMigration(keptState, { insecure: options.insecure, keychain: options.keychain }),
+  );
   if (result.fallback)
     for (const line of formatPlaintextWarning(result.keyPath, style)) {
       if (line.stream === "err") io.warn(line.text);
@@ -584,7 +597,7 @@ export async function resolveSession(options: SessionOptions): Promise<CloudSess
     return { apiUrl, token: fromEnv.token, source: fromEnv.source, slug: who.slug, name: who.name };
   }
 
-  await ensureLoginStore(io);
+  const migration = await ensureLoginStore(io);
   const profile = await savedProfile(apiUrl);
   if (!profile) {
     if (!io.interactive)
@@ -593,6 +606,9 @@ export async function resolveSession(options: SessionOptions): Promise<CloudSess
       );
     io.log(`Not logged in to ${apiUrl}; starting the login.`);
     const done = await options.login(requested);
+    // The login saved a key in plain text: say so once (the migration above already did when it saved keys there too).
+    if (done.fallback === true && done.keyPath !== undefined && !migration.fallback)
+      for (const line of formatPlaintextWarning(done.keyPath, { color: io.color ?? false })) io.warn(line.text);
     return { apiUrl, token: done.team.token, source: "stored login", slug: done.slug, name: done.team.name };
   }
 
@@ -679,6 +695,9 @@ async function teamsOf(apiUrl: string, profile: Profile): Promise<Record<string,
 export async function loginAndStore(
   options: DeviceLoginOptions,
 ): Promise<StoredLogin & SaveResult & { keyName: string }> {
+  await withKeyringFailure(() =>
+    requireKeyringIfAsked({ insecure: options.insecureStorage, keychain: options.keychain }),
+  );
   const now = new Date(options.now ? options.now() : Date.now());
   const result = await deviceLogin({ ...options, hostname: formatKeyHostname(options.hostname, now) });
   if (options.account && options.account !== result.slug)
@@ -693,10 +712,12 @@ export async function loginAndStore(
   } catch {
     previous = undefined;
   }
-  const saved = await saveTeam(options.apiUrl, result.slug, result.team, {
-    insecure: options.insecureStorage,
-    keychain: options.keychain,
-  });
+  const saved = await withKeyringFailure(() =>
+    saveTeam(options.apiUrl, result.slug, result.team, {
+      insecure: options.insecureStorage,
+      keychain: options.keychain,
+    }),
+  );
   if (previous !== undefined && previous !== result.token) {
     try {
       if ((await revokeKey(options.apiUrl, previous)) === "unreachable")
@@ -721,6 +742,7 @@ export async function storeGivenKey(
   token: string,
   options: { insecure?: boolean; keychain?: Keychain } = {},
 ): Promise<StoredLogin & SaveResult> {
+  await withKeyringFailure(() => requireKeyringIfAsked(options));
   const who = await fetchWhoami(apiUrl, token, false);
   const team: TeamInput = {
     token,
@@ -730,7 +752,9 @@ export async function storeGivenKey(
     keyId: who.keyId,
     keyName: who.keyName,
   };
-  const saved = await saveTeam(apiUrl, who.slug, team, { insecure: options.insecure, keychain: options.keychain });
+  const saved = await withKeyringFailure(() =>
+    saveTeam(apiUrl, who.slug, team, { insecure: options.insecure, keychain: options.keychain }),
+  );
   return { slug: who.slug, team, ...saved };
 }
 

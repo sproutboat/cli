@@ -1,12 +1,14 @@
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, platform } from "node:os";
-import { isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { isString, jsonObject } from "./json";
 import {
   bunKeychain,
   insecureStorageFromEnv,
+  KeyringRequiredError,
   KeyStoreError,
   keychainLabel,
+  keyringPreferenceFromEnv,
   secretItemName,
   type Keychain,
 } from "./keychain";
@@ -110,6 +112,12 @@ function legacyCredentialsPath(): string | undefined {
 
 function profilesPath(): string {
   return resolve(configDirectory(), "profiles.json");
+}
+
+/** The names-only profiles.json that sat beside the old credentials.json in the old place; `undefined` when that place is not read. */
+function legacyProfilesPath(): string | undefined {
+  const legacy = legacyCredentialsPath();
+  return legacy === undefined ? undefined : resolve(dirname(legacy), "profiles.json");
 }
 
 export function profilesFilePath(): string {
@@ -359,23 +367,34 @@ function parseNewProfiles(input: JsonObject): StoreData | undefined {
 async function readLegacyStore(profilesText: string | undefined): Promise<StoreData | undefined> {
   let text = await readFileOrMissing(credentialsPath());
   const files: string[] = [];
+  let namesPath = profilesPath();
+  let namesText = profilesText;
   if (text !== undefined) files.push(credentialsPath());
   else {
     const legacy = legacyCredentialsPath();
     if (legacy !== undefined) {
       text = await readFileOrMissing(legacy);
-      if (text !== undefined) files.push(legacy);
+      if (text !== undefined) {
+        files.push(legacy);
+        // The old place keeps its own names-only profiles.json beside credentials.json: read it, and clean it up with the rest.
+        const legacyNames = legacyProfilesPath();
+        if (legacyNames !== undefined && namesText === undefined) {
+          namesPath = legacyNames;
+          namesText = await readFileOrMissing(legacyNames);
+        }
+      }
     }
   }
   if (text === undefined) return undefined;
   let parsed: ParsedLegacy | undefined;
   try {
-    parsed = parseLegacyCredentials(JSON.parse(text), profilesText);
+    parsed = parseLegacyCredentials(JSON.parse(text), namesText);
   } catch {
     throw new Error("could not read local Sproutboat credentials");
   }
   if (!parsed) return undefined;
-  if (profilesText !== undefined && parseLegacyProfilesFile(profilesText) !== undefined) files.push(profilesPath());
+  // Only a file that parses as the old version 1 names file is ever listed for removal.
+  if (namesText !== undefined && parseLegacyProfilesFile(namesText) !== undefined) files.push(namesPath);
   return legacyToStore(parsed, files);
 }
 
@@ -579,8 +598,29 @@ async function writeLegacyStore(data: StoreData): Promise<void> {
 
 export type StoreOptions = { insecure?: boolean; keychain?: Keychain };
 
-function forcedFile(options: StoreOptions): boolean {
-  return options.insecure === true || insecureStorageFromEnv();
+/**
+ * Where a key is saved: `file` and `keyring` are explicit choices, `default` is the keychain with the plain file as the fallback.
+ * Precedence: SPROUTBOAT_AUTH_USE_KEYRING (read on every call) over this call's choice (`login --insecure-storage`,
+ * SPROUTBOAT_INSECURE_STORAGE) over the choice already saved with the team (`insecure: true`) over the default.
+ */
+export type StorageChoice = "file" | "keyring" | "default";
+
+export function storageChoice(options: StoreOptions, saved?: { insecure?: boolean }): StorageChoice {
+  const preferred = keyringPreferenceFromEnv();
+  if (preferred !== undefined) return preferred ? "keyring" : "file";
+  if (options.insecure === true || insecureStorageFromEnv()) return "file";
+  if (saved?.insecure === true) return "file";
+  return "default";
+}
+
+/** With SPROUTBOAT_AUTH_USE_KEYRING=true, stop before any network step when the keychain does not answer: a login would approve a key it cannot keep. */
+export async function requireKeyringIfAsked(options: StoreOptions = {}): Promise<void> {
+  if (storageChoice(options) !== "keyring") return;
+  try {
+    await (options.keychain ?? bunKeychain()).get(secretItemName("sproutboat.invalid"));
+  } catch {
+    throw new KeyringRequiredError();
+  }
 }
 
 async function putSecret(
@@ -588,13 +628,16 @@ async function putSecret(
   slug: string | undefined,
   token: string,
   options: StoreOptions,
+  saved?: { insecure?: boolean },
 ): Promise<{ store: StoreKind; fallback: boolean; forced: boolean }> {
-  if (forcedFile(options)) return { store: "file", fallback: false, forced: true };
+  const choice = storageChoice(options, saved);
+  if (choice === "file") return { store: "file", fallback: false, forced: true };
   const keychain = options.keychain ?? bunKeychain();
   try {
     await keychain.set(secretItemName(apiUrl, slug), token);
     return { store: "keychain", fallback: false, forced: false };
   } catch {
+    if (choice === "keyring") throw new KeyringRequiredError();
     return { store: "file", fallback: true, forced: false };
   }
 }
@@ -895,7 +938,7 @@ export async function saveToken(
     forced ||= materialized.forced;
   }
   const name = writeTarget(data, apiUrl);
-  const put = await putSecret(apiUrl, undefined, token, options);
+  const put = await putSecret(apiUrl, undefined, token, options, data.profiles[name]);
   const profile: ProfileRecord = {
     apiUrl,
     kind: kind ?? data.profiles[name]?.kind,
@@ -932,7 +975,9 @@ export async function saveTeam(
   const name = writeTarget(data, apiUrl);
   const previous = data.profiles[name];
   const teams: Record<string, TeamRecord> = previous ? { ...previous.teams } : {};
-  const put = await putSecret(apiUrl, slug, team.token, options);
+  const put = await putSecret(apiUrl, slug, team.token, options, {
+    insecure: previous?.teams[slug]?.insecure === true || previous?.insecure === true,
+  });
   const record: TeamRecord = {
     id: team.id,
     name: team.name,
@@ -1044,8 +1089,8 @@ export async function readMigrationState(): Promise<MigrationState | undefined> 
 export async function applyMigration(state: MigrationState, options: StoreOptions = {}): Promise<MigrationResult> {
   let fallback = false;
   let forced = false;
-  let keychainWorks = !forcedFile(options);
-  forced = forcedFile(options);
+  forced = storageChoice(options) === "file";
+  let keychainWorks = !forced;
   const entries: MigrationResult["entries"] = [];
   const profiles: Record<string, ProfileRecord> = {};
   const put = async (apiUrl: string, slug: string | undefined, token: string) => {

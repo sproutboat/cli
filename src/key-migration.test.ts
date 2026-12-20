@@ -84,6 +84,8 @@ function cliEnv(configDir: string, extra: Record<string, string> = {}) {
     "SPROUTBOAT_PROFILE",
     "SPROUTBOAT_ACCOUNT",
     "SPROUTBOAT_INSECURE_STORAGE",
+    // Without a session bus the Linux secret service is unreachable, so the CLI falls back to the plain file at once.
+    "DBUS_SESSION_BUS_ADDRESS",
   ])
     delete env[name];
   return {
@@ -208,7 +210,7 @@ describe("moving saved logins from the old two files", () => {
     expect(await Bun.file(join(configDir, "sproutboat", "profiles.json")).exists()).toBe(false);
   });
 
-  test("whoami warns in plain text when a fallback key lives in profiles.json", async () => {
+  test("whoami only reads the stored key: it prints no plain-text warning, run after run", async () => {
     const cloud = startFakeCloud();
     try {
       const { configDir, project } = await scratch();
@@ -239,17 +241,12 @@ describe("moving saved logins from the old two files", () => {
         }),
       );
       const path = join(configDir, "sproutboat", "profiles.json");
-      const run = await cli(configDir, project, ["whoami"]);
-      expect(run.code).toBe(0);
-      expect(run.stderr).toBe(
-        [
-          "! no keychain is available here, so the key is saved in plain text",
-          `  ${path}  (readable by your user only)`,
-          "  in CI, use SPROUTBOAT_API_TOKEN instead of logging in",
-          "",
-        ].join("\n"),
-      );
-      expect(run.stdout).toContain(`  store     plain file at ${path}\n`);
+      for (let round = 0; round < 2; round += 1) {
+        const run = await cli(configDir, project, ["whoami"]);
+        expect(run.code).toBe(0);
+        expect(run.stderr).toBe("");
+        expect(run.stdout).toContain(`  store     plain file at ${path}\n`);
+      }
     } finally {
       cloud.stop();
     }
@@ -347,6 +344,168 @@ describe("moving saved logins from the old two files", () => {
       expect(store.profiles.default.store).toBe("file");
       expect(store.profiles.default.teams.acme).toMatchObject({ store: "file", token: FAKE_KEY });
       expect(await Bun.file(join(configDir, "sproutboat", "credentials.json")).exists()).toBe(false);
+    } finally {
+      cloud.stop();
+    }
+  });
+});
+
+const WARNING_HEAD = "no keychain is available here, so the key is saved in plain text";
+const warningCount = (text: string) => text.split(WARNING_HEAD).length - 1;
+
+describe("the plain-text warning is printed once per run, and only when a key is saved", () => {
+  const failing: Keychain = {
+    async get() {
+      throw new Error("no keychain");
+    },
+    async set() {
+      throw new Error("no keychain");
+    },
+    async delete() {
+      throw new Error("no keychain");
+    },
+  };
+
+  test("a migration on a box with no keychain prints it once", async () => {
+    const cloud = startFakeCloud();
+    const { configDir } = await scratch();
+    await writeFile(join(configDir, "sproutboat", "credentials.json"), legacyLogin(cloud.url));
+    const previous = process.env.SPROUTBOAT_CONFIG_DIR;
+    process.env.SPROUTBOAT_CONFIG_DIR = configDir;
+    delete process.env.SPROUTBOAT_INSECURE_STORAGE;
+    const { io, err } = captureIo();
+    try {
+      const result = await ensureLoginStore(io, { keychain: failing });
+      expect(result).toEqual({ migrated: true, fallback: true });
+    } finally {
+      cloud.stop();
+      if (previous === undefined) delete process.env.SPROUTBOAT_CONFIG_DIR;
+      else process.env.SPROUTBOAT_CONFIG_DIR = previous;
+    }
+    expect(warningCount(err.join("\n"))).toBe(1);
+  });
+
+  // The CLI process has no keychain only on Linux (no session bus); elsewhere it would reach the real one.
+  const noKeychainBox = test.skipIf(process.platform !== "linux");
+
+  noKeychainBox("login --token prints it once, and the next whoami prints none", async () => {
+    const cloud = startFakeCloud();
+    try {
+      const { configDir, project } = await scratch();
+      const path = join(configDir, "sproutboat", "profiles.json");
+      const login = await cli(configDir, project, ["login", "--api-url", cloud.url, "--token", FAKE_KEY]);
+      expect(login.code).toBe(0);
+      expect(login.stderr).toBe(
+        [
+          `! ${WARNING_HEAD}`,
+          `  ${path}  (readable by your user only)`,
+          "  in CI, use SPROUTBOAT_API_TOKEN instead of logging in",
+          "",
+        ].join("\n"),
+      );
+      const who = await cli(configDir, project, ["whoami"], { SPROUTBOAT_API_URL: cloud.url });
+      expect(who.code).toBe(0);
+      expect(who.stderr).toBe("");
+    } finally {
+      cloud.stop();
+    }
+  });
+
+  noKeychainBox("a login that also migrates the old files prints it once", async () => {
+    const cloud = startFakeCloud();
+    try {
+      const { configDir, project } = await scratch();
+      await writeFile(join(configDir, "sproutboat", "credentials.json"), legacyLogin(cloud.url));
+      const login = await cli(configDir, project, ["login", "--api-url", cloud.url, "--token", FAKE_KEY]);
+      expect(login.code).toBe(0);
+      expect(login.stdout).toContain("… moving saved logins into the plain file (one time)\n");
+      expect(login.stdout).toContain("saved the key for acme");
+      expect(warningCount(login.stderr)).toBe(1);
+    } finally {
+      cloud.stop();
+    }
+  });
+
+  noKeychainBox("a migration alone, run by the first command that needs a login, prints it once", async () => {
+    const cloud = startFakeCloud();
+    try {
+      const { configDir, project } = await scratch();
+      await writeFile(join(configDir, "sproutboat", "credentials.json"), legacyLogin(cloud.url));
+      const first = await cli(configDir, project, ["whoami"], { SPROUTBOAT_API_URL: cloud.url });
+      expect(first.code).toBe(0);
+      expect(first.stdout).toContain("… moving saved logins into the plain file (one time)\n");
+      expect(warningCount(first.stderr)).toBe(1);
+      const second = await cli(configDir, project, ["whoami"], { SPROUTBOAT_API_URL: cloud.url });
+      expect(second.code).toBe(0);
+      expect(warningCount(second.stderr)).toBe(0);
+    } finally {
+      cloud.stop();
+    }
+  });
+});
+
+describe("the old names-only profiles.json in the old macOS folder", () => {
+  // The old place (~/.config/sproutboat) is its own folder only on macOS; elsewhere it is the current one.
+  const macOnly = test.skipIf(process.platform !== "darwin");
+  const NAMES = (apiUrl: string) =>
+    JSON.stringify({ version: 1, activeProfile: "work", profiles: { work: { endpoint: apiUrl } } });
+
+  /** A scratch HOME with the old files in ~/.config/sproutboat, and the plain store forced so no keychain is touched. */
+  async function oldPlace(names: string | undefined, apiUrl: string) {
+    const { project } = await scratch();
+    const home = await mkdtemp(join(tmpdir(), "sb-oldplace-"));
+    roots.push(home);
+    const folder = join(home, ".config", "sproutboat");
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "credentials.json"), legacyLogin(apiUrl));
+    if (names !== undefined) await writeFile(join(folder, "profiles.json"), names);
+    const run = () => {
+      const env: Record<string, string | undefined> = cliEnv("", {
+        HOME: home,
+        SPROUTBOAT_INSECURE_STORAGE: "1",
+        SPROUTBOAT_API_URL: apiUrl,
+      });
+      delete env.SPROUTBOAT_CONFIG_DIR;
+      delete env.XDG_CONFIG_HOME;
+      const child = Bun.spawn([process.execPath, MAIN, "whoami"], {
+        cwd: project,
+        env,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      return child.exited;
+    };
+    return { folder, newFile: join(home, "Library", "Preferences", "sproutboat", "profiles.json"), run };
+  }
+
+  macOnly("is folded into the new file and then removed with credentials.json", async () => {
+    const cloud = startFakeCloud();
+    try {
+      const { folder, newFile, run } = await oldPlace(NAMES(cloud.url), cloud.url);
+      expect(await run()).toBe(0);
+      expect(await Bun.file(join(folder, "credentials.json")).exists()).toBe(false);
+      expect(await Bun.file(join(folder, "profiles.json")).exists()).toBe(false);
+      const store = JSON.parse(await readFile(newFile, "utf8"));
+      expect(store.version).toBe(2);
+      expect(store.activeProfile).toBe("work");
+      expect(store.profiles.work.teams.acme).toMatchObject({ store: "file", token: FAKE_KEY });
+    } finally {
+      cloud.stop();
+    }
+  });
+
+  macOnly("a file that is not the old names format is never read or deleted", async () => {
+    const cloud = startFakeCloud();
+    try {
+      for (const text of [JSON.stringify({ version: 2, profiles: {} }), "not json at all"]) {
+        const { folder, newFile, run } = await oldPlace(text, cloud.url);
+        expect(await run()).toBe(0);
+        expect(await Bun.file(join(folder, "credentials.json")).exists()).toBe(false);
+        expect(await readFile(join(folder, "profiles.json"), "utf8")).toBe(text);
+        const store = JSON.parse(await readFile(newFile, "utf8"));
+        expect(store.profiles.default.teams.acme).toMatchObject({ store: "file", token: FAKE_KEY });
+      }
     } finally {
       cloud.stop();
     }
