@@ -29,6 +29,10 @@ export type StoredTeam = {
   store?: StoreKind;
   /** True when --insecure-storage or its environment variable chose the plain file. */
   insecure?: boolean;
+  /** Moved from an older CLI's files while its Cloud did not answer: checked, and cleared, the first time it is used. */
+  unchecked?: boolean;
+  /** Still in this older CLI file, not moved yet (shown by whoami; never written). */
+  oldFile?: string;
 };
 
 export type TeamInput = StoredTeam & { token: string };
@@ -40,6 +44,7 @@ export type Profile = {
   team?: string;
   store?: StoreKind;
   insecure?: boolean;
+  unchecked?: boolean;
   teams: Record<string, StoredTeam>;
 };
 
@@ -51,6 +56,7 @@ export type ProfileRecord = {
   store?: StoreKind;
   token?: string;
   insecure?: boolean;
+  unchecked?: boolean;
   teams: Record<string, TeamRecord>;
 };
 type StoreData = {
@@ -329,6 +335,7 @@ function parseNewTeam(value: JsonValue | undefined): TeamRecord | undefined {
   const created = str(input.created);
   if (created !== undefined && created.length > 0) team.created = created;
   if (input.insecure === true) team.insecure = true;
+  if (input.unchecked === true) team.unchecked = true;
   if (store === "file" && token !== undefined) team.token = token;
   return team;
 }
@@ -355,6 +362,7 @@ function parseNewProfiles(input: JsonObject): StoreData | undefined {
       teams,
     };
     if (entry.insecure === true) profile.insecure = true;
+    if (entry.unchecked === true) profile.unchecked = true;
     if (Object.keys(teams).length === 0) {
       const token = str(entry.token);
       if (token !== undefined) {
@@ -484,7 +492,7 @@ async function adoptPreviousStore(previous: StoreData): Promise<StoreData> {
   return previous;
 }
 
-function publicTeam(team: TeamRecord): StoredTeam {
+function publicTeam(team: TeamRecord, oldFile?: string): StoredTeam {
   const out: StoredTeam = {
     id: team.id,
     name: team.name,
@@ -495,18 +503,26 @@ function publicTeam(team: TeamRecord): StoredTeam {
   };
   if (team.created !== undefined) out.created = team.created;
   if (team.insecure === true) out.insecure = true;
+  if (team.unchecked === true) out.unchecked = true;
+  if (team.store === undefined && oldFile !== undefined) out.oldFile = oldFile;
   return out;
 }
 
-function publicProfile(profile: ProfileRecord): Profile {
+function publicProfile(profile: ProfileRecord, oldFile?: string): Profile {
   const teams: Record<string, StoredTeam> = {};
-  for (const [slug, team] of Object.entries(profile.teams)) teams[slug] = publicTeam(team);
+  for (const [slug, team] of Object.entries(profile.teams)) teams[slug] = publicTeam(team, oldFile);
   const out: Profile = { apiUrl: profile.apiUrl, kind: profile.kind, team: profile.team, teams };
   const stores = new Set(Object.values(teams).map((team) => team.store));
   if (stores.size === 1) out.store = [...stores][0];
   else if (stores.size === 0) out.store = profile.store ?? (profile.token !== undefined ? "file" : undefined);
   if (profile.insecure === true) out.insecure = true;
+  if (profile.unchecked === true) out.unchecked = true;
   return out;
+}
+
+/** The older CLI file that still holds a key not moved yet: only ever a file that was read in this run. */
+function oldKeyFile(data: StoreData): string | undefined {
+  return data.legacy ? data.legacyFiles[0] : undefined;
 }
 
 function uniformProfileStore(profile: ProfileRecord): StoreKind | undefined {
@@ -538,6 +554,7 @@ type JsonTeam = {
   store: StoreKind;
   created?: string;
   insecure?: boolean;
+  unchecked?: boolean;
   token?: string;
 };
 
@@ -547,6 +564,7 @@ type JsonProfile = {
   team?: string;
   store: StoreKind;
   insecure?: boolean;
+  unchecked?: boolean;
   token?: string;
   teams: Record<string, JsonTeam>;
 };
@@ -563,6 +581,7 @@ function serializeTeam(team: TeamRecord): JsonTeam {
   };
   if (team.created !== undefined && team.created.length > 0) out.created = team.created;
   if (team.insecure === true) out.insecure = true;
+  if (team.unchecked === true) out.unchecked = true;
   if (store === "file" && team.token !== undefined) out.token = team.token;
   return out;
 }
@@ -575,6 +594,7 @@ function serializeProfile(profile: ProfileRecord): JsonProfile {
   if (profile.kind !== undefined) out.kind = profile.kind;
   if (profile.team !== undefined) out.team = profile.team;
   if (profile.insecure === true) out.insecure = true;
+  if (Object.keys(teams).length === 0 && profile.unchecked === true) out.unchecked = true;
   if (Object.keys(teams).length === 0 && store === "file" && profile.token !== undefined) out.token = profile.token;
   return out;
 }
@@ -705,6 +725,7 @@ async function materializeLegacy(
       fallback ||= put.fallback;
       forced ||= put.forced;
       profile.store = put.store;
+      profile.unchecked = true;
       if (put.store === "keychain") delete profile.token;
     }
     for (const [slug, team] of Object.entries(profile.teams)) {
@@ -714,6 +735,7 @@ async function materializeLegacy(
       fallback ||= put.fallback;
       forced ||= put.forced;
       team.store = put.store;
+      team.unchecked = true;
       if (put.store === "keychain") delete team.token;
     }
     profile.store = uniformProfileStore(profile) ?? profile.store;
@@ -721,15 +743,9 @@ async function materializeLegacy(
   return { fallback, forced };
 }
 
-/** Keys from an older CLI that were not moved yet (the Cloud was unreachable) stay in their files; this CLI does not edit them. */
-export class LoginsNotMovedError extends Error {
-  constructor() {
-    super("the logins saved by an older CLI have not moved yet");
-  }
-}
-
-function assertMoved(data: StoreData): void {
-  if (pendingKeys(data)) throw new LoginsNotMovedError();
+/** Before any write: keys an older CLI saved are moved first, unchecked, so writing logins.json never loses one. */
+async function moveLegacyFirst(data: StoreData, options: StoreOptions): Promise<void> {
+  if (data.legacy) await materializeLegacy(data, options);
 }
 
 // ---- Profile lookup ----
@@ -794,13 +810,14 @@ export async function listProfiles(): Promise<ProfileSummary[]> {
   return Object.entries(data.profiles).map(([name, profile]) => ({
     name,
     active: name === data.activeProfile,
-    profile: publicProfile(profile),
+    profile: publicProfile(profile, oldKeyFile(data)),
   }));
 }
 
 export async function getProfile(name: string): Promise<Profile | undefined> {
-  const profile = (await readStore()).profiles[name];
-  return profile === undefined ? undefined : publicProfile(profile);
+  const data = await readStore();
+  const profile = data.profiles[name];
+  return profile === undefined ? undefined : publicProfile(profile, oldKeyFile(data));
 }
 
 export async function activeProfileName(): Promise<string | undefined> {
@@ -811,21 +828,25 @@ export async function activeApiUrl(): Promise<string | undefined> {
   return activeUrl(await readStore());
 }
 
-export async function useProfile(name: string): Promise<boolean> {
+export async function useProfile(name: string, options: StoreOptions = {}): Promise<boolean> {
   const data = await readStore();
   if (!data.profiles[name]) return false;
-  assertMoved(data);
+  await moveLegacyFirst(data, options);
   data.activeProfile = name;
   await writeNewStore(data);
   return true;
 }
 
-export async function setDefaultTeam(profileName: string, slug: string): Promise<"ok" | "no-profile" | "no-team"> {
+export async function setDefaultTeam(
+  profileName: string,
+  slug: string,
+  options: StoreOptions = {},
+): Promise<"ok" | "no-profile" | "no-team"> {
   const data = await readStore();
   const profile = data.profiles[profileName];
   if (!profile) return "no-profile";
   if (!profile.teams[slug]) return "no-team";
-  assertMoved(data);
+  await moveLegacyFirst(data, options);
   profile.team = slug;
   await writeNewStore(data);
   return "ok";
@@ -836,8 +857,25 @@ export async function savedProfileName(apiUrl: string): Promise<string | undefin
 }
 
 export async function savedProfile(apiUrl: string): Promise<Profile | undefined> {
-  const found = findProfile(await readStore(), apiUrl);
-  return found === undefined ? undefined : publicProfile(found.profile);
+  const data = await readStore();
+  const found = findProfile(data, apiUrl);
+  return found === undefined ? undefined : publicProfile(found.profile, oldKeyFile(data));
+}
+
+/** Keys moved unchecked answered the Cloud: ordinary logins from now on. No `slugs` means the login with no team. One write for all. */
+export async function markChecked(apiUrl: string, slugs?: readonly string[]): Promise<void> {
+  const data = await readStore();
+  if (data.legacy) return;
+  const found = findProfile(data, apiUrl);
+  if (!found) return;
+  const holders = slugs === undefined ? [found.profile] : slugs.map((slug) => found.profile.teams[slug]);
+  let changed = false;
+  for (const holder of holders) {
+    if (holder?.unchecked !== true) continue;
+    delete holder.unchecked;
+    changed = true;
+  }
+  if (changed) await writeNewStore(data);
 }
 
 export async function storedTeamToken(
@@ -1022,7 +1060,7 @@ export async function forgetToken(
   if (!found) return { removed: false, remaining: [] };
   const { name, profile } = found;
   if (team !== undefined && !profile.teams[team]) return { removed: false, remaining: Object.keys(profile.teams) };
-  assertMoved(data);
+  await moveLegacyFirst(data, options);
   let remaining: string[] = [];
   if (team !== undefined) {
     const removed = profile.teams[team]!;
@@ -1059,7 +1097,7 @@ export type MigrationProfile = {
   kind?: EndpointKind;
   team?: string;
   teams: MigrationTeam[];
-  teamless?: { token: string; meta: StoredTeam };
+  teamless?: { token: string; meta: StoredTeam; unchecked?: boolean };
 };
 export type MigrationState = {
   activeProfile?: string;
@@ -1138,6 +1176,7 @@ export async function applyMigration(state: MigrationState, options: StoreOption
         created: entry.team.created,
         store: stored.store,
       };
+      if (entry.team.unchecked === true) team.unchecked = true;
       if (stored.store === "file") team.token = entry.token;
       teams[entry.slug] = team;
       entries.push({ profile: profile.name, slug: entry.slug, store: stored.store });
@@ -1151,6 +1190,7 @@ export async function applyMigration(state: MigrationState, options: StoreOption
     if (Object.keys(teams).length === 0 && profile.teamless) {
       const stored = await put(profile.apiUrl, undefined, profile.teamless.token);
       record.store = stored.store;
+      if (profile.teamless.unchecked === true) record.unchecked = true;
       if (stored.store === "file") record.token = profile.teamless.token;
       entries.push({ profile: profile.name, store: stored.store });
     } else {

@@ -36,7 +36,7 @@ export function fakeLogin(cloudUrl: string) {
               name: "Acme Inc",
               role: "developer",
               keyId: "key_7f2a",
-              keyName: "CLI on macbook-air.local (2026-12-15, 4k7f)",
+              keyName: "CLI on macbook-air.local (4k7f)",
               store: "file",
               token: FAKE_KEY,
             },

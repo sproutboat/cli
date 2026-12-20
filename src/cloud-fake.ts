@@ -10,6 +10,22 @@ export const FAKE_KEY = "sbk_fakekey0123456789";
 
 export type FakeKeyIdentity = { slug: string; name: string; keyName?: string };
 
+/** Better Auth's error for a key name over `maximumNameLength` (32 by default, which the real Cloud keeps). */
+export const KEY_NAME_ERROR = "The name length is either too large or too small.";
+const KEY_NAME_LIMIT = 32;
+
+/** The real Cloud's `plain(hostname, 64, "unknown device")` (sproutboat-cloud src/device.ts). */
+function cloudHostname(value: JsonValue | undefined): string {
+  const text = isString(value)
+    ? value
+        .replace(/\p{Cc}/gu, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 64)
+    : "";
+  return text || "unknown device";
+}
+
 export type FakeOptions = {
   tokenReplies?: { status: number; body: JsonObject }[];
   /** Extra team keys for whoami: bearer token -> the team and key name it stands for. FAKE_KEY stays acme. */
@@ -167,6 +183,8 @@ export function startFakeCloud(options: FakeOptions = {}) {
   const manifests = new Set<string>();
   const replies = [...(options.tokenReplies ?? [])];
   let tokenPolls = 0;
+  let deviceHostname = "unknown device";
+  const mintedKeyNames: string[] = [];
   let revoked = false;
   let appExists = options.appExists ?? false;
   const reusedWarning = () =>
@@ -430,7 +448,8 @@ export function startFakeCloud(options: FakeOptions = {}) {
         auth: request.headers.get("authorization"),
       });
       if (path === "/v1/config") return Response.json({ ingress: "public", github: false, public_url: null });
-      if (path === "/v1/device/code")
+      if (path === "/v1/device/code") {
+        deviceHostname = cloudHostname(parseBody(body)?.hostname);
         return Response.json({
           device_code: "dc-secret",
           user_code: "ABCD-EFGH",
@@ -439,15 +458,22 @@ export function startFakeCloud(options: FakeOptions = {}) {
           expires_in: 600,
           interval: 5,
         });
+      }
       if (path === "/v1/device/token") {
         tokenPolls++;
         const next = replies.length > 1 ? replies.shift()! : replies[0];
+        if (next && next.status !== 200) return Response.json(next.body, { status: next.status });
+        // The real Cloud mints the key as `CLI on <hostname>` and Better Auth checks `name.length` before anything is stored.
+        const keyName = `CLI on ${deviceHostname}`;
+        if (keyName.length > KEY_NAME_LIMIT)
+          return Response.json({ error: KEY_NAME_ERROR, code: "INVALID_NAME_LENGTH" }, { status: 400 });
+        mintedKeyNames.push(keyName);
         if (next) return Response.json(next.body, { status: next.status });
         return Response.json({
           access_token: FAKE_KEY,
           token_type: "Bearer",
           key_id: "key_7f2a",
-          key_name: "CLI on testbox",
+          key_name: keyName,
           organization: { id: "org_1", slug: "acme", name: "Acme Inc" },
           role: "developer",
         });
@@ -1021,6 +1047,8 @@ export function startFakeCloud(options: FakeOptions = {}) {
     get tokenPolls() {
       return tokenPolls;
     },
+    /** The key names the device login minted, in order. */
+    mintedKeyNames,
     get revoked() {
       return revoked;
     },

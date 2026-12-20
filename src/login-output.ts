@@ -119,7 +119,7 @@ export function formatLogout(view: LogoutView, style: { color: boolean }): Login
   const key = view.keyName && view.keyName.length > 0 ? view.keyName : `the key for ${view.slug}`;
   if (view.server === "unreachable") {
     lines.push(formatWarning(`could not reach ${view.host}, so the key may still work`, style));
-    lines.push({ stream: "err", text: "  next: delete it under Settings, API keys" });
+    lines.push({ stream: "err", text: `  next: delete it under Settings, API keys on ${view.host}` });
   } else if (view.server === "revoked") {
     lines.push({
       stream: "out",

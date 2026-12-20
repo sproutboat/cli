@@ -4,7 +4,7 @@ import {
   migrationMoveLine,
   removedFromValue,
   savedStoreValue,
-  storeLineValue,
+  storeLines,
 } from "./store-output";
 
 const plain = { color: false };
@@ -34,38 +34,40 @@ describe("store wording", () => {
     expect(savedStoreValue("file", "dash.sproutboat.com/acme", "darwin")).toBe("plain file");
   });
 
-  test("whoami store line names one team's item, a shared keychain label, the plain file path or mixed stores", () => {
+  test("whoami store lines give the real place of each key: keychain item, plain file, old file, unchecked", () => {
+    const keyPath = "/x/sproutboat/logins.json";
     expect(
-      storeLineValue(
-        [{ slug: "acme", store: "keychain", item: "dash.sproutboat.com/acme" }],
-        "/x/logins.json",
-        "darwin",
-      ),
-    ).toBe("macOS keychain (item sproutboat-cli / dash.sproutboat.com/acme)");
+      storeLines([{ slug: "acme", store: "keychain", item: "dash.sproutboat.com/acme" }], keyPath, "darwin"),
+    ).toEqual(["macOS keychain: sproutboat-cli / dash.sproutboat.com/acme"]);
+    expect(storeLines([{ slug: "acme", store: "file", item: "dash.sproutboat.com/acme" }], keyPath, "linux")).toEqual([
+      "plain file at /x/sproutboat/logins.json",
+    ]);
     expect(
-      storeLineValue(
+      storeLines(
         [
           { slug: "acme", store: "keychain", item: "dash.sproutboat.com/acme" },
-          { slug: "side", store: "keychain", item: "dash.sproutboat.com/side" },
+          { slug: "side-team", store: "file", item: "dash.sproutboat.com/side-team" },
+          { slug: "old", store: "keychain", item: "dash.sproutboat.com/old", unchecked: true },
         ],
-        "/x/logins.json",
+        keyPath,
         "darwin",
       ),
-    ).toBe("macOS keychain");
-    expect(storeLineValue([{ slug: "acme", store: "file" }], "/x/logins.json", "linux")).toBe(
-      "plain file at /x/logins.json",
-    );
+    ).toEqual([
+      "acme       macOS keychain: sproutboat-cli / dash.sproutboat.com/acme",
+      "side-team  plain file at /x/sproutboat/logins.json",
+      "old        macOS keychain: sproutboat-cli / dash.sproutboat.com/old, not checked yet",
+    ]);
     expect(
-      storeLineValue(
-        [
-          { slug: "acme", store: "keychain", item: "dash/acme" },
-          { slug: "side", store: "file" },
-        ],
-        "/x/logins.json",
+      storeLines(
+        [{ slug: "acme", store: "file", item: "h/acme", oldFile: "/x/sproutboat/credentials.json" }],
+        keyPath,
         "win32",
       ),
-    ).toBe("acme: Windows credential manager; side: plain file at /x/logins.json");
-    expect(storeLineValue([], "/x/logins.json", "darwin")).toBe("");
+    ).toEqual(["/x/sproutboat/credentials.json (saved by an older CLI, not moved yet)"]);
+    expect(storeLines([{ slug: "acme", store: "keychain", item: "h/acme" }], keyPath, "win32")).toEqual([
+      "Windows credential manager: sproutboat-cli / h/acme",
+    ]);
+    expect(storeLines([], keyPath, "darwin")).toEqual([]);
   });
 
   test("logout removal, migration move line and platform keychain labels", () => {
@@ -82,7 +84,7 @@ describe("store wording", () => {
     const text = [
       ...formatPlaintextWarning("/x/logins.json", plain).map((line) => line.text),
       savedStoreValue("keychain", "dash/acme", "darwin"),
-      storeLineValue([{ slug: "acme", store: "file" }], "/x/logins.json", "darwin"),
+      ...storeLines([{ slug: "acme", store: "file", item: "h/acme", unchecked: true }], "/x/logins.json", "darwin"),
       migrationMoveLine("keychain", "darwin"),
     ].join("\n");
     expect(text).not.toMatch(/\p{Extended_Pictographic}|\u2014|\u2013/u);

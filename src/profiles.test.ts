@@ -8,7 +8,7 @@ import {
   applyMigration,
   forgetToken,
   listProfiles,
-  LoginsNotMovedError,
+  markChecked,
   profileNameForUrl,
   readMigrationState,
   savedProfile,
@@ -245,13 +245,36 @@ describe("reading unmigrated files", () => {
     expect((await listProfiles()).map((entry) => entry.name)).toEqual(["default", "dash.sproutboat.com"]);
   });
 
-  test("profile use on an unmoved old file stops and leaves the old pair exactly as it was", async () => {
-    const original = v1File(LOCAL);
-    await writeFile(join(directory, "credentials.json"), original);
-    await expect(useProfile("dash.sproutboat.com")).rejects.toBeInstanceOf(LoginsNotMovedError);
-    expect(await readFile(join(directory, "credentials.json"), "utf8")).toBe(original);
-    expect(await readdir(directory)).toEqual(["credentials.json"]);
-    expect(await activeApiUrl()).toBe(LOCAL);
+  test("profile use on an unmoved old file moves every key first, unchecked, and never loses one", async () => {
+    await writeFile(join(directory, "credentials.json"), v1File(LOCAL));
+    const keychain = memoryKeychain();
+    expect(await useProfile("dash.sproutboat.com", { keychain: keychain.backend })).toBe(true);
+    expect(await readdir(directory)).toEqual(["logins.json"]);
+    expect(await activeApiUrl()).toBe(CLOUD);
+    expect(keychain.items).toEqual(
+      new Map([
+        ["localhost:8787", "community-token"],
+        ["dash.sproutboat.com/acme", "cloud-token"],
+      ]),
+    );
+    const stored = JSON.parse(await readFile(join(directory, "logins.json"), "utf8"));
+    expect(stored.profiles["dash.sproutboat.com"].teams.acme).toMatchObject({ store: "keychain", unchecked: true });
+    expect(stored.profiles.default).toMatchObject({ store: "keychain", unchecked: true });
+    expect(JSON.stringify(stored)).not.toContain("token");
+    expect(await savedToken(CLOUD, "acme", { keychain: keychain.backend })).toBe("cloud-token");
+    expect((await savedProfile(CLOUD))?.teams.acme).toMatchObject({ store: "keychain", unchecked: true });
+  });
+
+  test("while unmoved, a team says which old file holds its key; markChecked clears the unchecked mark later", async () => {
+    await writeFile(join(directory, "credentials.json"), v1File(LOCAL));
+    expect((await savedProfile(CLOUD))?.teams.acme?.oldFile).toBe(join(directory, "credentials.json"));
+    const keychain = memoryKeychain();
+    await setDefaultTeam("dash.sproutboat.com", "acme", { keychain: keychain.backend });
+    expect((await savedProfile(CLOUD))?.teams.acme?.oldFile).toBeUndefined();
+    await markChecked(CLOUD, ["acme"]);
+    expect((await savedProfile(CLOUD))?.teams.acme?.unchecked).toBeUndefined();
+    await markChecked(LOCAL);
+    expect((await savedProfile(LOCAL))?.unchecked).toBeUndefined();
   });
 
   test("migration reads every key once and writes the one metadata file with keychain items", async () => {

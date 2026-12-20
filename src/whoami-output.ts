@@ -14,7 +14,8 @@ export type WhoamiTeam = {
   isDefault: boolean;
 };
 
-export type WhoamiInfo = { email?: string; store?: string };
+/** `store` is one line, or one line per key (the first is labelled, the rest line up under it). */
+export type WhoamiInfo = { email?: string; store?: readonly string[] };
 
 /** One line and the stream it belongs on: `✓` results go to stdout, `!` and `✗` lines with their next step to stderr. */
 export type WhoamiLine = { stream: "out" | "err"; text: string };
@@ -70,7 +71,10 @@ export function formatWhoami(
   }
   if (info.email !== undefined && info.email.length > 0)
     lines.push({ stream: "out", text: `  ${"email".padEnd(LABEL_WIDTH)}${paint("2")(info.email)}` });
-  if (info.store !== undefined && info.store.length > 0)
-    lines.push({ stream: "out", text: `  ${"store".padEnd(LABEL_WIDTH)}${info.store}` });
+  (info.store ?? [])
+    .filter((store) => store.length > 0)
+    .forEach((store, index) =>
+      lines.push({ stream: "out", text: `  ${(index === 0 ? "store" : "").padEnd(LABEL_WIDTH)}${store}` }),
+    );
   return lines;
 }
