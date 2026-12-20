@@ -8,6 +8,7 @@ import {
   applyMigration,
   forgetToken,
   listProfiles,
+  LoginsNotMovedError,
   profileNameForUrl,
   readMigrationState,
   savedProfile,
@@ -73,12 +74,12 @@ afterEach(async () => {
 });
 
 describe("the one metadata file and the keychain", () => {
-  test("a keychain login keeps the token out of profiles.json, under service sproutboat-cli and host/team", async () => {
+  test("a keychain login keeps the token out of logins.json, under service sproutboat-cli and host/team", async () => {
     const keychain = memoryKeychain();
     const saved = await saveTeam(CLOUD, "acme", team("acme"), { keychain: keychain.backend });
     expect(saved).toMatchObject({ profile: "default", store: "keychain", item: "dash.sproutboat.com/acme" });
     expect(keychain.items.get("dash.sproutboat.com/acme")).toBe("sbk_acme");
-    const raw = await readFile(join(directory, "profiles.json"), "utf8");
+    const raw = await readFile(join(directory, "logins.json"), "utf8");
     expect(raw).not.toContain("sbk_acme");
     expect(JSON.parse(raw)).toMatchObject({
       version: 2,
@@ -95,8 +96,8 @@ describe("the one metadata file and the keychain", () => {
     });
     expect(JSON.parse(raw).profiles.default.teams.acme.token).toBeUndefined();
     expect(await savedToken(CLOUD, "acme", { keychain: keychain.backend })).toBe("sbk_acme");
-    expect(await readdir(directory)).toEqual(["profiles.json"]);
-    expect((await stat(join(directory, "profiles.json"))).mode & 0o777).toBe(0o600);
+    expect(await readdir(directory)).toEqual(["logins.json"]);
+    expect((await stat(join(directory, "logins.json"))).mode & 0o777).toBe(0o600);
     expect((await stat(directory)).mode & 0o777).toBe(0o700);
   });
 
@@ -114,11 +115,11 @@ describe("the one metadata file and the keychain", () => {
     expect(await activeApiUrl()).toBe(CLOUD);
   });
 
-  test("when the keychain throws, the key goes into profiles.json in plain text with a warning result", async () => {
+  test("when the keychain throws, the key goes into logins.json in plain text with a warning result", async () => {
     const keychain = memoryKeychain(true);
     const saved = await saveTeam(CLOUD, "acme", team("acme"), { keychain: keychain.backend });
     expect(saved).toMatchObject({ store: "file", fallback: true, forced: false });
-    const raw = JSON.parse(await readFile(join(directory, "profiles.json"), "utf8"));
+    const raw = JSON.parse(await readFile(join(directory, "logins.json"), "utf8"));
     expect(raw.profiles.default.store).toBe("file");
     expect(raw.profiles.default.teams.acme).toMatchObject({ store: "file", token: "sbk_acme" });
     expect(await savedToken(CLOUD, "acme")).toBe("sbk_acme");
@@ -244,13 +245,13 @@ describe("reading unmigrated files", () => {
     expect((await listProfiles()).map((entry) => entry.name)).toEqual(["default", "dash.sproutboat.com"]);
   });
 
-  test("profile use on an old file keeps the old pair readable", async () => {
-    await writeFile(join(directory, "credentials.json"), v1File(LOCAL));
-    expect(await useProfile("dash.sproutboat.com")).toBe(true);
-    const current = JSON.parse(await readFile(join(directory, "credentials.json"), "utf8"));
-    expect(current.version).toBe(1);
-    expect(current.activeApiUrl).toBe(CLOUD);
-    expect(await activeApiUrl()).toBe(CLOUD);
+  test("profile use on an unmoved old file stops and leaves the old pair exactly as it was", async () => {
+    const original = v1File(LOCAL);
+    await writeFile(join(directory, "credentials.json"), original);
+    await expect(useProfile("dash.sproutboat.com")).rejects.toBeInstanceOf(LoginsNotMovedError);
+    expect(await readFile(join(directory, "credentials.json"), "utf8")).toBe(original);
+    expect(await readdir(directory)).toEqual(["credentials.json"]);
+    expect(await activeApiUrl()).toBe(LOCAL);
   });
 
   test("migration reads every key once and writes the one metadata file with keychain items", async () => {
@@ -269,7 +270,7 @@ describe("reading unmigrated files", () => {
     const result = await applyMigration(kept, { keychain: keychain.backend });
     expect(result.fallback).toBe(false);
     expect(keychain.items.get("dash.sproutboat.com/acme")).toBe("moved");
-    expect(await readdir(directory)).toEqual(["profiles.json"]);
+    expect(await readdir(directory)).toEqual(["logins.json"]);
     expect(await readMigrationState()).toBeUndefined();
     expect(await savedToken("https://dash.sproutboat.com", "acme", { keychain: keychain.backend })).toBe("moved");
   });

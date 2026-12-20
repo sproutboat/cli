@@ -11,15 +11,15 @@ const plain = { color: false };
 
 describe("store wording", () => {
   test("the plain-file fallback warning is the exact three lines on stderr, with an amber ! in colour", () => {
-    expect(formatPlaintextWarning("/home/deploy/.config/sproutboat/profiles.json", plain)).toEqual([
+    expect(formatPlaintextWarning("/home/deploy/.config/sproutboat/logins.json", plain)).toEqual([
       { stream: "err", text: "! no keychain is available here, so the key is saved in plain text" },
-      { stream: "err", text: "  /home/deploy/.config/sproutboat/profiles.json  (readable by your user only)" },
+      { stream: "err", text: "  /home/deploy/.config/sproutboat/logins.json  (readable by your user only)" },
       { stream: "err", text: "  in CI, use SPROUTBOAT_API_TOKEN instead of logging in" },
     ]);
-    expect(formatPlaintextWarning("/x/profiles.json", { color: true })[0].text).toBe(
+    expect(formatPlaintextWarning("/x/logins.json", { color: true })[0].text).toBe(
       "\x1b[33m!\x1b[0m no keychain is available here, so the key is saved in plain text",
     );
-    expect(formatPlaintextWarning("/x/profiles.json", plain, { forced: true })[0].text).toBe(
+    expect(formatPlaintextWarning("/x/logins.json", plain, { forced: true })[0].text).toBe(
       "! saving the key in plain text (--insecure-storage)",
     );
   });
@@ -38,7 +38,7 @@ describe("store wording", () => {
     expect(
       storeLineValue(
         [{ slug: "acme", store: "keychain", item: "dash.sproutboat.com/acme" }],
-        "/x/profiles.json",
+        "/x/logins.json",
         "darwin",
       ),
     ).toBe("macOS keychain (item sproutboat-cli / dash.sproutboat.com/acme)");
@@ -48,12 +48,12 @@ describe("store wording", () => {
           { slug: "acme", store: "keychain", item: "dash.sproutboat.com/acme" },
           { slug: "side", store: "keychain", item: "dash.sproutboat.com/side" },
         ],
-        "/x/profiles.json",
+        "/x/logins.json",
         "darwin",
       ),
     ).toBe("macOS keychain");
-    expect(storeLineValue([{ slug: "acme", store: "file" }], "/x/profiles.json", "linux")).toBe(
-      "plain file at /x/profiles.json",
+    expect(storeLineValue([{ slug: "acme", store: "file" }], "/x/logins.json", "linux")).toBe(
+      "plain file at /x/logins.json",
     );
     expect(
       storeLineValue(
@@ -61,11 +61,11 @@ describe("store wording", () => {
           { slug: "acme", store: "keychain", item: "dash/acme" },
           { slug: "side", store: "file" },
         ],
-        "/x/profiles.json",
+        "/x/logins.json",
         "win32",
       ),
-    ).toBe("acme: Windows credential manager; side: plain file at /x/profiles.json");
-    expect(storeLineValue([], "/x/profiles.json", "darwin")).toBe("");
+    ).toBe("acme: Windows credential manager; side: plain file at /x/logins.json");
+    expect(storeLineValue([], "/x/logins.json", "darwin")).toBe("");
   });
 
   test("logout removal, migration move line and platform keychain labels", () => {
@@ -80,9 +80,9 @@ describe("store wording", () => {
 
   test("no emoji, em dash or en dash", () => {
     const text = [
-      ...formatPlaintextWarning("/x/profiles.json", plain).map((line) => line.text),
+      ...formatPlaintextWarning("/x/logins.json", plain).map((line) => line.text),
       savedStoreValue("keychain", "dash/acme", "darwin"),
-      storeLineValue([{ slug: "acme", store: "file" }], "/x/profiles.json", "darwin"),
+      storeLineValue([{ slug: "acme", store: "file" }], "/x/logins.json", "darwin"),
       migrationMoveLine("keychain", "darwin"),
     ].join("\n");
     expect(text).not.toMatch(/\p{Extended_Pictographic}|\u2014|\u2013/u);

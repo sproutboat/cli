@@ -49,7 +49,7 @@ beforeAll(async () => {
   );
   const bobProfile = `127.0.0.1-${new URL(B).port}`;
   await writeFile(
-    join(configDir, "sproutboat", "profiles.json"),
+    join(configDir, "sproutboat", "logins.json"),
     JSON.stringify({
       version: 2,
       activeProfile: "default",
@@ -197,7 +197,7 @@ test("login --profile makes a new profile and leaves the default alone", async (
   const result = await cli(["login", "--profile", "ci", "--api-url", B, "--token", "bob-token"]);
   expect(result.code).toBe(0);
   expect(result.stdout).toContain(`saved the key for bob on ${B}`);
-  const names = JSON.parse(await readFile(join(configDir, "sproutboat", "profiles.json"), "utf8"));
+  const names = JSON.parse(await readFile(join(configDir, "sproutboat", "logins.json"), "utf8"));
   expect(names.version).toBe(2);
   expect(names.activeProfile).toBe("default");
   expect(names.profiles.ci.endpoint).toBe(B);

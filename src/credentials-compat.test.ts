@@ -1,6 +1,6 @@
 /**
- * One store replaces credentials.json and profiles.json. Older pinned CLIs lose the login after a migration
- * (owner decision 2026-12-15, release note); unmigrated version 1 files are still read and moved by the first login command.
+ * The login store lives in logins.json, a name older CLIs never read or write. Unmigrated version 1 files
+ * (credentials.json and the names-only profiles.json) are still read and moved by the first login command.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -58,11 +58,11 @@ const team = (slug: string, token: string): TeamInput => ({
 });
 
 describe("the one store and older pinned CLIs", () => {
-  test("a new login writes only profiles.json; an older CLI finds no credentials.json and sees no login", async () => {
+  test("a new login writes only logins.json; an older CLI finds no credentials.json and sees no login", async () => {
     await saveTeam(CLOUD, "acme", team("acme", "cloud-token"));
-    expect(await readdir(directory)).toEqual(["profiles.json"]);
+    expect(await readdir(directory)).toEqual(["logins.json"]);
     await expect(readFile(join(directory, "credentials.json"), "utf8")).rejects.toThrow();
-    const file = JSON.parse(await readFile(join(directory, "profiles.json"), "utf8"));
+    const file = JSON.parse(await readFile(join(directory, "logins.json"), "utf8"));
     expect(file.version).toBe(2);
     expect(file.profiles.default.endpoint).toBe(CLOUD);
     expect(file.profiles.default.teams.acme.token).toBe("cloud-token");

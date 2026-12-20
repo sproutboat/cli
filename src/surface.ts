@@ -224,7 +224,7 @@ export const COMMANDS: readonly Command[] = [
     args: "[--api-url <url>] [--token <token>] [--account <team>] [--insecure-storage]",
     brief: "",
     summary:
-      "Sign in, as the profile named by --profile (the first login makes `default`). On the Cloud: the device-code flow (RFC 8628), which prints a code and a link, opens the browser when it can, and stores an account API key named `CLI on <hostname> (<YYYY-MM-DD>, <4 chars>)` for the team you approve (--account preselects it). The key goes into the OS keychain (Bun.secrets, service `sproutboat-cli`, item `<endpoint host>/<team>`); when no keychain is available it is saved in plain text in profiles.json with a warning, and --insecure-storage chooses that file on purpose. Only profile names, endpoints and key metadata stay in profiles.json; earlier CLIs pinned in a project no longer see the login after a migration, and an earlier CLI (0.77.1 or earlier) that runs `login` afterward overwrites profiles.json: log out with this CLI first, or revoke the keys under Settings, API keys.",
+      "Sign in, as the profile named by --profile (the first login makes `default`). On the Cloud: the device-code flow (RFC 8628), which prints a code and a link, opens the browser when it can, and stores an account API key named `CLI on <hostname> (<YYYY-MM-DD>, <4 chars>)` for the team you approve (--account preselects it). The key goes into the OS keychain (Bun.secrets, service `sproutboat-cli`, item `<endpoint host>/<team>`); when no keychain is available it is saved in plain text in logins.json with a warning, and --insecure-storage chooses that file on purpose. Only profile names, endpoints and key metadata stay in logins.json; an earlier CLI (0.77.1 or earlier) never sees it, so log in again with the earlier CLI if you must use one: that makes its own separate login and key.",
   },
   {
     name: "logout",
@@ -388,17 +388,17 @@ export const ENV_VARS: readonly EnvVar[] = [
   {
     name: "SPROUTBOAT_CONFIG_DIR",
     purpose:
-      "Directory for profiles.json (default ~/Library/Preferences/sproutboat on macOS, ~/.config/sproutboat elsewhere; the old macOS place is still read).",
+      "Directory for logins.json (default ~/Library/Preferences/sproutboat on macOS, ~/.config/sproutboat elsewhere; the old macOS place is still read).",
   },
   {
     name: "SPROUTBOAT_AUTH_USE_KEYRING",
     purpose:
-      "Where login saves a key, read on every call and above every other choice: false saves it in the plain file profiles.json on purpose, with no warning; true requires the OS keychain and fails with a next step when none is available (no plain-file fallback); unset keeps the default, the keychain with the plain file as the fallback (and its warning). For CI use SPROUTBOAT_API_TOKEN instead of logging in.",
+      "Where login saves a key, read on every call and above every other choice: false saves it in the plain file logins.json on purpose, with no warning; true requires the OS keychain and fails with a next step when none is available (no plain-file fallback); unset keeps the default, the keychain with the plain file as the fallback (and its warning). For CI use SPROUTBOAT_API_TOKEN instead of logging in.",
   },
   {
     name: "SPROUTBOAT_INSECURE_STORAGE",
     purpose:
-      "When set to a truthy value, saves keys in plain text in profiles.json instead of the OS keychain (same as login --insecure-storage, and the same as SPROUTBOAT_AUTH_USE_KEYRING=false); SPROUTBOAT_AUTH_USE_KEYRING wins when both are set.",
+      "When set to a truthy value, saves keys in plain text in logins.json instead of the OS keychain (same as login --insecure-storage, and the same as SPROUTBOAT_AUTH_USE_KEYRING=false); SPROUTBOAT_AUTH_USE_KEYRING wins when both are set.",
   },
   {
     name: "NO_COLOR",

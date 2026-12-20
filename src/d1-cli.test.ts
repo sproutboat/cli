@@ -602,7 +602,7 @@ describe("global flags", () => {
     // The default login is a place nothing listens on; the named profile is the fake Cloud.
     const name = `127.0.0.1-${new URL(cloud.url).port}`;
     writeFileSync(
-      join(config, "sproutboat", "profiles.json"),
+      join(config, "sproutboat", "logins.json"),
       JSON.stringify({
         version: 2,
         activeProfile: "default",

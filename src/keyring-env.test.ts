@@ -55,7 +55,7 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-const storeText = () => readFile(join(root, "sproutboat", "profiles.json"), "utf8");
+const storeText = () => readFile(join(root, "sproutboat", "logins.json"), "utf8");
 
 function captureIo(interactive = false) {
   const out: string[] = [];
@@ -237,7 +237,7 @@ describe("SPROUTBOAT_AUTH_USE_KEYRING and the other ways to choose the store", (
       const error = await ensureLoginStore(io, { keychain: memoryKeychain(true).backend }).catch((e) => e);
       expect(error.failure?.next).toContain("SPROUTBOAT_AUTH_USE_KEYRING");
       expect(await readFile(credentials, "utf8")).toBe(old);
-      expect(await Bun.file(join(root, "sproutboat", "profiles.json")).exists()).toBe(false);
+      expect(await Bun.file(join(root, "sproutboat", "logins.json")).exists()).toBe(false);
     } finally {
       cloud.stop();
     }
@@ -249,7 +249,7 @@ describe("SPROUTBOAT_AUTH_USE_KEYRING and the other ways to choose the store", (
       slug: "acme",
       team: team("acme"),
       fallback: true,
-      keyPath: join(root, "sproutboat", "profiles.json"),
+      keyPath: join(root, "sproutboat", "logins.json"),
     });
     const session = await resolveSession({ apiUrl: "https://x.test", io, env: {}, login });
     expect(session.slug).toBe("acme");
@@ -294,7 +294,7 @@ describe("the variable through the CLI process", () => {
       new Response(child.stderr).text(),
       child.exited,
     ]);
-    return { code, stdout, stderr, file: join(base, "config", "sproutboat", "profiles.json") };
+    return { code, stdout, stderr, file: join(base, "config", "sproutboat", "logins.json") };
   }
 
   test("=false saves the key in the plain file with no warning (nothing touches a keychain)", async () => {

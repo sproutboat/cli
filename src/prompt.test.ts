@@ -241,7 +241,7 @@ async function seedTeams(configDir: string, apiUrl: string): Promise<void> {
     store: "file",
   });
   await writeFile(
-    join(configDir, "sproutboat", "profiles.json"),
+    join(configDir, "sproutboat", "logins.json"),
     JSON.stringify({
       version: 2,
       activeProfile: "default",

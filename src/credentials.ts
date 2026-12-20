@@ -44,7 +44,7 @@ export type Profile = {
 };
 
 type TeamRecord = StoredTeam;
-type ProfileRecord = {
+export type ProfileRecord = {
   apiUrl: string;
   kind?: EndpointKind;
   team?: string;
@@ -99,6 +99,14 @@ export function configDirectory(): string {
   return resolve(home(), ".config", "sproutboat");
 }
 
+/** The login store: metadata for every profile and team, in a file name no older CLI reads or writes. */
+export const LOGIN_STORE_FILE = "logins.json";
+
+function loginsPath(): string {
+  return resolve(configDirectory(), LOGIN_STORE_FILE);
+}
+
+/** Old CLIs (0.77.1 and earlier) keep their login here. It is only read to migrate, never written. */
 function credentialsPath(): string {
   return resolve(configDirectory(), "credentials.json");
 }
@@ -110,6 +118,7 @@ function legacyCredentialsPath(): string | undefined {
   return legacy === credentialsPath() ? undefined : legacy;
 }
 
+/** Old CLIs keep profile names here (version 1), and builds from main kept the version 2 login store here. Read to migrate, never written. */
 function profilesPath(): string {
   return resolve(configDirectory(), "profiles.json");
 }
@@ -120,8 +129,8 @@ function legacyProfilesPath(): string | undefined {
   return legacy === undefined ? undefined : resolve(dirname(legacy), "profiles.json");
 }
 
-export function profilesFilePath(): string {
-  return profilesPath();
+export function loginStoreFilePath(): string {
+  return loginsPath();
 }
 
 /** $HOME when set (as Wrangler's xdg-app-paths does), else the account's home directory. */
@@ -298,7 +307,7 @@ function legacyToStore(legacy: ParsedLegacy, files: string[]): StoreData {
   return { activeProfile: legacy.activeProfile, profiles, legacy: true, legacyFiles: files };
 }
 
-// ---- New (version 2 profiles.json) reading ----
+// ---- Version 2 reading (logins.json, and profiles.json from builds of main) ----
 
 function parseStoreKind(value: JsonValue | undefined): StoreKind | undefined {
   return value === "keychain" || value === "file" ? value : undefined;
@@ -390,7 +399,8 @@ async function readLegacyStore(profilesText: string | undefined): Promise<StoreD
   try {
     parsed = parseLegacyCredentials(JSON.parse(text), namesText);
   } catch {
-    throw new Error("could not read local Sproutboat credentials");
+    // Not a known old format: leave the file alone, it is not ours to read or remove.
+    return undefined;
   }
   if (!parsed) return undefined;
   // Only a file that parses as the old version 1 names file is ever listed for removal.
@@ -398,22 +408,80 @@ async function readLegacyStore(profilesText: string | undefined): Promise<StoreD
   return legacyToStore(parsed, files);
 }
 
-async function readStore(): Promise<StoreData> {
-  const profilesText = await readFileOrMissing(profilesPath());
-  if (profilesText !== undefined) {
-    let parsed: JsonObject | undefined;
-    try {
-      parsed = obj(JSON.parse(profilesText));
-    } catch {
-      throw new Error("could not read local Sproutboat profiles");
-    }
-    if (parsed?.version === 2) {
-      const store = parseNewProfiles(parsed);
-      if (store) return store;
-      throw new Error("could not read local Sproutboat profiles");
+/** The version 2 store that builds from main kept in profiles.json, before it moved to its own file name. */
+function readPreviousStore(profilesText: string | undefined): StoreData | undefined {
+  if (profilesText === undefined) return undefined;
+  try {
+    const parsed = obj(JSON.parse(profilesText));
+    return parsed?.version === 2 ? parseNewProfiles(parsed) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function pendingKeys(data: StoreData): boolean {
+  return Object.values(data.profiles).some((profile) => {
+    const teams = Object.values(profile.teams);
+    if (teams.length === 0) return profile.token !== undefined && profile.store === undefined;
+    return teams.some((team) => team.store === undefined);
+  });
+}
+
+/** Folds the old-format logins into the version 2 ones: the version 2 entry wins when both hold the same profile and team. */
+function foldLegacy(previous: StoreData, legacy: StoreData): StoreData {
+  const profiles: Record<string, ProfileRecord> = {};
+  for (const [name, profile] of Object.entries(previous.profiles))
+    profiles[name] = { ...profile, teams: { ...profile.teams } };
+  for (const [name, old] of Object.entries(legacy.profiles)) {
+    const held = profiles[name];
+    if (held === undefined) {
+      profiles[name] = old;
+    } else if (sameUrl(held.apiUrl, old.apiUrl)) {
+      for (const [slug, team] of Object.entries(old.teams)) held.teams[slug] ??= team;
+    } else {
+      profiles[profileNameForUrl(old.apiUrl, new Set(Object.keys(profiles)))] = old;
     }
   }
-  return (await readLegacyStore(profilesText)) ?? { profiles: {}, legacy: false, legacyFiles: [] };
+  const active = previous.activeProfile ?? legacy.activeProfile;
+  return {
+    activeProfile: active !== undefined && profiles[active] ? active : undefined,
+    profiles,
+    legacy: true,
+    legacyFiles: [...legacy.legacyFiles, profilesPath()],
+  };
+}
+
+async function readStore(): Promise<StoreData> {
+  const loginsText = await readFileOrMissing(loginsPath());
+  if (loginsText !== undefined) {
+    // Once logins.json exists it is the only store: credentials.json and profiles.json belong to an older CLI.
+    let parsed: JsonObject | undefined;
+    try {
+      parsed = obj(JSON.parse(loginsText));
+    } catch {
+      throw new Error("could not read local Sproutboat logins");
+    }
+    const store = parsed?.version === 2 ? parseNewProfiles(parsed) : undefined;
+    if (store) return store;
+    throw new Error("could not read local Sproutboat logins");
+  }
+  const profilesText = await readFileOrMissing(profilesPath());
+  const previous = readPreviousStore(profilesText);
+  const legacy = await readLegacyStore(profilesText);
+  if (previous !== undefined && legacy !== undefined && pendingKeys(legacy)) return foldLegacy(previous, legacy);
+  if (previous !== undefined) return await adoptPreviousStore(previous);
+  return legacy ?? { profiles: {}, legacy: false, legacyFiles: [] };
+}
+
+/** Moves the version 2 store from profiles.json to logins.json, once; an older CLI would replace it on its next login. */
+async function adoptPreviousStore(previous: StoreData): Promise<StoreData> {
+  previous.legacyFiles = [profilesPath()];
+  try {
+    await writeNewStore(previous);
+  } catch {
+    // Keep serving the data; the next write moves the file again.
+  }
+  return previous;
 }
 
 function publicTeam(team: TeamRecord): StoredTeam {
@@ -447,7 +515,7 @@ function uniformProfileStore(profile: ProfileRecord): StoreKind | undefined {
   return values.every((value) => value === values[0]) ? values[0] : undefined;
 }
 
-// ---- New store writing ----
+// ---- Login store writing (logins.json is the only file this CLI writes) ----
 
 async function writeAtomic(directory: string, path: string, text: string): Promise<void> {
   const temporary = `${path}.tmp-${crypto.randomUUID()}`;
@@ -518,80 +586,10 @@ async function writeNewStore(data: StoreData): Promise<void> {
   const profiles: Record<string, JsonProfile> = {};
   for (const [name, profile] of Object.entries(data.profiles)) profiles[name] = serializeProfile(profile);
   const file = { version: 2, activeProfile: data.activeProfile, profiles };
-  await writeAtomic(directory, profilesPath(), `${JSON.stringify(file, null, 2)}\n`);
-  const remove = new Set([credentialsPath(), ...data.legacyFiles]);
-  for (const path of remove) {
-    if (path === profilesPath()) continue;
-    await rm(path, { force: true });
-  }
+  await writeAtomic(directory, loginsPath(), `${JSON.stringify(file, null, 2)}\n`);
+  for (const path of new Set(data.legacyFiles)) await rm(path, { force: true });
   data.legacy = false;
   data.legacyFiles = [];
-}
-
-type JsonCredentialFile = { token: string; kind?: EndpointKind; team?: string; teams: Record<string, RawTeam> };
-
-/** Keeps the version 1 pair readable for commands that only touch metadata (`profile use`) while old files are unmigrated. */
-async function writeLegacyStore(data: StoreData): Promise<void> {
-  const directory = configDirectory();
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  await chmod(directory, 0o700);
-  const holders: Record<string, string> = {};
-  const active = data.activeProfile === undefined ? undefined : data.profiles[data.activeProfile];
-  if (active !== undefined) {
-    for (const name of Object.keys(data.profiles))
-      if (data.profiles[name]!.apiUrl === active.apiUrl) holders[active.apiUrl] = data.activeProfile!;
-  }
-  for (const [name, profile] of Object.entries(data.profiles)) holders[profile.apiUrl] ??= name;
-  const credentialOf = (profile: ProfileRecord): RawCredential => {
-    const teams: Record<string, RawTeam> = {};
-    for (const [slug, team] of Object.entries(profile.teams)) {
-      if (team.token === undefined) continue;
-      teams[slug] = {
-        token: team.token,
-        id: team.id,
-        name: team.name,
-        role: team.role,
-        keyId: team.keyId,
-        keyName: team.keyName,
-      };
-    }
-    const teamSlugs = Object.keys(teams);
-    const defaultTeam = profile.team !== undefined && teams[profile.team] ? profile.team : teamSlugs[0];
-    const token = defaultTeam !== undefined ? teams[defaultTeam]!.token : (profile.token ?? "");
-    return { token, kind: profile.kind, team: defaultTeam, teams };
-  };
-  const jsonCredential = (credential: RawCredential): JsonCredentialFile => {
-    const teams: Record<string, RawTeam> = {};
-    for (const [slug, team] of Object.entries(credential.teams)) {
-      teams[slug] = {
-        token: team.token,
-        id: team.id,
-        name: team.name,
-        role: team.role,
-        keyId: team.keyId,
-        keyName: team.keyName,
-      };
-    }
-    const out: JsonCredentialFile = { token: credential.token, teams };
-    if (credential.kind !== undefined) out.kind = credential.kind;
-    if (credential.team !== undefined) out.team = credential.team;
-    return out;
-  };
-  const endpoints: Record<string, JsonCredentialFile> = {};
-  type JsonProfileEntry = { endpoint: string; credential?: JsonCredentialFile };
-  const profiles: Record<string, JsonProfileEntry> = {};
-  for (const [name, profile] of Object.entries(data.profiles)) {
-    const credential = credentialOf(profile);
-    const held = holders[profile.apiUrl] === name;
-    if (held) endpoints[profile.apiUrl] = jsonCredential(credential);
-    const entry: JsonProfileEntry = { endpoint: profile.apiUrl };
-    if (!held) entry.credential = jsonCredential(credential);
-    profiles[name] = entry;
-  }
-  const v1 = { version: 1, activeApiUrl: active?.apiUrl, profiles: endpoints };
-  await writeAtomic(directory, credentialsPath(), `${JSON.stringify(v1, null, 2)}\n`);
-  const names = { version: 1, activeProfile: data.activeProfile, profiles };
-  await writeAtomic(directory, profilesPath(), `${JSON.stringify(names, null, 2)}\n`);
 }
 
 // ---- Token storage ----
@@ -671,7 +669,7 @@ async function tokenForTeam(apiUrl: string, slug: string, team: TeamRecord, opti
   if (team.store === "file") {
     if (team.token !== undefined) return team.token;
     throw new KeyStoreError(
-      `the key for team ${slug} is missing from ${profilesPath()}; run \`sproutboat login --account ${slug}\` to save it again`,
+      `the key for team ${slug} is missing from ${loginsPath()}; run \`sproutboat login --account ${slug}\` to save it again`,
     );
   }
   if (team.store === undefined && team.token !== undefined) return team.token;
@@ -721,6 +719,17 @@ async function materializeLegacy(
     profile.store = uniformProfileStore(profile) ?? profile.store;
   }
   return { fallback, forced };
+}
+
+/** Keys from an older CLI that were not moved yet (the Cloud was unreachable) stay in their files; this CLI does not edit them. */
+export class LoginsNotMovedError extends Error {
+  constructor() {
+    super("the logins saved by an older CLI have not moved yet");
+  }
+}
+
+function assertMoved(data: StoreData): void {
+  if (pendingKeys(data)) throw new LoginsNotMovedError();
 }
 
 // ---- Profile lookup ----
@@ -805,9 +814,9 @@ export async function activeApiUrl(): Promise<string | undefined> {
 export async function useProfile(name: string): Promise<boolean> {
   const data = await readStore();
   if (!data.profiles[name]) return false;
+  assertMoved(data);
   data.activeProfile = name;
-  if (data.legacy) await writeLegacyStore(data);
-  else await writeNewStore(data);
+  await writeNewStore(data);
   return true;
 }
 
@@ -816,9 +825,9 @@ export async function setDefaultTeam(profileName: string, slug: string): Promise
   const profile = data.profiles[profileName];
   if (!profile) return "no-profile";
   if (!profile.teams[slug]) return "no-team";
+  assertMoved(data);
   profile.team = slug;
-  if (data.legacy) await writeLegacyStore(data);
-  else await writeNewStore(data);
+  await writeNewStore(data);
   return "ok";
 }
 
@@ -917,7 +926,7 @@ function saved(
     activeProfile,
     store: put.store,
     item,
-    keyPath: profilesPath(),
+    keyPath: loginsPath(),
     fallback: put.fallback,
     forced: put.forced,
   };
@@ -1013,35 +1022,31 @@ export async function forgetToken(
   if (!found) return { removed: false, remaining: [] };
   const { name, profile } = found;
   if (team !== undefined && !profile.teams[team]) return { removed: false, remaining: Object.keys(profile.teams) };
+  assertMoved(data);
   let remaining: string[] = [];
   if (team !== undefined) {
     const removed = profile.teams[team]!;
-    if (!data.legacy && removed.store === "keychain") await deleteSecret(apiUrl, team, options);
+    if (removed.store === "keychain") await deleteSecret(apiUrl, team, options);
     delete profile.teams[team];
     remaining = Object.keys(profile.teams);
     if (remaining.length > 0) {
       const next = profile.team === team || profile.team === undefined ? remaining[0]! : profile.team;
       profile.team = next;
       profile.store = uniformProfileStore(profile) ?? profile.store;
-      if (data.legacy) await writeLegacyStore(data);
-      else await writeNewStore(data);
+      await writeNewStore(data);
       return { removed: true, activeApiUrl: urlNow(), remaining };
     }
   } else {
-    if (!data.legacy) {
-      for (const [slug, entry] of Object.entries(profile.teams)) {
-        if (entry.store === "keychain") await deleteSecret(apiUrl, slug, options);
-      }
-      if (Object.keys(profile.teams).length === 0 && profile.store === "keychain")
-        await deleteSecret(apiUrl, undefined, options);
+    for (const [slug, entry] of Object.entries(profile.teams)) {
+      if (entry.store === "keychain") await deleteSecret(apiUrl, slug, options);
     }
-    delete data.profiles[name];
+    if (Object.keys(profile.teams).length === 0 && profile.store === "keychain")
+      await deleteSecret(apiUrl, undefined, options);
     remaining = [];
   }
   delete data.profiles[name];
   if (data.activeProfile === name) data.activeProfile = undefined;
-  if (data.legacy) await writeLegacyStore(data);
-  else await writeNewStore(data);
+  await writeNewStore(data);
   return { removed: true, activeApiUrl: urlNow(), remaining: [] };
 }
 
@@ -1056,7 +1061,13 @@ export type MigrationProfile = {
   teams: MigrationTeam[];
   teamless?: { token: string; meta: StoredTeam };
 };
-export type MigrationState = { activeProfile?: string; profiles: MigrationProfile[]; sourceFiles: string[] };
+export type MigrationState = {
+  activeProfile?: string;
+  profiles: MigrationProfile[];
+  sourceFiles: string[];
+  /** Logins already in the version 2 shape (profiles.json from a main build): kept as they are, the old keys are added to them. */
+  kept: Record<string, ProfileRecord>;
+};
 export type MigrationResult = {
   fallback: boolean;
   forced: boolean;
@@ -1069,20 +1080,27 @@ export async function readMigrationState(): Promise<MigrationState | undefined> 
   const data = await readStore();
   if (!data.legacy) return undefined;
   const profiles: MigrationProfile[] = [];
+  const kept: Record<string, ProfileRecord> = {};
   for (const [name, profile] of Object.entries(data.profiles)) {
     const teams: MigrationTeam[] = [];
+    const keptTeams: Record<string, TeamRecord> = {};
     for (const [slug, team] of Object.entries(profile.teams)) {
-      const token = team.token;
-      if (token !== undefined) teams.push({ slug, team: { ...publicTeam(team), store: team.store }, token });
+      if (team.store !== undefined) keptTeams[slug] = team;
+      else if (team.token !== undefined)
+        teams.push({ slug, team: { ...publicTeam(team), store: team.store }, token: team.token });
     }
     const entry: MigrationProfile = { name, apiUrl: profile.apiUrl, kind: profile.kind, team: profile.team, teams };
-    if (teams.length === 0 && profile.token !== undefined) {
+    const teamless = Object.keys(profile.teams).length === 0;
+    if (teamless && profile.token !== undefined && profile.store === undefined) {
       entry.teamless = { token: profile.token, meta: { id: "", name: "", role: "", keyId: "", keyName: "" } };
     }
     if (teams.length > 0 || entry.teamless) profiles.push(entry);
+    if (Object.keys(keptTeams).length > 0 || (teamless && profile.store !== undefined)) {
+      kept[name] = { ...profile, teams: keptTeams };
+    }
   }
   if (profiles.length === 0) return undefined;
-  return { activeProfile: data.activeProfile, profiles, sourceFiles: data.legacyFiles };
+  return { activeProfile: data.activeProfile, profiles, sourceFiles: data.legacyFiles, kept };
 }
 
 /** Moves validated keys into the keychain (or the plain file) and writes the one metadata file. */
@@ -1093,6 +1111,7 @@ export async function applyMigration(state: MigrationState, options: StoreOption
   let keychainWorks = !forced;
   const entries: MigrationResult["entries"] = [];
   const profiles: Record<string, ProfileRecord> = {};
+  for (const [name, record] of Object.entries(state.kept)) profiles[name] = { ...record, teams: { ...record.teams } };
   const put = async (apiUrl: string, slug: string | undefined, token: string) => {
     if (forced) return { store: "file" as const, fallback: false };
     if (keychainWorks) {
@@ -1107,6 +1126,7 @@ export async function applyMigration(state: MigrationState, options: StoreOption
   };
   for (const profile of state.profiles) {
     const teams: Record<string, TeamRecord> = {};
+    Object.assign(teams, profiles[profile.name]?.teams);
     for (const entry of profile.teams) {
       const stored = await put(profile.apiUrl, entry.slug, entry.token);
       const team: TeamRecord = {
@@ -1125,7 +1145,7 @@ export async function applyMigration(state: MigrationState, options: StoreOption
     const record: ProfileRecord = {
       apiUrl: profile.apiUrl,
       kind: profile.kind,
-      team: profile.team,
+      team: profiles[profile.name]?.team ?? profile.team,
       teams,
     };
     if (Object.keys(teams).length === 0 && profile.teamless) {
@@ -1136,6 +1156,7 @@ export async function applyMigration(state: MigrationState, options: StoreOption
     } else {
       record.store = uniformProfileStore(record) ?? record.store;
     }
+    if (profiles[profile.name]?.insecure === true) record.insecure = true;
     if (record.team !== undefined && !teams[record.team]) delete record.team;
     profiles[profile.name] = record;
   }
@@ -1143,5 +1164,5 @@ export async function applyMigration(state: MigrationState, options: StoreOption
     state.activeProfile !== undefined && profiles[state.activeProfile] ? state.activeProfile : undefined;
   const data: StoreData = { activeProfile, profiles, legacy: false, legacyFiles: state.sourceFiles };
   await writeNewStore(data);
-  return { fallback, forced, keyPath: profilesPath(), entries };
+  return { fallback, forced, keyPath: loginsPath(), entries };
 }
