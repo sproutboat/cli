@@ -282,10 +282,12 @@ export async function runConformance(context: RunContext, options: ConformanceOp
   const rlKey = "conf-" + Date.now();
   const rl = [];
   const rlResets = [];
+  let rlPromised = false;
   for (let i = 0; i < 4; i++) {
     const res = obj((await jget("/throttle?key=" + rlKey)).body);
     rl.push(res.success);
     rlResets.push(Number(res.resetAt));
+    if (i === 0) rlPromised = res.promise === true;
   }
   check("ratelimit: THROTTLE allows 3 then blocks the 4th", JSON.stringify(rl) === "[true,true,true,false]", rl);
   check(
@@ -293,6 +295,18 @@ export async function runConformance(context: RunContext, options: ConformanceOp
     rlResets.every((t) => t > Date.now() && t <= Date.now() + 61 * 1000),
     rlResets,
   );
+  check("ratelimit: limit() answers with a promise, as in workerd", rlPromised);
+
+  step("Cache API");
+  // #59: every Cache API method answers with a promise, as in workerd, and a miss is undefined rather than an error.
+  const cache = obj((await jget("/cache?key=" + Date.now())).body);
+  check("cache: match, put, delete and open answer with promises", cache.promised === true, cache);
+  check(
+    "cache: a miss is undefined, a hit reads back, a delete removes it",
+    cache.miss === true && cache.body === "cached" && cache.removed === true && cache.gone === true,
+    cache,
+  );
+  check("cache: open() hands back one instance per name", cache.same === true, cache.same);
 
   step("Durable Object alarm roll-up");
   // DO alarms (#125): viewing a note debounces an alarm a second out, whose handler rolls the count up into D1.
