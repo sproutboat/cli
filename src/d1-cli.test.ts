@@ -464,6 +464,16 @@ describe("remote database on a Cloud endpoint", () => {
       "the host's agent failed (agent-error): the host agent could not handle the request (500)",
     ],
     [
+      "a write whose result did not come back says not to run the statements again",
+      502,
+      {
+        error: "the host's answer was lost; the statements may or may not",
+        reason: "write-unknown",
+        committed: "unknown",
+      },
+      "Do not run them again as they are: read the data first",
+    ],
+    [
       "a 502 with no reason (an older Cloud or a proxy) says remote D1 isn't there yet",
       502,
       { error: "bad gateway" },
@@ -525,6 +535,29 @@ describe("remote database on a Cloud endpoint", () => {
         expect(run.stderr).not.toContain("HTTP");
       });
     });
+
+  test("a write whose result did not come back (502 write-unknown) is sent once and never says try again", async () => {
+    for (const committed of ["unknown", "yes"]) {
+      const dataFailure = {
+        status: 502,
+        body: { error: "the host's answer was lost", reason: "write-unknown", committed },
+        headers: { "retry-after": "1" },
+      };
+      await withCloud({ dataFailure }, async (cloud, env) => {
+        const command = ["d1", "execute", "DB", "--remote", "--command", "INSERT INTO notes (body) VALUES ('once')"];
+        const run = await cli(project(), command, env);
+        expect(run.code).toBe(1);
+        expect(run.stderr).toContain(
+          committed === "yes" ? "the statements ran on the host" : "may or may not have been applied",
+        );
+        expect(run.stderr).toContain("Do not run them again");
+        expect(run.stderr).not.toMatch(/try again|retry/i);
+        expect(cloud.calls.filter((call) => call.method === "POST" && call.path.endsWith("/d1/DB/query"))).toHaveLength(
+          1,
+        );
+      });
+    }
+  });
 
   test("a SQL error names the failing statement", async () => {
     await withCloud(
