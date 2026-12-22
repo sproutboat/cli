@@ -35,6 +35,30 @@ describe("502 and 501: 'not available yet' only when the routes are missing", ()
     expect(message).toContain("the host agent could not handle the request (500)");
     expect(message).not.toContain("isn't available");
   });
+  test("a 502 write-unknown never says try again: the statements may have run, or did", () => {
+    const unknown = say({
+      status: 502,
+      body: {
+        reason: "write-unknown",
+        committed: "unknown",
+        error:
+          "the host agent could not handle the request (500); the statements may or may not have been applied: read before you retry",
+      },
+      headers: new Headers({ "retry-after": "3" }),
+    });
+    expect(unknown).toContain("may or may not have been applied");
+    expect(unknown).toContain("Do not run them again as they are: read the data first");
+    const ran = say({ status: 502, body: { reason: "write-unknown", committed: "yes", error: "x" } });
+    expect(ran).toContain("the statements ran on the host");
+    expect(ran).toContain("Do not run them again");
+    // A Cloud that sends no `committed` is read as unknown.
+    expect(say({ status: 502, body: { reason: "write-unknown" } })).toContain("may or may not have been applied");
+    for (const message of [unknown, ran]) {
+      expect(message).not.toMatch(/try again|retry/i);
+      expect(message).not.toContain("Nothing here says the request was applied");
+      expect(message).not.toContain("isn't available");
+    }
+  });
   test("a 502 without a reason, and a 501, say it is not available yet", () => {
     expect(say({ status: 502, body: {} })).toContain("isn't available on this Cloud host yet");
     expect(say({ status: 502 })).toContain("isn't available on this Cloud host yet");

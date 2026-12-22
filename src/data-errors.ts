@@ -106,6 +106,11 @@ export function dataErrorMessage(reply: DataReply, context: DataContext): string
       // Only an answer with no reason (an older Cloud, a proxy) means the routes are missing. A Cloud that has them says what failed.
       if (reason === undefined)
         return `${NOT_YET} (the host's agent answered something unexpected: ask the operator to update it)`;
+      // The request reached the host and its result did not come back. Never "try again": the statements may have run.
+      if (reason === "write-unknown")
+        return body?.committed === "yes"
+          ? "the statements ran on the host, but the Cloud could not hand back their result. Do not run them again: read the data to see what they changed"
+          : "the request reached the host, but its result did not come back, so the statements may or may not have been applied. Do not run them again as they are: read the data first, and ask the operator if it keeps happening";
       return `the host's agent failed (${reason})${text ? `: ${text}` : ""}. Nothing here says the request was applied; ${wait(reply)}, and ask the operator if it keeps happening`;
     }
     case 503:
