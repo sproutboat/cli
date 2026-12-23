@@ -231,7 +231,7 @@ export async function resolveDevVars(input: {
     );
   } else if (missing.length > 0) {
     warnings.push(
-      `declared secret${missing.length === 1 ? "" : "s"} with no value: ${missing.join(", ")}. A handler that reads ${missing.length === 1 ? "it" : "one"} will throw. Set ${missing.length === 1 ? "it" : "them"} in .dev.vars or a .env file.`,
+      `declared secret${missing.length === 1 ? "" : "s"} with no value: ${missing.join(", ")}. A handler that reads ${missing.length === 1 ? "it" : "one"} gets undefined. Set ${missing.length === 1 ? "it" : "them"} in .dev.vars or a .env file.`,
     );
   }
   return { values, used, warnings };

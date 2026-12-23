@@ -62,7 +62,7 @@ export const COMMAND_OPTIONS = {
   dev: { value: ["--port", "--ip"], flag: ["--no-watch", "--verbose", "-q", "--quiet"] },
   run: { value: ["--binary", "--port", "--data-dir", "--require"], flag: ["--check"] },
   build: {
-    value: ["--target", "--out", "--sproutd", "--generation", "--kit"],
+    value: ["--target", "--out", "--sproutd", "--generation", "--kit", "--arch"],
     flag: ["--standalone", "--release", "--deploy-files", "--emit-only", "--verbose", "-q", "--quiet"],
   },
   toolchain: { flag: ["--json"] },

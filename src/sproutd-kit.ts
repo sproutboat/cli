@@ -8,14 +8,80 @@ import { existsSync, readdirSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { arch, homedir, platform } from "node:os";
 import { join, resolve } from "node:path";
+import { describeBinary } from "./binary-kind";
 import { isBoolean, isString, jsonObject, parseJsonValue } from "./json";
 import type { SproutdBuildInfo } from "./sproutd-layout";
 
-/** Where the release assets live: `v<version>/sproutd-kit-<version>.tar.gz` and its `.sha256` beside it. */
+/** Where the release assets live: `v<version>/sproutd-kit-<version>[-linux-arm64].tar.gz` and its `.sha256` beside it. */
 export const KIT_RELEASE_BASE = "https://github.com/sproutboat/sproutd/releases/download";
 
-/** One tarball for every host: the kit fetches the pinned Zig itself, on first use. */
-export const kitAssetName = (version: string): string => `sproutd-kit-${version}.tar.gz`;
+/** The Linux architecture a sproutd module is built for. x64 is the default: every release has it. */
+export type SproutdArch = "x64" | "arm64";
+export const DEFAULT_SPROUTD_ARCH: SproutdArch = "x64";
+
+/** The first sproutd release with arm64 builds (and so an arm64 kit). */
+export const ARM64_SINCE = "2026.12.18";
+
+const ARCH_NAMES: ReadonlyMap<string, SproutdArch> = new Map([
+  ["x64", "x64"],
+  ["x86_64", "x64"],
+  ["x86-64", "x64"],
+  ["amd64", "x64"],
+  ["arm64", "arm64"],
+  ["aarch64", "arm64"],
+]);
+
+/** `--arch`: `x64` or `arm64`, with the spellings `build --target` takes (`linux-x64`, `x86_64`, `amd64`, `aarch64` and so on). */
+export function parseSproutdArch(value: string | undefined): SproutdArch | undefined {
+  if (value === undefined) return undefined;
+  return ARCH_NAMES.get(
+    value
+      .trim()
+      .toLowerCase()
+      .replace(/^linux-/, ""),
+  );
+}
+
+/** `Linux x86-64` or `Linux arm64`: an architecture as `describeBinary` spells it. */
+export const archLabel = (arch: SproutdArch): string => (arch === "arm64" ? "Linux arm64" : "Linux x86-64");
+
+/** The architecture of a box from its `uname -s` and `uname -m` (`Linux aarch64`), or undefined when sproutd has no build for it. */
+export function boxArch(system: string): SproutdArch | undefined {
+  const match = /^Linux (\S+)$/.exec(system.trim());
+  return match === null ? undefined : ARCH_NAMES.get(match[1]!.toLowerCase());
+}
+
+/**
+ * The kit tarball for a target: `sproutd-kit-<version>.tar.gz` for x86-64 (the name every release has used) and
+ * `sproutd-kit-<version>-linux-arm64.tar.gz` for arm64. Either runs on every host: it fetches the pinned Zig itself, on first use.
+ */
+export const kitAssetName = (version: string, arch: SproutdArch = DEFAULT_SPROUTD_ARCH): string =>
+  `sproutd-kit-${version}${arch === "arm64" ? "-linux-arm64" : ""}.tar.gz`;
+
+/** A kit's cache name: the version for x86-64 (as before arm64, so existing caches still hit), `<version>-linux-arm64` for arm64. */
+const kitKey = (version: string, arch: SproutdArch): string => (arch === "arm64" ? `${version}-linux-arm64` : version);
+
+/** The date of a release version, without its `.N` and `-rc.K`: what decides whether it has arm64 builds. */
+const releaseDate = (version: string): string => version.slice(0, 10);
+
+/** Why a release has no arm64 kit, or undefined when it has one. Every release before 2026.12.18 is x86-64 only. */
+export function arm64Missing(version: string): string | undefined {
+  if (releaseDate(version) >= ARM64_SINCE) return undefined;
+  return noArm64(version);
+}
+
+const noArm64 = (version: string): string =>
+  `sproutd ${version} has no Linux arm64 build (no ${kitAssetName(version, "arm64")} in the release): arm64 builds start with sproutd ${ARM64_SINCE}. Use --kit ${ARM64_SINCE} or later, or build for x64`;
+
+/**
+ * The architecture a kit's modules are linked for, from its manifest's `target` (a Zig triple such as `aarch64-linux-gnu.2.31`).
+ * A kit from before the arm64 build has no target: x86-64. Undefined is a target this CLI does not know.
+ */
+export function kitArch(manifest: Pick<SproutdKitManifest, "target">): SproutdArch | undefined {
+  if (manifest.target === undefined) return "x64";
+  const cpu = manifest.target.split("-")[0]!;
+  return cpu === "x86_64" ? "x64" : cpu === "aarch64" ? "arm64" : undefined;
+}
 
 /** Release versions are dates, as sproutd's own versions are: the UTC date a release ships, YYYY.MM.DD, plus .N for a later release that day, plus -rc.K for a release candidate. */
 export const KIT_VERSION = /^\d{4}\.\d{2}\.\d{2}(\.[1-9]\d*)?(-rc\.[1-9]\d*)?$/;
@@ -23,6 +89,8 @@ export const KIT_VERSION = /^\d{4}\.\d{2}\.\d{2}(\.[1-9]\d*)?(-rc\.[1-9]\d*)?$/;
 export type SproutdKitManifest = {
   version: string;
   abi?: string;
+  /** The Zig target the kit links for (`x86_64-linux-gnu.2.31`, `aarch64-linux-gnu.2.31`); a kit from before arm64 has none. */
+  target?: string;
   /** sha256 per file, as the release manifest lists them. Checked on use so a corrupted cache entry repairs itself. */
   files?: Record<string, string>;
 };
@@ -31,11 +99,18 @@ export type SproutdKit = {
   /** The kit root: `manifest.json` and `compile` live here. */
   dir: string;
   manifest: SproutdKitManifest;
+  /** The architecture the kit's modules are linked for, from its manifest. */
+  arch: SproutdArch;
   /** `directory`: given as it is; `cache`: already unpacked; `download`: fetched in this run. */
   source: "directory" | "cache" | "download";
 };
 
 export type ResolveKitOptions = {
+  /**
+   * The architecture the module is for. A version downloads that architecture's kit (x64 when unset); a directory must be a kit
+   * for it (unset, the directory's own architecture is used).
+   */
+  arch?: SproutdArch;
   /** The cache root to use instead of the CLI's (tests). */
   cacheRoot?: string;
   /** The release base URL to use instead of GitHub's (tests). */
@@ -51,9 +126,12 @@ export function kitCacheRoot(): string {
   return resolve(process.env.SPROUTBOAT_TOOLCHAIN_CACHE ?? resolve(homedir(), ".cache/sproutboat"), "sproutd-kit");
 }
 
-/** The kit's own cache, one per version: the Zig download and the compile units are reused across apps and builds. */
-export function kitCompileCache(version: string): string {
-  return resolve(kitCacheRoot(), `compile-${version}`);
+/**
+ * The kit's own cache, one per version and architecture: the Zig download and the compile units are reused across apps and
+ * builds, and an x86-64 and an arm64 build never share compile units.
+ */
+export function kitCompileCache(version: string, arch: SproutdArch = DEFAULT_SPROUTD_ARCH): string {
+  return resolve(kitCacheRoot(), `compile-${kitKey(version, arch)}`);
 }
 
 const hostZigPlatform = (): string =>
@@ -67,8 +145,9 @@ export function kitZigHint(
   version: string,
   env: Record<string, string | undefined> = process.env,
   home: string = homedir(),
+  arch: SproutdArch = DEFAULT_SPROUTD_ARCH,
 ): string | undefined {
-  if (!needsZigDownload(version, env, home)) return undefined;
+  if (!needsZigDownload(version, env, home, arch)) return undefined;
   const host = hostZigPlatform();
   return [
     "Zig (about 55 MB to download) is not in the cache and the kit could not fetch it: retry with a network connection,",
@@ -85,6 +164,7 @@ export function needsZigDownload(
   version: string,
   env: Record<string, string | undefined> = process.env,
   home: string = homedir(),
+  arch: SproutdArch = DEFAULT_SPROUTD_ARCH,
 ): boolean {
   if (env.SPROUTD_ZIG) return false;
   const host = hostZigPlatform();
@@ -95,7 +175,7 @@ export function needsZigDownload(
       return [];
     }
   };
-  const cache = kitCompileCache(version);
+  const cache = kitCompileCache(version, arch);
   const extracted = names(cache).some(
     (name) => name.startsWith(`zig-${host}-`) && !name.endsWith(".stage") && existsSync(join(cache, name, ".complete")),
   );
@@ -157,7 +237,10 @@ export async function readKitManifest(dir: string): Promise<SproutdKitManifest> 
     }
   }
   const abi = manifest.abi;
+  const target = manifest.target;
+  if (target !== undefined && !isString(target)) throw new Error(`${path}: "target" is not a string`);
   const read: SproutdKitManifest = { version, abi: isString(abi) ? abi : undefined };
+  if (target !== undefined) read.target = target;
   if (files !== undefined && Object.keys(files).length > 0) read.files = files;
   return read;
 }
@@ -214,14 +297,24 @@ async function kitRootOf(unpacked: string): Promise<string> {
   );
 }
 
-async function cachedKit(dest: string, version: string): Promise<SproutdKit | undefined> {
+/** The architecture of a kit's manifest, or an error that names the target this CLI does not know. */
+function archOf(manifest: SproutdKitManifest, where: string): SproutdArch {
+  const found = kitArch(manifest);
+  if (found === undefined)
+    throw new Error(
+      `${where} is a compile kit for ${manifest.target}, and sproutd runs on Linux x86-64 and arm64 only`,
+    );
+  return found;
+}
+
+async function cachedKit(dest: string, version: string, arch: SproutdArch): Promise<SproutdKit | undefined> {
   if (!existsSync(dest)) return undefined;
   try {
     const manifest = await readKitManifest(dest);
-    if (manifest.version !== version) return undefined;
+    if (manifest.version !== version || kitArch(manifest) !== arch) return undefined;
     await requireCompile(dest);
     await verifyKitFiles(dest, manifest);
-    return { dir: dest, manifest, source: "cache" };
+    return { dir: dest, manifest, arch, source: "cache" };
   } catch {
     return undefined;
   }
@@ -233,39 +326,56 @@ async function installKit(
   dest: string,
   version: string,
   manifest: SproutdKitManifest,
+  arch: SproutdArch,
 ): Promise<SproutdKit> {
-  const existing = await cachedKit(dest, version);
+  const existing = await cachedKit(dest, version, arch);
   if (existing !== undefined) return existing;
   if (existsSync(dest)) await rm(dest, { recursive: true, force: true });
   try {
     await rename(kitDir, dest);
-    return { dir: dest, manifest, source: "download" };
+    return { dir: dest, manifest, arch, source: "download" };
   } catch (error) {
     // Another build renamed its kit in between; that complete entry is as good as ours.
-    const won = await cachedKit(dest, version);
+    const won = await cachedKit(dest, version, arch);
     if (won !== undefined) return won;
     throw error;
   }
 }
 
-/** Download, verify and atomically unpack a version. A failed check leaves no cache entry behind. */
-async function downloadKit(version: string, options: ResolveKitOptions): Promise<SproutdKit> {
+/**
+ * Download, verify and atomically unpack a version for one architecture. A failed check leaves no cache entry behind. The
+ * x86-64 and arm64 kits of a version are two cache entries, and each is checked to be the architecture it was asked for.
+ */
+async function downloadKit(version: string, arch: SproutdArch, options: ResolveKitOptions): Promise<SproutdKit> {
+  if (arch === "arm64") {
+    const missing = arm64Missing(version);
+    if (missing !== undefined) throw new Error(missing);
+  }
   const root = resolve(options.cacheRoot ?? kitCacheRoot());
-  const dest = join(root, version);
-  const cached = await cachedKit(dest, version);
+  const key = kitKey(version, arch);
+  const dest = join(root, key);
+  const cached = await cachedKit(dest, version, arch);
   if (cached !== undefined) return cached;
   await mkdir(root, { recursive: true });
-  const stage = await mkdtemp(join(root, `.${version}-${randomUUID().slice(0, 8)}-`));
+  const stage = await mkdtemp(join(root, `.${key}-${randomUUID().slice(0, 8)}-`));
   try {
-    const url = `${options.releaseBase ?? KIT_RELEASE_BASE}/v${version}/${kitAssetName(version)}`;
+    const url = `${options.releaseBase ?? KIT_RELEASE_BASE}/v${version}/${kitAssetName(version, arch)}`;
     options.onDownload?.();
     options.log?.(`downloading ${url}`);
-    const bytes = await fetchBytes(url);
+    let bytes: Uint8Array;
+    try {
+      bytes = await fetchBytes(url);
+    } catch (error) {
+      // A release from the arm64 era can still lack the arm64 kit (an rc cut without it): say that, not just "HTTP 404".
+      if (arch === "arm64" && error instanceof Error && error.message.includes("HTTP 404"))
+        throw new Error(noArm64(version));
+      throw error;
+    }
     const expected = checksumFrom(new TextDecoder().decode(await fetchBytes(`${url}.sha256`)));
     const actual = sha256(bytes);
     if (actual !== expected)
       throw new Error(`${url} does not match its .sha256 (expected ${expected}, got ${actual}); nothing was cached`);
-    const archive = join(stage, kitAssetName(version));
+    const archive = join(stage, kitAssetName(version, arch));
     await writeFile(archive, bytes);
     const unpacked = join(stage, "kit");
     await mkdir(unpacked);
@@ -274,9 +384,13 @@ async function downloadKit(version: string, options: ResolveKitOptions): Promise
     const manifest = await readKitManifest(kitDir);
     if (manifest.version !== version)
       throw new Error(`the kit in ${url} says version ${manifest.version}, not ${version}; nothing was cached`);
+    if (kitArch(manifest) !== arch)
+      throw new Error(
+        `the kit in ${url} links for ${manifest.target ?? "x86_64"}, not ${archLabel(arch)}; nothing was cached`,
+      );
     await requireCompile(kitDir);
     await verifyKitFiles(kitDir, manifest);
-    const installed = await installKit(kitDir, dest, version, manifest);
+    const installed = await installKit(kitDir, dest, version, manifest, arch);
     options.log?.(`verified and cached ${installed.dir}`);
     return installed;
   } finally {
@@ -295,13 +409,18 @@ export async function resolveSproutdKit(spec: string, options: ResolveKitOptions
   if (await isDirectory(asPath)) {
     const manifest = await readKitManifest(asPath);
     await requireCompile(asPath);
-    return { dir: asPath, manifest, source: "directory" };
+    const arch = archOf(manifest, asPath);
+    if (options.arch !== undefined && options.arch !== arch)
+      throw new Error(
+        `${asPath} is a compile kit for ${archLabel(arch)} (${manifest.target ?? "no target: x86-64"}), and this build is for ${archLabel(options.arch)}`,
+      );
+    return { dir: asPath, manifest, arch, source: "directory" };
   }
   if (!KIT_VERSION.test(given))
     throw new Error(
       `--kit ${spec}: not a directory, and not a sproutd version (YYYY.MM.DD[.N][-rc.K]); see the releases at ${KIT_RELEASE_BASE}`,
     );
-  return downloadKit(given, options);
+  return downloadKit(given, options.arch ?? DEFAULT_SPROUTD_ARCH, options);
 }
 
 /** The first checksum in a Sproutd kit's refusal, or the raw stderr when the kit refused without a JSON line. */
@@ -358,7 +477,7 @@ export function runKitCompile(
     "--out",
     resolve(input.out),
   ];
-  argv.push("--cache", resolve(input.cache ?? kitCompileCache(kit.manifest.version)));
+  argv.push("--cache", resolve(input.cache ?? kitCompileCache(kit.manifest.version, kit.arch)));
   try {
     const run = Bun.spawnSync(argv, { stdout: "pipe", stderr: "pipe", env: { ...process.env } });
     return { code: run.exitCode ?? 1, stdout: run.stdout.toString(), stderr: run.stderr.toString() };
@@ -393,6 +512,22 @@ function kitChanged(stdout: string): boolean | undefined {
     }
   }
   return undefined;
+}
+
+/**
+ * Why the module.so in `dir` cannot be the one for `arch`: an ELF for another machine. Undefined when it is an ELF for `arch`,
+ * or not an ELF this CLI reads (the daemon refuses that itself, and the tests' fake kit writes text).
+ */
+export async function moduleArchRefusal(dir: string, arch: SproutdArch): Promise<string | undefined> {
+  let head: Uint8Array;
+  try {
+    head = new Uint8Array(await readFile(resolve(dir, "module.so"))).subarray(0, 20);
+  } catch {
+    return undefined;
+  }
+  const kind = describeBinary(head);
+  if (kind === undefined || !kind.startsWith("Linux") || kind === archLabel(arch)) return undefined;
+  return `the kit wrote a module.so for ${kind === "Linux" ? "another Linux machine" : kind}, and this build is for ${archLabel(arch)}`;
 }
 
 /** Read what the kit wrote into `--out`, the folder `sproutd serve` reads, and fail if a promised file is missing. */

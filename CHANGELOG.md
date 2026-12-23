@@ -13,6 +13,14 @@ maintained going forward by the `release` skill.
 ### Fixed
 
 - `deploy --host`, `rollback --host` and `d1 --host` no longer stay open for about five seconds after their work is done: releasing the lock on the host left a timer running.
+- sproutd on arm64: `deploy --host`, `rollback --host` and `d1 --host` accept an arm64 (aarch64) server, which sproutd supports since 2026.12.18, and build for the server's architecture. `build --target sproutd --arch arm64` builds for an arm64 server with the release's arm64 kit (`--arch` defaults to `x64`). The two kits are cached apart, and a sproutd version before 2026.12.18 is refused for arm64 with a message that says so.
+- `deploy --host` with a compile kit it cannot use now prints the reason under `✗ built locally: no compile kit`.
+- `dev`'s warning for a declared secret with no value says a handler that reads it gets `undefined`, as the runtime does, not that it will throw (`@sproutboat/dev`).
+- The `--env` help now says that it also selects `env.<name>` in the wrangler file, as it has since 0.65, not only the `.dev.vars.<name>` and `.env.<name>` files.
+
+### Changed
+
+- The README's Limits section links to the docs' Limits page instead of keeping its own, outdated numbers.
 
 ## [0.78.1] - 2026-12-23
 

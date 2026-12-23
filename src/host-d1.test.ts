@@ -349,8 +349,8 @@ describe("d1 migrations --host", () => {
     expect(notDeployed.failure?.message).toContain("run `sproutboat deploy --host user@box` first");
     const notInstalled = await runOnBox("apply", { box: fakeBox({ info: { installed: false } }) });
     expect(notInstalled.failure?.message).toContain("sproutd service install");
-    const arm = await runOnBox("apply", { box: fakeBox({ info: { system: "Linux aarch64" } }) });
-    expect(arm.failure?.message).toContain("Linux x86-64 only");
+    const arm = await runOnBox("apply", { box: fakeBox({ info: { system: "Linux armv7l" } }) });
+    expect(arm.failure?.message).toContain("sproutd runs on Linux x86-64 and arm64 only");
     expect(existsSync(dbPath())).toBe(false);
   });
 

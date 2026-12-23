@@ -26,7 +26,7 @@ reply() {
 export const PROBE = `
 echo "uname=$(uname -s) $(uname -m)"
 [ "$(uname -s)" = Linux ] || exit 0
-case $(uname -m) in x86_64|amd64) ;; *) exit 0 ;; esac
+case $(uname -m) in x86_64|amd64|aarch64|arm64) ;; *) exit 0 ;; esac
 for t in curl flock tar sha256sum; do
   if command -v $t >/dev/null 2>&1; then echo "has_$t=1"; else echo "has_$t=0"; fi
 done

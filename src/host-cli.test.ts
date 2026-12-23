@@ -263,25 +263,25 @@ describe("the commands, as a user runs them", () => {
   });
 
   test("--verbose is accepted on deploy --host, and is not the version", async () => {
-    answers([{ match: "sproutd.service", stdout: "uname=Linux aarch64\n" }]);
+    answers([{ match: "sproutd.service", stdout: "uname=Linux armv7l\n" }]);
     const run = await cli(["deploy", "--host", "me@box", "--verbose"]);
     expect(run.stdout).not.toMatch(/^\d+\.\d+\.\d+(-rc\.\d+)?\n$/);
     expect(run.code).toBe(1);
-    expect(run.stderr).toContain("sproutd has no ARM release yet");
+    expect(run.stderr).toContain("sproutd runs on Linux x86-64 and arm64 only");
   }, 30_000);
 
   test("-q still prints a refusal: the error is never quiet", async () => {
-    answers([{ match: "sproutd.service", stdout: "uname=Linux aarch64\n" }]);
+    answers([{ match: "sproutd.service", stdout: "uname=Linux armv7l\n" }]);
     const run = await cli(["deploy", "--host", "me@box", "-q"]);
     expect(run.code).toBe(1);
-    expect(run.stderr).toContain("sproutd has no ARM release yet (me@box is Linux aarch64)");
+    expect(run.stderr).toContain("sproutd runs on Linux x86-64 and arm64 only, and me@box is Linux armv7l");
   }, 30_000);
 
-  test("an ARM box is refused before anything is built, locked or copied", async () => {
-    answers([{ match: "sproutd.service", stdout: "uname=Linux aarch64\n" }]);
+  test("a 32-bit ARM box is refused before anything is built, locked or copied", async () => {
+    answers([{ match: "sproutd.service", stdout: "uname=Linux armv7l\n" }]);
     const run = await cli(["deploy", "--host", "me@box"]);
     expect(run.code).toBe(1);
-    expect(run.stderr).toContain("sproutd has no ARM release yet (me@box is Linux aarch64)");
+    expect(run.stderr).toContain("sproutd runs on Linux x86-64 and arm64 only, and me@box is Linux armv7l");
     expect(run.stdout).not.toContain("Compiling");
     const calls = sshCalls();
     expect(calls).toHaveLength(2);
@@ -393,6 +393,29 @@ describe("the commands, as a user runs them", () => {
     expect(loud.stdout).toContain("sproutd (kit 2026.12.22)");
     expect(loud.stdout).toContain("… first build      downloading the toolchain");
     expect(loud.stdout).toContain("the first compile downloads about 455 MB of Zig");
+  }, 30_000);
+
+  test("an arm64 box builds locally for arm64: an x86-64 kit directory is refused and nothing is copied", async () => {
+    const kit = join(root, "x64-kit-for-arm");
+    mkdirSync(kit, { recursive: true });
+    writeFileSync(join(kit, "compile"), "process.exit(0);\n");
+    writeFileSync(
+      join(kit, "manifest.json"),
+      JSON.stringify({ version: "2026.12.23", abi: "0".repeat(64), runtime: "bun" }),
+    );
+    answers([
+      { match: "sproutd.service", stdout: PROBE_OUTPUT.replace("uname=Linux x86_64", "uname=Linux aarch64") },
+      { match: 'echo "exists=1"', stdout: "exists=0\nreleases=\nother=0\nsecrets=API_KEY,\n" },
+      { match: "flock -n 9", hold: true, stdout: "HELD\n" },
+    ]);
+    const run = await cli(["deploy", "--host", "me@box", "--kit", kit, "--verbose"]);
+    expect(run.code).toBe(1);
+    expect(run.stdout).toContain("box       me@box: sproutd 2026.12.13.1, Linux aarch64");
+    expect(run.stderr).toContain("✗ built            locally: no compile kit");
+    expect(run.stdout + run.stderr).toContain(
+      "is a compile kit for Linux x86-64 (no target: x86-64), and this build is for Linux arm64",
+    );
+    expect(sshCalls().join("\n")).not.toContain("tar -xf");
   }, 30_000);
 
   test("rollback --host on an app another tool owns changes nothing", async () => {

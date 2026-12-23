@@ -13,13 +13,18 @@ import {
 import { arch, platform, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
+  arm64Missing,
+  boxArch,
   checksumFrom,
   KIT_VERSION,
+  kitArch,
   kitAssetName,
   kitCompatNotes,
   kitCompileCache,
   needsZigDownload,
   parseKitRefusals,
+  moduleArchRefusal,
+  parseSproutdArch,
   readKitManifest,
   resolveSproutdKit,
   runKitCompile,
@@ -63,7 +68,13 @@ if (config.name === "compat-app") {
 mkdirSync(out, { recursive: true });
 mkdirSync(cache, { recursive: true });
 writeFileSync(join(cache, "argv.json"), JSON.stringify(argv));
-writeFileSync(join(out, "module.so"), "module for " + config.name + "\\n");
+if (config.name === "x86-elf-app") {
+  // An ELF header whose e_machine is x86-64 (0x3e): a kit that links for the wrong machine.
+  const head = new Uint8Array(64);
+  head.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]);
+  head[18] = 0x3e;
+  writeFileSync(join(out, "module.so"), head);
+} else writeFileSync(join(out, "module.so"), "module for " + config.name + "\\n");
 writeFileSync(join(out, "wrangler.jsonc"), readFileSync(wrangler));
 const vars = Object.keys(config.vars ?? {});
 writeFileSync(
@@ -79,7 +90,8 @@ writeFileSync(
 console.log(JSON.stringify({ out, changed: true }));
 `;
 
-function makeKit(dir: string, version: string): string {
+/** A fake kit; `target` is the manifest's Zig target (none, as in a kit from before arm64, means x86-64). */
+function makeKit(dir: string, version: string, target?: string): string {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "compile"), FAKE_COMPILE);
   writeFileSync(
@@ -87,6 +99,8 @@ function makeKit(dir: string, version: string): string {
     JSON.stringify({
       version,
       abi: "0".repeat(64),
+      // JSON.stringify leaves an undefined target out, as an old kit's manifest has none.
+      target,
       generationDigests: {},
       runtime: "bun",
       hostTargets: ["linux-x64"],
@@ -107,10 +121,11 @@ function tarballOf(kitDir: string, out: string): string {
 }
 
 /** A kit directory named and packed the way the release packs it, so the download path sees the real layout. */
-function packedKit(label: string, version: string): string {
+function packedKit(label: string, version: string, target?: string): string {
   const staging = join(root, `pack-${label}`);
-  const dir = makeKit(join(staging, `sproutd-kit-${version}`), version);
-  return tarballOf(dir, join(staging, `sproutd-kit-${version}.tar.gz`));
+  const name = target?.startsWith("aarch64") ? `sproutd-kit-${version}-linux-arm64` : `sproutd-kit-${version}`;
+  const dir = makeKit(join(staging, name), version, target);
+  return tarballOf(dir, join(staging, `${name}.tar.gz`));
 }
 
 type Served = Map<string, { file: string } | { text: string }>;
@@ -135,7 +150,9 @@ function serve(files: Served): Server {
   return { base: `http://127.0.0.1:${server.port}`, hits, stop: () => server.stop(true) };
 }
 
-const kitPath = (version: string) => `/releases/download/v${version}/${kitAssetName(version)}`;
+const kitPath = (version: string, arch: "x64" | "arm64" = "x64") =>
+  `/releases/download/v${version}/${kitAssetName(version, arch)}`;
+const ARM_TARGET = "aarch64-linux-gnu.2.31";
 
 let root: string;
 beforeAll(() => {
@@ -716,5 +733,205 @@ describe("sproutboat build --target sproutd --kit", () => {
     const r = await cli(["build", app("not-a-kit-app"), "--target", "sproutd", "--kit", dir]);
     expect(r.code).toBe(1);
     expect(r.stderr).toContain("date version");
+  }, 60_000);
+});
+
+describe("arm64: the kit of the architecture asked for", () => {
+  test("--arch takes x64 and arm64 in the spellings --target takes; a box's uname -m maps the same way", () => {
+    for (const name of ["x64", "x86_64", "amd64", "linux-x64", "linux-x86_64", "X64"])
+      expect(parseSproutdArch(name)).toBe("x64");
+    for (const name of ["arm64", "aarch64", "linux-arm64", "linux-aarch64"])
+      expect(parseSproutdArch(name)).toBe("arm64");
+    for (const name of ["armv7l", "riscv64", "host", ""]) expect(parseSproutdArch(name)).toBeUndefined();
+    expect(boxArch("Linux x86_64")).toBe("x64");
+    expect(boxArch("Linux amd64")).toBe("x64");
+    expect(boxArch("Linux aarch64")).toBe("arm64");
+    expect(boxArch("Linux arm64")).toBe("arm64");
+    expect(boxArch("Linux armv7l")).toBeUndefined();
+    expect(boxArch("Darwin arm64")).toBeUndefined();
+  });
+
+  test("the asset names are the release's: x86-64 keeps its name, arm64 adds -linux-arm64", () => {
+    expect(kitAssetName("2026.12.23")).toBe("sproutd-kit-2026.12.23.tar.gz");
+    expect(kitAssetName("2026.12.23", "arm64")).toBe("sproutd-kit-2026.12.23-linux-arm64.tar.gz");
+    expect(kitAssetName("2026.12.23-rc.1", "arm64")).toBe("sproutd-kit-2026.12.23-rc.1-linux-arm64.tar.gz");
+  });
+
+  test("the manifest's target says the architecture; none is x86-64, an unknown one is neither", () => {
+    expect(kitArch({})).toBe("x64");
+    expect(kitArch({ target: "x86_64-linux-gnu.2.31" })).toBe("x64");
+    expect(kitArch({ target: ARM_TARGET })).toBe("arm64");
+    expect(kitArch({ target: "riscv64-linux-gnu" })).toBeUndefined();
+  });
+
+  test("releases before 2026.12.18 have no arm64 kit; 2026.12.18, its rc and later ones do", () => {
+    for (const v of ["2026.12.14", "2026.12.10.2", "2026.12.17-rc.1"])
+      expect(arm64Missing(v)).toContain("arm64 builds start with sproutd 2026.12.18");
+    for (const v of ["2026.12.18", "2026.12.18-rc.1", "2026.12.23", "2027.01.05.1"])
+      expect(arm64Missing(v)).toBeUndefined();
+  });
+
+  test("an arm64 kit is downloaded under its own name and cached apart from the x86-64 kit of the same version", async () => {
+    const x64 = packedKit("both-x64", VERSION);
+    const arm = packedKit("both-arm", VERSION, ARM_TARGET);
+    const sum = (file: string) => sha256(new Uint8Array(readFileSync(file)));
+    const server = serve(
+      new Map([
+        [kitPath(VERSION), { file: x64 }],
+        [`${kitPath(VERSION)}.sha256`, { text: sum(x64) }],
+        [kitPath(VERSION, "arm64"), { file: arm }],
+        [`${kitPath(VERSION, "arm64")}.sha256`, { text: sum(arm) }],
+      ]),
+    );
+    try {
+      const options = { cacheRoot: join(root, "cache-both"), releaseBase: `${server.base}/releases/download` };
+      const a = await resolveSproutdKit(VERSION, { ...options, arch: "arm64" });
+      expect(a).toMatchObject({
+        arch: "arm64",
+        source: "download",
+        dir: join(options.cacheRoot, `${VERSION}-linux-arm64`),
+      });
+      expect(server.hits).toEqual([kitPath(VERSION, "arm64"), `${kitPath(VERSION, "arm64")}.sha256`]);
+      const x = await resolveSproutdKit(VERSION, options);
+      expect(x).toMatchObject({ arch: "x64", source: "download", dir: join(options.cacheRoot, VERSION) });
+      expect((await resolveSproutdKit(VERSION, { ...options, arch: "arm64" })).source).toBe("cache");
+      expect((await resolveSproutdKit(VERSION, { ...options, arch: "x64" })).source).toBe("cache");
+      expect(server.hits).toHaveLength(4);
+      expect(kitCompileCache(VERSION, "arm64")).not.toBe(kitCompileCache(VERSION, "x64"));
+      expect(kitCompileCache(VERSION, "x64")).toBe(kitCompileCache(VERSION));
+    } finally {
+      server.stop();
+    }
+  }, 30_000);
+
+  test("an x86-64 kit served under the arm64 name is refused, not cached as arm64", async () => {
+    const x64 = packedKit("wrong-arch", VERSION);
+    const server = serve(
+      new Map([
+        [kitPath(VERSION, "arm64"), { file: x64 }],
+        [`${kitPath(VERSION, "arm64")}.sha256`, { text: sha256(new Uint8Array(readFileSync(x64))) }],
+      ]),
+    );
+    try {
+      const cacheRoot = join(root, "cache-wrong-arch");
+      await expect(
+        resolveSproutdKit(VERSION, { cacheRoot, releaseBase: `${server.base}/releases/download`, arch: "arm64" }),
+      ).rejects.toThrow(/links for x86_64, not Linux arm64; nothing was cached/);
+      expect(readdirSync(cacheRoot)).toEqual([]);
+    } finally {
+      server.stop();
+    }
+  }, 30_000);
+
+  test("an old release is refused for arm64 before any download, and a 404 on the arm64 kit says the same", async () => {
+    const server = serve(new Map());
+    try {
+      const options = { cacheRoot: join(root, "cache-old"), releaseBase: `${server.base}/releases/download` };
+      await expect(resolveSproutdKit("2026.12.14", { ...options, arch: "arm64" })).rejects.toThrow(
+        "sproutd 2026.12.14 has no Linux arm64 build (no sproutd-kit-2026.12.14-linux-arm64.tar.gz in the release): arm64 builds start with sproutd 2026.12.18",
+      );
+      expect(server.hits).toEqual([]);
+      await expect(resolveSproutdKit(VERSION, { ...options, arch: "arm64" })).rejects.toThrow(
+        `sproutd ${VERSION} has no Linux arm64 build`,
+      );
+      // x86-64 keeps the plain HTTP answer.
+      await expect(resolveSproutdKit(VERSION, options)).rejects.toThrow(/HTTP 404/);
+    } finally {
+      server.stop();
+    }
+  }, 30_000);
+
+  test("a kit directory is its own architecture; asked for another, it is refused", async () => {
+    const x64 = makeKit(join(root, "dir-x64"), VERSION);
+    const arm = makeKit(join(root, "dir-arm"), VERSION, ARM_TARGET);
+    expect((await resolveSproutdKit(x64)).arch).toBe("x64");
+    expect((await resolveSproutdKit(arm)).arch).toBe("arm64");
+    expect((await resolveSproutdKit(arm, { arch: "arm64" })).arch).toBe("arm64");
+    await expect(resolveSproutdKit(x64, { arch: "arm64" })).rejects.toThrow(
+      "is a compile kit for Linux x86-64 (no target: x86-64), and this build is for Linux arm64",
+    );
+    await expect(resolveSproutdKit(arm, { arch: "x64" })).rejects.toThrow(
+      `is a compile kit for Linux arm64 (${ARM_TARGET}), and this build is for Linux x86-64`,
+    );
+    const riscv = makeKit(join(root, "dir-riscv"), VERSION, "riscv64-linux-gnu");
+    await expect(resolveSproutdKit(riscv)).rejects.toThrow("sproutd runs on Linux x86-64 and arm64 only");
+  });
+
+  test("a module.so for another machine is caught by its ELF header; text is left to the daemon", async () => {
+    const dir = join(root, "elf-check");
+    mkdirSync(dir, { recursive: true });
+    const head = new Uint8Array(64);
+    head.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]);
+    head[18] = 0xb7;
+    writeFileSync(join(dir, "module.so"), head);
+    expect(await moduleArchRefusal(dir, "arm64")).toBeUndefined();
+    expect(await moduleArchRefusal(dir, "x64")).toBe(
+      "the kit wrote a module.so for Linux arm64, and this build is for Linux x86-64",
+    );
+    writeFileSync(join(dir, "module.so"), "module for a test\n");
+    expect(await moduleArchRefusal(dir, "x64")).toBeUndefined();
+    expect(await moduleArchRefusal(join(root, "no-such-dir"), "x64")).toBeUndefined();
+  });
+
+  test("build --target sproutd --arch arm64 compiles with the arm64 kit, into its own compile cache", async () => {
+    const arm = makeKit(join(root, "cli-arm-kit"), VERSION, ARM_TARGET);
+    const out = join(root, "out-arm");
+    const r = await cli([
+      "build",
+      app("arm-app"),
+      "--target",
+      "sproutd",
+      "--arch",
+      "arm64",
+      "--kit",
+      arm,
+      "--out",
+      out,
+      "--verbose",
+    ]);
+    expect(r.code, r.stderr + r.stdout).toBe(0);
+    expect(r.stdout).toContain("target    sproutd (kit 2026.12.22, Linux arm64)");
+    expect(existsSync(join(toolchainCache(), "sproutd-kit", `compile-${VERSION}-linux-arm64`, "argv.json"))).toBe(true);
+    // Without --arch a kit directory is built for what it is.
+    const own = await cli(["build", app("arm-app"), "--target", "sproutd", "--kit", arm, "--out", out]);
+    expect(own.code, own.stderr + own.stdout).toBe(0);
+  }, 60_000);
+
+  test("--arch arm64 with an x86-64 kit, an unknown --arch, and --arch without --target sproutd are refused", async () => {
+    const x64 = makeKit(join(root, "cli-x64-kit"), VERSION);
+    const mixed = await cli(["build", app("mixed-app"), "--target", "sproutd", "--arch", "arm64", "--kit", x64]);
+    expect(mixed.code).toBe(1);
+    expect(mixed.stderr).toContain("and this build is for Linux arm64");
+    const unknown = await cli([
+      "build",
+      app("unknown-arch-app"),
+      "--target",
+      "sproutd",
+      "--arch",
+      "armv7",
+      "--kit",
+      x64,
+    ]);
+    expect(unknown.code).toBe(2);
+    expect(unknown.stderr).toContain('unknown --arch "armv7"');
+    const stray = await cli(["build", app("stray-arch-app"), "--arch", "arm64"]);
+    expect(stray.code).toBe(2);
+    expect(stray.stderr).toContain("belong to --target sproutd");
+  }, 60_000);
+
+  test("a kit that writes a module for another machine fails the build", async () => {
+    const arm = makeKit(join(root, "cli-lying-kit"), VERSION, ARM_TARGET);
+    const r = await cli([
+      "build",
+      app("x86-elf-app"),
+      "--target",
+      "sproutd",
+      "--kit",
+      arm,
+      "--out",
+      join(root, "out-lying"),
+    ]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("the kit wrote a module.so for Linux x86-64, and this build is for Linux arm64");
   }, 60_000);
 });

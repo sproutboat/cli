@@ -41,7 +41,10 @@ Zig is not in the package. The first standalone build (or a build for `linux-x86
 C toolchain to link with) downloads the pinned Zig archive (about 55 MB, SHA-256 checked) into the
 same cache, unpacks it there (about 455 MB) and prints `… first build      downloading the toolchain`
 once; later builds use it. The sproutd compile kit that `deploy --host` builds with reads the same
-archive from `~/.cache/sproutboat`, so Zig is fetched once for both. Offline, put the archive at
+archive from `~/.cache/sproutboat`, so Zig is fetched once for both. That kit is the release's
+`sproutd-kit-<version>.tar.gz` for a Linux x86-64 server and `sproutd-kit-<version>-linux-arm64.tar.gz` for
+an arm64 one (sproutd 2026.12.18 and later; `build --target sproutd --arch arm64`, or `deploy --host` to an arm64
+box), and the two are cached apart. Offline, put the archive at
 `~/.cache/sproutboat/zig-archive-0.16.0-<arch>-<os>.tar.xz`, or set `SPROUTBOAT_ZIG_URL` to a `file://`
 URL or a mirror, or `SPROUTBOAT_ZIG` to a Zig 0.16.0 binary.
 
@@ -460,18 +463,8 @@ Windows, build from WSL.
 
 ## Limits
 
-Capability profile `http-sync-v0`: one synchronous `fetch` handler, optional
-`scheduled` / `queue` handlers. WebSockets (from compatibility date 2026-10-30; standalone
-and platform sprouts from 2026-11-01) and outbound `new WebSocket(url)` (2026-11-01) are
-supported. Binding values are
-text/JSON, one at a time over a 32 MiB loopback frame. Sprout uploads cap at
-16 MiB, assets at 64 MiB / 4096 files.
-
-Porffor is pre-1.0, so some JavaScript does not survive the compile — CommonJS
-`require`, dynamic `import()`, anything reaching `process`/`Bun`/`Deno`/`node:*`,
-and `new Proxy(...)` (it compiles, then silently ignores every trap).
-`sproutboat check` catches most of it before a build. The full list, and the
-current sharp edges, are at [sproutboat.com/docs](https://sproutboat.com/docs).
+The limits of Sproutboat Cloud, the runtime's size limits and the capability profile that `sproutboat check`
+reports are on the docs' [Limits](https://sproutboat.com/docs/platform/limits) page.
 
 ## Bugs
 

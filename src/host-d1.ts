@@ -8,6 +8,7 @@ import { resolve } from "node:path";
 import { checkAppName } from "./host-deploy";
 import { HostError, Reported, sshBox, type Box } from "./host-box";
 import { D1_RUN } from "./host-scripts";
+import { boxArch } from "./sproutd-kit";
 import { count, createHostIo, type HostIo, type OutputStyle, type Verbosity, type Writer } from "./host-output";
 import { openSsh, SshError, type Transport } from "./host-ssh";
 import { CloudError } from "./cloud";
@@ -131,8 +132,8 @@ export function hostReport(
 
 /** The box has to be one with a sproutd state folder to reach: its daemon does not have to be up, since only files are touched. */
 function refuseBoxForData(system: string, installed: boolean, state: string | undefined, host: string): string {
-  if (!/^Linux (x86_64|amd64)$/.test(system))
-    throw new HostError(`sproutd runs on Linux x86-64 only, and ${host} is ${system}`);
+  if (boxArch(system) === undefined)
+    throw new HostError(`sproutd runs on Linux x86-64 and arm64 only, and ${host} is ${system}`);
   if (!installed)
     throw new HostError(
       `sproutd is not installed as a service on ${host}. On the box, run:\n  curl -fsSL https://sproutboat.com/sproutd/install.sh | sh\n  sproutd service install`,
