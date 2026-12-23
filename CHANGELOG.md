@@ -10,6 +10,10 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+### Fixed
+
+- `deploy --host`, `rollback --host` and `d1 --host` no longer stay open for about five seconds after their work is done: releasing the lock on the host left a timer running.
+
 ## [0.78.1] - 2026-12-23
 
 A D1 write that fails with a lost result now tells you not to run it again. `@sproutboat/dev` is 0.1.8.

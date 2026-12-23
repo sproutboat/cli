@@ -123,8 +123,10 @@ export async function openSsh(host: string, options: OpenOptions = {}): Promise<
         line: text.slice(0, text.indexOf("\n")).trim(),
         async release() {
           await proc.stdin.end();
-          const exited = await Promise.race([proc.exited, Bun.sleep(5000).then(() => undefined)]);
-          if (exited === undefined) proc.kill();
+          // A cleared timer, not a sleep in a race: a pending sleep keeps the CLI alive until it fires.
+          const timer = setTimeout(() => proc.kill(), 5000);
+          await proc.exited;
+          clearTimeout(timer);
         },
       };
     },
