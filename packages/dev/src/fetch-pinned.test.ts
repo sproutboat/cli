@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bearsslVendorArchive, fetchBearsslTarball } from "./bearssl";
@@ -95,6 +95,32 @@ test("missing vendored copy falls back to the download, retrying 5xx a bounded n
     }),
   ).rejects.toThrow(/HTTP 502/);
   expect(calls).toBe(3);
+});
+
+test("two fetches of one cache path in the same process both succeed on their only attempt", async () => {
+  // Real file calls interleave differently each time, so one pair can pass by luck.
+  for (let round = 0; round < 25; round++) {
+    const dir = await scratch();
+    const cachePath = join(dir, "dep.bin");
+    let arrived = 0;
+    const gate = Promise.withResolvers<void>();
+    const fetchOnce = () =>
+      fetchPinned({
+        urls: ["https://x.test/a"],
+        sha256: sha("payload"),
+        cachePath,
+        attempts: 1,
+        fetcher: async () => {
+          if (++arrived === 2) gate.resolve();
+          await gate.promise;
+          return new Response("payload");
+        },
+      });
+    const results = await Promise.all([fetchOnce(), fetchOnce()]);
+    expect(results.map(String)).toEqual(["payload", "payload"]);
+    expect(await readFile(cachePath, "utf8")).toBe("payload");
+    expect(await readdir(dir)).toEqual(["dep.bin"]);
+  }
 });
 
 test("the vendored BearSSL tarball satisfies the pin with bearssl.org unreachable", async () => {
