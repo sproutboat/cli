@@ -62,6 +62,10 @@ if (config.name === "broken-app") {
   console.error("the compiler crashed");
   process.exit(1);
 }
+if (config.name === "abi-app") {
+  console.error(JSON.stringify({ field: "abi", reason: "the app compiles the shared runtime differently from this generation in: commonFunctions" }));
+  process.exit(2);
+}
 if (config.name === "compat-app") {
   console.error("compat: 2026-11-17 is Cloudflare's date: the build uses 2026-11-22 (the kit's pinned Zig)");
 }
@@ -92,8 +96,10 @@ console.log(JSON.stringify({ out, changed: true }));
 
 /** A fake kit; `target` is the manifest's Zig target (none, as in a kit from before arm64, means x86-64). */
 function makeKit(dir: string, version: string, target?: string): string {
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(join(dir, "generation"), { recursive: true });
   writeFileSync(join(dir, "compile"), FAKE_COMPILE);
+  // The Bun the tests run on: the kit's generation names it, so the CLI runs the kit on it and downloads nothing.
+  writeFileSync(join(dir, "generation", "manifest.json"), JSON.stringify({ bunVersion: Bun.version }));
   writeFileSync(
     join(dir, "manifest.json"),
     JSON.stringify({
@@ -430,7 +436,7 @@ describe("the kit entry", () => {
     );
     const out = join(root, "run-out");
     const cache = join(root, "run-cache");
-    const result = runKitCompile(kit, { wrangler, out, cache });
+    const result = runKitCompile(kit, { wrangler, out, cache, bun: process.execPath });
     expect(result.code).toBe(0);
     expect(existsSync(join(out, "module.so"))).toBe(true);
     // SAFETY: the fake compile wrote this file itself, from its own argv.
@@ -593,7 +599,7 @@ describe("sproutboat build --target sproutd --kit", () => {
     expect(existsSync(compiled)).toBe(false);
   }, 120_000);
 
-  test("the kit's Bun, not the CLI's, is in the digest (review 183)", async () => {
+  test("the kit's Bun is in the digest (review 183)", async () => {
     const dir = app("bun-app");
     const out = join(root, "out-bun");
     const compiled = join(toolchainCache(), "sproutd-kit", `compile-${VERSION}`, "argv.json");
@@ -606,10 +612,11 @@ describe("sproutboat build --target sproutd --kit", () => {
     );
     chmodSync(wrapper, 0o755);
 
-    const first = await cli(["build", dir, "--target", "sproutd", "--kit", kitDir, "--out", out], {
-      PATH: `${bin}:${process.env.PATH}`,
+    const first = await cli(["build", dir, "--target", "sproutd", "--kit", kitDir, "--out", out, "--verbose"], {
+      SPROUTBOAT_KIT_BUN: wrapper,
     });
     expect(first.code, first.stderr + first.stdout).toBe(0);
+    expect(first.stdout).toContain(`kit Bun   9.9.9 (env: ${wrapper})`);
 
     // The same project on the real Bun is a different compiler: it must not reuse the module.
     rmSync(compiled, { force: true });
@@ -934,4 +941,50 @@ describe("arm64: the kit of the architecture asked for", () => {
     expect(r.code).toBe(1);
     expect(r.stderr).toContain("the kit wrote a module.so for Linux x86-64, and this build is for Linux arm64");
   }, 60_000);
+});
+
+describe("the kit runs on the Bun its generation was built with", () => {
+  test("a bun on PATH of another version is passed over, and an abi refusal under SPROUTBOAT_KIT_BUN says which Bun ran", async () => {
+    const bin = join(root, "bin-other-bun");
+    mkdirSync(bin, { recursive: true });
+    const other = join(bin, "bun");
+    writeFileSync(other, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 0.0.1; exit 0; fi\nexit 9\n`);
+    chmodSync(other, 0o755);
+    const kit = makeKit(join(root, "bun-choice-kit"), VERSION);
+    // A bun 0.0.1 first on PATH: the CLI's own Bun (the generation's) runs the kit instead, and the build works.
+    const r = await cli(
+      [
+        "build",
+        app("bun-choice-app"),
+        "--target",
+        "sproutd",
+        "--kit",
+        kit,
+        "--out",
+        join(root, "out-bun-choice"),
+        "--verbose",
+      ],
+      {
+        PATH: `${bin}:${process.env.PATH}`,
+      },
+    );
+    expect(r.code, r.stderr + r.stdout).toBe(0);
+    expect(r.stdout).toContain(`kit Bun   ${Bun.version} (runtime: ${process.execPath})`);
+    const nine = join(bin, "bun-9.9.9");
+    writeFileSync(
+      nine,
+      `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 9.9.9; exit 0; fi\nexec "${process.execPath}" "$@"\n`,
+    );
+    chmodSync(nine, 0o755);
+    const abi = await cli(
+      ["build", app("abi-app"), "--target", "sproutd", "--kit", kit, "--out", join(root, "out-abi")],
+      {
+        SPROUTBOAT_KIT_BUN: nine,
+      },
+    );
+    expect(abi.code).toBe(2);
+    expect(abi.stderr).toContain(
+      `the kit's generation was built with Bun ${Bun.version}, and this compile ran Bun 9.9.9 (SPROUTBOAT_KIT_BUN)`,
+    );
+  }, 120_000);
 });

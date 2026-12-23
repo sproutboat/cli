@@ -66,6 +66,7 @@ usage: sproutboat <init [name] [--template <name>] [--list-templates] [--git | -
 | `SPROUTBOAT_SPROUTD` | Operators only: sproutd checkout whose compile-app turns the app into a Cloud module (same as --sproutd). Regular deploys are built by the Cloud and do not need it. |
 | `SPROUTBOAT_GENERATION` | Built sproutd generation to compile against (same as --generation). |
 | `SPROUTBOAT_SPROUTD_KIT` | Sproutd compile kit for `build --target sproutd`: a directory, or a date version the CLI downloads and verifies (same as --kit). |
+| `SPROUTBOAT_KIT_BUN` | Bun binary to run the sproutd compile kit with. By default the kit runs on the Bun its generation was built with (1.4.5 for every release so far): a `bun` on PATH or the CLI's own Bun of that version, else that Bun downloaded once (checked against its sha256) into the kit cache. A kit refuses modules compiled on another Bun (abi: commonFunctions). |
 | `SPROUTBOAT_ZIG` | Path to a Zig binary to use instead of downloading the pinned one (a standalone build; a kit build reads SPROUTD_ZIG). |
 | `SPROUTBOAT_ZIG_URL` | URL to download the pinned Zig tarball from, instead of a Zig community mirror: http(s):// or file:// for an offline machine. The sha256 is still enforced. |
 | `SPROUTBOAT_UWS_TARBALL` | Path to a uWebSockets source tarball to seed the Porffor cache with, instead of the one vendored in the package. Both targets are seeded from it. |

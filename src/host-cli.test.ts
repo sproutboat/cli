@@ -342,6 +342,9 @@ describe("the commands, as a user runs them", () => {
     mkdirSync(kit, { recursive: true });
     const compile = `console.error(JSON.stringify({ field: "handler", reason: "needs a default export" })); process.exit(2);\n`;
     writeFileSync(join(kit, "compile"), compile);
+    // The kit runs on the Bun its generation names: this one, so no Bun is downloaded.
+    mkdirSync(join(kit, "generation"), { recursive: true });
+    writeFileSync(join(kit, "generation", "manifest.json"), JSON.stringify({ bunVersion: Bun.version }));
     writeFileSync(
       join(kit, "manifest.json"),
       JSON.stringify({
