@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isServed, versionUrl, waitForNpm } from "./wait-for-npm";
+import { distTagsUrl, isServed, versionUrl, waitForNpm } from "./wait-for-npm";
 
 /** A registry that serves each version after the given number of lookups of it (0 = already there). */
 function registry(after: Record<string, number>) {
@@ -80,4 +80,43 @@ test("--once looks a single time and reports instead of failing", async () => {
   expect(served).toEqual(["a@1.0.0"]);
   expect(lookups["b@1.0.0"]).toBe(1);
   expect(lines).toContain("missing  b@1.0.0");
+});
+
+function withTags(tags: Record<string, Record<string, string>>) {
+  return async (url: string) => {
+    const dist = /\/-\/package\/(.+)\/dist-tags$/.exec(url);
+    if (dist) {
+      const name = decodeURIComponent(dist[1] ?? "");
+      const found = tags[name];
+      return found ? { status: 200, json: async () => found } : { status: 404 };
+    }
+    return { status: 200 };
+  };
+}
+
+test("--not-latest passes while latest is another version, and names a package whose latest is the candidate", async () => {
+  const log = () => {};
+  const ok = withTags({ "@x/a": { latest: "1.0.0", next: "1.1.0-rc.1" }, b: { latest: "2.0.0" } });
+  await waitForNpm({ specs: ["@x/a@1.1.0-rc.1", "b@2.1.0-rc.1"], fetch: ok, once: true, notLatest: true, log });
+  const bad = withTags({ "@x/a": { latest: "1.1.0-rc.1" } });
+  await expect(
+    waitForNpm({ specs: ["@x/a@1.1.0-rc.1"], fetch: bad, once: true, notLatest: true, log }),
+  ).rejects.toThrow("@x/a@1.1.0-rc.1 as latest");
+});
+
+test("--not-latest: a package npm does not know has no latest; an unreadable answer is an error", async () => {
+  const log = () => {};
+  await waitForNpm({ specs: ["new@1.0.0-rc.1"], fetch: withTags({}), once: true, notLatest: true, log });
+  const broken = async (url: string) => (url.includes("dist-tags") ? { status: 500 } : { status: 200 });
+  await expect(
+    waitForNpm({ specs: ["a@1.0.0-rc.1"], fetch: broken, once: true, notLatest: true, log }),
+  ).rejects.toThrow("could not read the dist-tags");
+});
+
+test("the lookups work for a candidate version and for a scoped name", () => {
+  expect(versionUrl("@sproutboat/dev@0.1.9-rc.1")).toBe("https://registry.npmjs.org/@sproutboat/dev/0.1.9-rc.1");
+  expect(distTagsUrl("@sproutboat/dev@0.1.9-rc.1")).toBe(
+    "https://registry.npmjs.org/-/package/@sproutboat%2fdev/dist-tags",
+  );
+  expect(distTagsUrl("sproutboat@0.79.0-rc.1")).toBe("https://registry.npmjs.org/-/package/sproutboat/dist-tags");
 });

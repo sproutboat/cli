@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { updateHint } from "./update-check";
+import { isNewer, releaseOf, updateHint } from "./update-check";
 
 const SB = "node_modules/@sproutboat/cli-darwin-arm64/bin/sproutboat";
 
@@ -85,5 +85,36 @@ describe("the update cache", () => {
     await rm(cachePath());
     await ask("await u.markNoticeShown(1)");
     expect(await ask("console.log(String(await u.noticeShownAt()))")).toBe("undefined");
+  });
+});
+
+describe("isNewer", () => {
+  const newer: Array<[string, string]> = [
+    ["0.79.0", "0.78.1"],
+    ["0.10.0", "0.9.0"],
+    ["0.79.0", "0.79.0-rc.1"],
+    ["0.79.0", "0.79.0-rc.12"],
+    ["0.79.0-rc.2", "0.79.0-rc.1"],
+    ["0.79.0-rc.10", "0.79.0-rc.9"],
+    ["0.79.1-rc.1", "0.79.0"],
+    ["0.80.0-rc.1", "0.79.0"],
+  ];
+  for (const [latest, current] of newer)
+    test(`${latest} is newer than ${current}`, () => expect(isNewer(latest, current)).toBe(true));
+
+  const notNewer: Array<[string, string]> = [
+    ["0.79.0", "0.79.0"],
+    ["0.78.1", "0.79.0"],
+    ["0.78.1", "0.79.0-rc.1"],
+    ["0.79.0-rc.1", "0.79.0"],
+    ["0.79.0-rc.1", "0.79.0-rc.1"],
+    ["0.79.0-rc.1", "0.79.0-rc.2"],
+  ];
+  for (const [latest, current] of notNewer)
+    test(`${latest} is not newer than ${current}`, () => expect(isNewer(latest, current)).toBe(false));
+
+  test("releaseOf drops the candidate suffix", () => {
+    expect(releaseOf("0.79.0-rc.2")).toBe("0.79.0");
+    expect(releaseOf("0.79.0")).toBe("0.79.0");
   });
 });
