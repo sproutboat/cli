@@ -10,6 +10,10 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+### Fixed
+
+- `@sproutboat/dev` 0.1.8: two pinned downloads to the same cache path in one process no longer share a temporary file, which made one of them fail or retry. No CLI command downloads that way today.
+
 ## [0.78.0] - 2026-12-20
 
 Saved logins use the OS keychain, and an older CLI no longer sees them. `build`, `deploy`, `login`, `whoami` and the other commands print status lines and one failure shape, and the Porffor toolchain moves to alpha 28. `@sproutboat/dev` is 0.1.7.

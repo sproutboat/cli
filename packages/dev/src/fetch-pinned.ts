@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -58,9 +58,13 @@ export async function fetchPinned(options: FetchPinnedOptions): Promise<Buffer> 
         if (got !== sha256) throw new Permanent(`sha256 mismatch (expected ${sha256}, got ${got})`);
         if (options.cachePath) {
           await mkdir(dirname(options.cachePath), { recursive: true });
-          const stage = `${options.cachePath}.${process.pid}.tmp`;
-          await writeFile(stage, bytes);
-          await rename(stage, options.cachePath);
+          const stage = `${options.cachePath}.${process.pid}.${randomUUID()}.tmp`;
+          try {
+            await writeFile(stage, bytes);
+            await rename(stage, options.cachePath);
+          } finally {
+            await rm(stage, { force: true });
+          }
         }
         return bytes;
       } catch (error) {
