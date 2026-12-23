@@ -14,10 +14,10 @@ import {
   writeSproutdLayout,
   type SproutdBuildInfo,
 } from "./sproutd-layout";
+import { KIT_BUN_ENV, kitBunVersion, resolveKitBun, type KitBun } from "./kit-bun";
 import {
   archLabel,
-  bunRuntime,
-  bunRuntimeVersion,
+  kitCacheRoot,
   kitCompatNotes,
   kitCompileCache,
   kitZigHint,
@@ -855,6 +855,22 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
       stop(1, [reason], "no compile kit", [reason]);
     }
   }
+  let kitBun: KitBun | undefined;
+  if (kit !== undefined) {
+    const wanted = kitBunVersion(kit.dir);
+    try {
+      kitBun = await resolveKitBun(wanted, {
+        cacheRoot: kitCacheRoot(),
+        onDownload: () => {
+          io.detail(`  downloading Bun ${wanted} for the kit (about 30 MB, once)`);
+          sink?.downloading?.();
+        },
+      });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      stop(1, [reason], `no Bun ${wanted} for the kit`, [reason]);
+    }
+  }
   // Both compile paths run readProject, so the kit sees the same capability rules (#89) and legacy-env scan as a checkout build.
   const project = await readProject(directory);
   const refusal = checkWranglerFile(project.configFile, project.dialect, kit !== undefined);
@@ -867,7 +883,9 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
     io.info("target", `sproutd (kit ${kit.manifest.version}${kit.arch === "arm64" ? `, ${archLabel(kit.arch)}` : ""})`);
     const wrangler = resolve(project.directory, project.configFile);
     // The kit compiles the project itself, so its wrangler file is an input beside the emitted unit (see kitInputDigest).
-    const digest = await kitInputDigest(directory, name, kit, wrangler);
+    const bun = kitBun!;
+    io.detail(`  kit Bun   ${bun.version} (${bun.source}: ${bun.path})`);
+    const digest = await kitInputDigest(directory, name, kit, wrangler, bun);
     if (digest !== undefined && reusableModule(outDir, digest) !== undefined) {
       built = await readKitBuild(outDir).catch((error: Error) => stop(1, [error.message], "no build report"));
       io.step("ok", "compiled", "inputs unchanged · module.so reused");
@@ -880,7 +898,7 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
         sink?.downloading?.();
       }
       const started = Date.now();
-      const result = runKitCompile(kit, { wrangler, out: outDir });
+      const result = runKitCompile(kit, { wrangler, out: outDir, bun: bun.path });
       const elapsedMs = Date.now() - started;
       if (result.code === 2) {
         const refusals = parseKitRefusals(result.stderr);
@@ -888,10 +906,14 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
           refusals.length > 0
             ? refusals
             : [{ field: "compile", reason: (result.stderr.trim() || result.stdout.trim()).slice(-2000) || "refused" }];
-        stop(
-          2,
-          lines.map((entry) => `${entry.field}: ${entry.reason}`),
-        );
+        const messages = lines.map((entry) => `${entry.field}: ${entry.reason}`);
+        // Only a Bun other than the generation's (SPROUTBOAT_KIT_BUN) can still cause this; say so beside the refusal.
+        const wanted = kitBunVersion(kit.dir);
+        if (bun.version !== wanted && lines.some((entry) => entry.field === "abi"))
+          messages.push(
+            `the kit's generation was built with Bun ${wanted}, and this compile ran Bun ${bun.version} (${KIT_BUN_ENV}): unset it, or point it at a Bun ${wanted}`,
+          );
+        stop(2, messages);
       }
       if (result.code !== 0) {
         const tail = (result.stderr.trim() || result.stdout.trim()).split("\n").slice(-6);
@@ -913,7 +935,7 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
       if (wrongArch !== undefined) stop(1, [wrongArch], "module for the wrong architecture", [wrongArch]);
       // Record what the kit reported writing, not a re-read of module.so: another build into the same --out can replace it
       // between the two. An input edited and reverted inside the compile window still matches, and cannot be caught here.
-      if (digest !== undefined && (await kitInputDigest(directory, name, kit, wrangler)) === digest)
+      if (digest !== undefined && (await kitInputDigest(directory, name, kit, wrangler, bun)) === digest)
         recordBuiltModule(
           outDir,
           digest,
@@ -1041,6 +1063,7 @@ async function kitInputDigest(
   project: string,
   kit: SproutdKit,
   wrangler: string,
+  bun: KitBun,
 ): Promise<string | undefined> {
   const unitPath = resolve(kitCompileCache(kit.manifest.version, kit.arch), "digest", `${process.pid}.js`);
   try {
@@ -1055,8 +1078,8 @@ async function kitInputDigest(
       target: { kind: "kit", version: kit.manifest.version, dir: kit.dir },
       files: { wrangler },
       splitKb: linkSplitKb(),
-      // The kit runs its compile with `bun` from PATH, and Porffor on that same binary: not the CLI's own Bun.
-      bun: { path: bunRuntime(), version: bunRuntimeVersion() },
+      // The kit runs its compile, and Porffor, on this Bun, so its version is an input of the module.
+      bun: { path: bun.path, version: bun.version },
       env: process.env,
     });
   } catch {

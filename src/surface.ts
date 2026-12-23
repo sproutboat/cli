@@ -319,6 +319,11 @@ export const ENV_VARS: readonly EnvVar[] = [
       "Sproutd compile kit for `build --target sproutd`: a directory, or a date version the CLI downloads and verifies (same as --kit).",
   },
   {
+    name: "SPROUTBOAT_KIT_BUN",
+    purpose:
+      "Bun binary to run the sproutd compile kit with. By default the kit runs on the Bun its generation was built with (1.4.5 for every release so far): a `bun` on PATH or the CLI's own Bun of that version, else that Bun downloaded once (checked against its sha256) into the kit cache. A kit refuses modules compiled on another Bun (abi: commonFunctions).",
+  },
+  {
     name: "SPROUTBOAT_ZIG",
     purpose:
       "Path to a Zig binary to use instead of downloading the pinned one (a standalone build; a kit build reads SPROUTD_ZIG).",

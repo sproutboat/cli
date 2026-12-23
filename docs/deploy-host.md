@@ -295,6 +295,14 @@ the kit or its Zig is not in the cache and `SPROUTD_ZIG` is not set. The kit see
 kit cannot fetch Zig the failure says so and names the ways out: a network, that archive file, or `SPROUTD_ZIG`. `-q` leaves it out. The
 size and the kit path are in `--verbose`.
 
+A build here runs the kit on the Bun its generation was built with, 1.4.5 for every sproutd
+release so far: the kit refuses a module compiled on another Bun (`abi: ... commonFunctions`),
+because Bun 1.4.5 and 1.5.0 place Porffor's Intl runtime at different offsets. The CLI takes a
+`bun` on PATH, or its own, when it is that version, and otherwise downloads that Bun once (about
+30 MB, checked against its sha256) into the kit cache. `SPROUTBOAT_KIT_BUN=<path>` picks another
+one; `--verbose` prints which (`kit Bun   1.4.5 (download: ...)`). The box always builds with the Bun
+its installer pinned.
+
 The text and the symbols are the same on a terminal and when the output is piped or
 logged. The colour is not: it is on for a terminal only, and `NO_COLOR` turns it off
 there too, so a piped line is the terminal line without escape codes. Failures, warnings and the lines that explain them go to stderr, the rest to stdout.
