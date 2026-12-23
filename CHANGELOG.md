@@ -10,13 +10,17 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+## [0.79.0] - 2026-12-23
+
+sproutd on arm64 servers: `deploy --host` builds for an arm64 box and `build --target sproutd --arch arm64` builds for one. A sproutd build here now runs the compile kit on the Bun it needs, so it works with Bun 1.5.0 or no Bun installed. `@sproutboat/dev` is 0.1.9.
+
 ### Fixed
 
 - `deploy --host`, `rollback --host` and `d1 --host` no longer stay open for about five seconds after their work is done: releasing the lock on the host left a timer running.
 - sproutd on arm64: `deploy --host`, `rollback --host` and `d1 --host` accept an arm64 (aarch64) server, which sproutd supports since 2026.12.18, and build for the server's architecture. `build --target sproutd --arch arm64` builds for an arm64 server with the release's arm64 kit (`--arch` defaults to `x64`). The two kits are cached apart, and a sproutd version before 2026.12.18 is refused for arm64 with a message that says so.
 - `build --target sproutd` and `deploy --host` building locally failed with `abi: ... commonFunctions, commonUnits` when the machine's `bun` was 1.5.0, or when there was no `bun` at all (the CLI then ran the kit on itself). A kit admits only modules compiled on the Bun its generation was built with (1.4.5 for every sproutd release so far), because the two Bun versions place Porffor's Intl runtime at different offsets. The CLI now runs the kit on exactly that Bun: a `bun` on PATH or its own of that version, else that Bun downloaded once (about 30 MB, checked against its sha256) into the kit cache. `SPROUTBOAT_KIT_BUN` points it at another one.
 - `deploy --host` with a compile kit it cannot use now prints the reason under `✗ built locally: no compile kit`.
-- `dev`'s warning for a declared secret with no value says a handler that reads it gets `undefined`, as the runtime does, not that it will throw (`@sproutboat/dev`).
+- `dev`'s warning for a declared secret with no value says a handler that reads it gets `undefined`, as the runtime does, not that it will throw (`@sproutboat/dev` 0.1.9).
 - The `--env` help now says that it also selects `env.<name>` in the wrangler file, as it has since 0.65, not only the `.dev.vars.<name>` and `.env.<name>` files.
 
 ### Changed
@@ -2280,7 +2284,9 @@ its own package.
 - Renamed the package to `sproutboat` (was `@sproutboat/cli`); dropped the
   `sprout` bin alias in favour of a user-defined shell alias.
 
-[Unreleased]: https://github.com/sproutboat/cli/compare/v0.78.0...HEAD
+[Unreleased]: https://github.com/sproutboat/cli/compare/v0.79.0...HEAD
+[0.79.0]: https://github.com/sproutboat/cli/compare/v0.78.1...v0.79.0
+[0.78.1]: https://github.com/sproutboat/cli/compare/v0.78.0...v0.78.1
 [0.78.0]: https://github.com/sproutboat/cli/compare/v0.77.1...v0.78.0
 [0.77.1]: https://github.com/sproutboat/cli/compare/v0.77.0...v0.77.1
 [0.77.0]: https://github.com/sproutboat/cli/compare/v0.76.0...v0.77.0
