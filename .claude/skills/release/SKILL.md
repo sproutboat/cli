@@ -192,8 +192,8 @@ etc.) before writing the summary.
 Report the commit, and ask explicitly: tag and push now (fires the real
 `npm publish`), or hold this commit for later. Do not proceed past this
 point without an explicit yes in this turn: a prior "go ahead" on the
-version or the changelog draft does not cover this step. An agent never
-tags; the owner decides the timing of every candidate and final.
+version or the changelog draft does not cover this step. An agent tags
+only when the owner has said so for that tag; the owner decides the timing of every candidate and final.
 
 ## 7. Tag, publish, and record the release
 
