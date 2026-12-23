@@ -1,6 +1,6 @@
 {
   "name": "@sproutboat/cli-darwin-x64",
-  "version": "0.78.1",
+  "version": "0.79.0-rc.1",
   "description": "Sproutboat CLI executable for darwin x64",
   "license": "MIT",
   "repository": {
