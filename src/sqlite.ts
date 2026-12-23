@@ -16,6 +16,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { homedir } from "node:os";
+import { dropLock, holdLock } from "./held-locks";
 import { LINUX_TARGETS, type BuildTarget } from "./targets";
 import { resolveHostCompiler, SQLITE_VERSION } from "./toolchain";
 
@@ -41,7 +42,7 @@ async function withSqliteLock<T>(dir: string, name: string, action: () => Promis
   const deadline = Date.now() + 30_000;
   for (;;) {
     try {
-      await mkdir(lock);
+      holdLock(lock);
       break;
     } catch {
       if (Date.now() > deadline) throw new Error(`timed out waiting for SQLite cache lock ${lock}`);
@@ -56,7 +57,7 @@ async function withSqliteLock<T>(dir: string, name: string, action: () => Promis
   try {
     return await action();
   } finally {
-    await rm(lock, { recursive: true, force: true });
+    dropLock(lock);
   }
 }
 
