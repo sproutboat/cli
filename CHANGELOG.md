@@ -10,9 +10,14 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+## [0.78.1] - 2026-12-23
+
+A D1 write that fails with a lost result now tells you not to run it again. `@sproutboat/dev` is 0.1.8.
+
 ### Fixed
 
-- `@sproutboat/dev` 0.1.8: two pinned downloads to the same cache path in one process no longer share a temporary file, which made one of them fail or retry. No CLI command downloads that way today.
+- A D1 query that the Cloud answers with a 502 `write-unknown` (the request reached the host, but its result did not come back) no longer says to try again shortly. When the Cloud does not know whether the statements were applied, `d1` prints `the request reached the host, but its result did not come back, so the statements may or may not have been applied. Do not run them again as they are: read the data first, and ask the operator if it keeps happening`. When the Cloud says they ran, it prints `the statements ran on the host, but the Cloud could not hand back their result. Do not run them again: read the data to see what they changed`. An answer with no `committed` field is read as unknown. The CLI still sends a D1 query once and never retries it (cli #365).
+- `@sproutboat/dev` 0.1.8: two pinned downloads to the same cache path in one process no longer share a temporary file, which made one of them fail or retry. No CLI command downloads that way today (cli #366).
 
 ## [0.78.0] - 2026-12-20
 
