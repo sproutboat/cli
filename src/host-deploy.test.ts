@@ -33,6 +33,7 @@ function setup(verbosity: Verbosity = "normal") {
     { out: (line) => lines.push(line), err: (line) => lines.push(line) },
   );
   const builds: string[] = [];
+  const archs: string[] = [];
   const input: HostDeployInput = {
     host: "me@box",
     name: "app",
@@ -52,8 +53,9 @@ function setup(verbosity: Verbosity = "normal") {
         box,
         io,
         clock,
-        build: async (kit) => {
+        build: async (kit, _stamp, arch) => {
           builds.push(kit);
+          archs.push(arch);
           return SOURCE;
         },
       },
@@ -73,23 +75,28 @@ function setup(verbosity: Verbosity = "normal") {
       { box, io, clock },
     );
   };
-  return { box, clock, lines, builds, deploy, rollback, io };
+  return { box, clock, lines, builds, archs, deploy, rollback, io };
 }
 
 const kinds = (box: FakeBox) => box.calls.map((call) => call.split(" ")[0]);
 
 describe("the box has to be one a deploy can go to", () => {
-  test("an ARM box is refused with the message the installer uses", () => {
-    expect(() => refuseBox({ ...GOOD_INFO, system: "Linux aarch64" }, "me@box", true)).toThrow(
-      "sproutd has no ARM release yet (me@box is Linux aarch64)",
+  test("an x86-64 and an arm64 box are deployable, and refuseBox says which; 32-bit ARM is refused", () => {
+    expect(refuseBox(GOOD_INFO, "me@box", true)).toBe("x64");
+    expect(refuseBox({ ...GOOD_INFO, system: "Linux aarch64" }, "me@box", true)).toBe("arm64");
+    expect(refuseBox({ ...GOOD_INFO, system: "Linux arm64" }, "me@box", true)).toBe("arm64");
+    expect(() => refuseBox({ ...GOOD_INFO, system: "Linux armv7l" }, "me@box", true)).toThrow(
+      "sproutd runs on Linux x86-64 and arm64 only, and me@box is Linux armv7l",
     );
   });
 
   test("another system, no service, a missing tool, no daemon and an old daemon each say what to do", () => {
     expect(() => refuseBox({ ...GOOD_INFO, system: "Darwin arm64" }, "h", true)).toThrow(
-      "sproutd has no ARM release yet",
+      "Linux x86-64 and arm64 only, and h is Darwin arm64",
     );
-    expect(() => refuseBox({ ...GOOD_INFO, system: "FreeBSD amd64" }, "h", true)).toThrow("Linux x86-64 only");
+    expect(() => refuseBox({ ...GOOD_INFO, system: "FreeBSD amd64" }, "h", true)).toThrow(
+      "Linux x86-64 and arm64 only",
+    );
     expect(() => refuseBox({ ...GOOD_INFO, installed: false }, "h", true)).toThrow(
       "install.sh | sh\n  sproutd service install",
     );
@@ -103,12 +110,47 @@ describe("the box has to be one a deploy can go to", () => {
     expect(() => refuseBox({ ...GOOD_INFO, version: undefined }, "h", false)).not.toThrow();
   });
 
-  test("on ARM nothing else happens: no lock, no build, no copy", async () => {
+  test("on 32-bit ARM nothing else happens: no lock, no build, no copy", async () => {
     const { box, deploy, builds } = setup();
-    box.info = { ...GOOD_INFO, system: "Linux aarch64" };
-    await expect(deploy()).rejects.toThrow("sproutd has no ARM release yet");
+    box.info = { ...GOOD_INFO, system: "Linux armv7l" };
+    await expect(deploy()).rejects.toThrow("Linux x86-64 and arm64 only");
     expect(box.calls).toEqual(["probe"]);
     expect(builds).toEqual([]);
+  });
+
+  test("an arm64 box gets a module built for arm64; an x86-64 box for x64", async () => {
+    const arm = setup();
+    arm.box.info = { ...GOOD_INFO, system: "Linux aarch64", version: "2026.12.23" };
+    expect((await arm.deploy()).status).toBe("deployed");
+    expect(arm.builds).toEqual(["2026.12.23"]);
+    expect(arm.archs).toEqual(["arm64"]);
+    const x64 = setup();
+    expect((await x64.deploy()).status).toBe("deployed");
+    expect(x64.archs).toEqual(["x64"]);
+  });
+
+  test("a local build for an arm64 box with a kit from before 2026.12.18 is refused before the lock", async () => {
+    const { box, deploy, builds } = setup();
+    box.info = { ...GOOD_INFO, system: "Linux aarch64", version: "2026.12.23" };
+    await expect(deploy("good", { kit: "2026.12.14" })).rejects.toThrow(
+      "me@box is Linux aarch64: sproutd 2026.12.14 has no Linux arm64 build",
+    );
+    expect(box.calls).toEqual(["probe"]);
+    expect(builds).toEqual([]);
+    // A kit directory is checked by the build itself (its manifest says what it links for).
+    const dir = setup();
+    dir.box.info = { ...GOOD_INFO, system: "Linux aarch64", version: "2026.12.23" };
+    expect((await dir.deploy("good", { kit: "/opt/kits/2026.12.14" })).status).toBe("deployed");
+    expect(dir.archs).toEqual(["arm64"]);
+  });
+
+  test("a rollback on an arm64 box only relinks: nothing is built", async () => {
+    const { box, deploy, rollback, builds } = setup();
+    box.info = { ...GOOD_INFO, system: "Linux aarch64", version: "2026.12.23" };
+    await deploy();
+    await deploy();
+    expect((await rollback()).status).toBe("deployed");
+    expect(builds).toHaveLength(2);
   });
 });
 

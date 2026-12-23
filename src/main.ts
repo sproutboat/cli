@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { existsSync, rmSync } from "node:fs";
 import { isIP } from "node:net";
 import { basename, dirname, relative, resolve } from "node:path";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { isString } from "./json";
 import { MODULE_FILE, moduleInputDigest, recordBuiltModule, reusableModule } from "./module-cache";
 import { isBindingName, type SproutboatConfig } from "./config";
@@ -15,13 +15,16 @@ import {
   type SproutdBuildInfo,
 } from "./sproutd-layout";
 import {
+  archLabel,
   bunRuntime,
   bunRuntimeVersion,
   kitCompatNotes,
   kitCompileCache,
   kitZigHint,
+  moduleArchRefusal,
   needsZigDownload,
   parseKitRefusals,
+  parseSproutdArch,
   readKitBuild,
   resolveSproutdKit,
   runKitCompile,
@@ -813,6 +816,14 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
   const sproutd = value("--sproutd") ?? (process.env.SPROUTBOAT_SPROUTD || undefined);
   const generation = value("--generation") ?? (process.env.SPROUTBOAT_GENERATION || undefined);
   const kitSpec = value("--kit") ?? (process.env.SPROUTBOAT_SPROUTD_KIT || undefined);
+  const archArg = value("--arch");
+  const arch = parseSproutdArch(archArg);
+  if (archArg !== undefined && arch === undefined)
+    usageError(`unknown --arch "${archArg}": sproutd runs on x64 and arm64`, SPROUTD_BUILD_USAGE);
+  if (arch !== undefined && kitSpec === undefined && (sproutd !== undefined || generation !== undefined))
+    fail(
+      "--arch picks the compile kit's architecture: the --sproutd --generation path links for its generation's target",
+    );
   if (kitSpec !== undefined && (sproutd !== undefined || generation !== undefined))
     fail(
       [
@@ -834,11 +845,14 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
   if (kitSpec !== undefined) {
     try {
       kit = await resolveSproutdKit(kitSpec, {
+        arch,
         log: (line) => io.detail(`  ${line}`),
         onDownload: () => sink?.downloading?.(),
       });
     } catch (error) {
-      stop(1, [error instanceof Error ? error.message : String(error)], "no compile kit");
+      // deploy --host prints the head on its ✗ line and the reason under it, so the reason is a detail too.
+      const reason = error instanceof Error ? error.message : String(error);
+      stop(1, [reason], "no compile kit", [reason]);
     }
   }
   // Both compile paths run readProject, so the kit sees the same capability rules (#89) and legacy-env scan as a checkout build.
@@ -849,7 +863,8 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
   const outDir = resolve(value("--out") ?? resolve(project.directory, "dist"));
   let built: SproutdBuild;
   if (kit !== undefined) {
-    io.info("target", `sproutd (kit ${kit.manifest.version})`);
+    // x64 keeps the line it always had; arm64 says so.
+    io.info("target", `sproutd (kit ${kit.manifest.version}${kit.arch === "arm64" ? `, ${archLabel(kit.arch)}` : ""})`);
     const wrangler = resolve(project.directory, project.configFile);
     // The kit compiles the project itself, so its wrangler file is an input beside the emitted unit (see kitInputDigest).
     const digest = await kitInputDigest(directory, name, kit, wrangler);
@@ -858,7 +873,7 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
       io.step("ok", "compiled", "inputs unchanged · module.so reused");
       io.detail(`reused module.so from ${built.dir}; delete it to rebuild`);
     } else {
-      if (needsZigDownload(kit.manifest.version)) {
+      if (needsZigDownload(kit.manifest.version, process.env, homedir(), kit.arch)) {
         io.detail(
           "  the first compile downloads about 455 MB of Zig and can take a few minutes; later builds reuse the kit's cache",
         );
@@ -880,7 +895,7 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
       }
       if (result.code !== 0) {
         const tail = (result.stderr.trim() || result.stdout.trim()).split("\n").slice(-6);
-        const zigHint = kitZigHint(kit.manifest.version);
+        const zigHint = kitZigHint(kit.manifest.version, process.env, homedir(), kit.arch);
         if (zigHint !== undefined) tail.push(zigHint);
         stop(
           1,
@@ -893,6 +908,9 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
       built = await readKitBuild(outDir, result.stdout).catch((error: Error) =>
         stop(1, [error.message], "no build report"),
       );
+      // The kit links for its manifest's target; a module.so for another machine is never copied to a box or reported as built.
+      const wrongArch = await moduleArchRefusal(outDir, kit.arch);
+      if (wrongArch !== undefined) stop(1, [wrongArch], "module for the wrong architecture", [wrongArch]);
       // Record what the kit reported writing, not a re-read of module.so: another build into the same --out can replace it
       // between the two. An input edited and reverted inside the compile window still matches, and cannot be caught here.
       if (digest !== undefined && (await kitInputDigest(directory, name, kit, wrangler)) === digest)
@@ -949,7 +967,7 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
 }
 
 const SPROUTD_BUILD_USAGE =
-  "build --target sproutd [--out <dir>] [--kit <dir | version>] [--sproutd <checkout> --generation <dir>] [project-dir]";
+  "build --target sproutd [--out <dir>] [--kit <dir | version>] [--arch x64 | arm64] [--sproutd <checkout> --generation <dir>] [project-dir]";
 
 /** `build --emit-only`: stop after writing `sprout.generated.js` and print its path. Every check still fails the build;
  * no compiler, SQLite or BearSSL is acquired. */
@@ -1024,7 +1042,7 @@ async function kitInputDigest(
   kit: SproutdKit,
   wrangler: string,
 ): Promise<string | undefined> {
-  const unitPath = resolve(kitCompileCache(kit.manifest.version), "digest", `${process.pid}.js`);
+  const unitPath = resolve(kitCompileCache(kit.manifest.version, kit.arch), "digest", `${process.pid}.js`);
   try {
     const unit = await emitStandaloneUnit(directory, [], sproutdModuleConfig, {
       generatedPath: unitPath,
@@ -2289,7 +2307,7 @@ async function runHost(
       io: hostIo,
       clock,
       stage: () => stageForBox(parsed.directory, project, assets),
-      build: async (kit, stamp) => {
+      build: async (kit, stamp, arch) => {
         const outDir = resolve(project.directory, "dist");
         // The report of `build --target sproutd` is the detail of --verbose; the status line says it was built. No "run it" line: a
         // deploy is not run by hand.
@@ -2299,7 +2317,7 @@ async function runHost(
           { verbosity: "verbose", color: false },
           { out: (line) => hostIo.detail(line), err: (line) => hostIo.detail(line) },
         );
-        await buildSproutd(parsed.directory, ["--kit", kit, "--out", outDir], {
+        await buildSproutd(parsed.directory, ["--kit", kit, "--arch", arch, "--out", outDir], {
           io: sinkIo,
           runIt: false,
           callerPrints: true,
@@ -3263,7 +3281,7 @@ switch (resolveCommand(command)) {
     const targetAt = args.indexOf("--target");
     const targetArg = targetAt >= 0 ? args[targetAt + 1] : undefined;
     if (targetArg === "sproutd") {
-      const valued = new Set(["--target", "--out", "--sproutd", "--generation", "--kit"]);
+      const valued = new Set(["--target", "--out", "--sproutd", "--generation", "--kit", "--arch"]);
       const here = args.find((arg, at) => !arg.startsWith("--") && !valued.has(args[at - 1] ?? ""));
       for (const flagName of ["--standalone", "--release", "--deploy-files", "--emit-only"])
         if (args.includes(flagName))
@@ -3271,8 +3289,14 @@ switch (resolveCommand(command)) {
       await buildSproutd(here, args, buildSink(verbosity));
       break;
     }
-    if (args.includes("--out") || args.includes("--sproutd") || args.includes("--generation") || args.includes("--kit"))
-      usageError("--out, --kit, --sproutd and --generation belong to --target sproutd", SPROUTD_BUILD_USAGE);
+    if (
+      args.includes("--out") ||
+      args.includes("--sproutd") ||
+      args.includes("--generation") ||
+      args.includes("--kit") ||
+      args.includes("--arch")
+    )
+      usageError("--out, --kit, --arch, --sproutd and --generation belong to --target sproutd", SPROUTD_BUILD_USAGE);
     const target = targetAt < 0 ? "linux-x86_64" : parseTarget(targetArg);
     if (target === undefined)
       usageError(

@@ -237,7 +237,10 @@ test("dev: a declared secret with no value is a warning naming it, never a value
   await withProject({ ".dev.vars": "API_KEY=topsecret-value\nEMPTY=\nbroken line\n" }, async (dir) => {
     const result = await dev(dir, { declared: ["API_KEY", "EMPTY", "NOPE"] });
     expect(result.values).toMatchObject({ API_KEY: "topsecret-value" });
-    expect(result.warnings.join("\n")).toContain("EMPTY, NOPE");
+    expect(result.warnings.join("\n")).toContain(
+      "declared secrets with no value: EMPTY, NOPE. A handler that reads one gets undefined.",
+    );
+    expect(result.warnings.join("\n")).not.toContain("will throw");
     expect(result.warnings.join("\n")).toContain(".dev.vars:3: skipped");
     expect(result.warnings.join("\n")).not.toContain("topsecret-value");
   });

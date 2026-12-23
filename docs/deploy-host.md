@@ -21,16 +21,35 @@ sproutd service install
 The first line installs sproutd. The second sets up a systemd user service that serves
 `~/.local/share/sproutd/apps` on `127.0.0.1:8787`. It prints one line
 to run with sudo (`sudo loginctl enable-linger $USER`) when the service should
-survive a logout and start at boot. To upgrade the box later, run both lines again. The box needs a Linux x86-64 system with
+survive a logout and start at boot. To upgrade the box later, run both lines again. The box needs a Linux x86-64 or arm64 (aarch64) system with
 glibc and systemd, a POSIX login shell, and `curl`, `tar`, `sha256sum` and `flock`
-(util-linux), which a stock server has. There is no ARM release yet: an ARM box is
-refused before anything is built or copied.
+(util-linux), which a stock server has. arm64 needs sproutd 2026.12.18 or later, the first
+release with arm64 builds (see [arm64 servers](#arm64-servers)). Any other system, 32-bit ARM
+included, is refused before anything is built or copied.
 
 To build on the box, the install must include the compiler (the default; `--no-bun` makes a
 serve-only install without it), which needs `unzip` on the box when the installer unpacks
 Bun, and the first compile downloads about 455 MB of Zig, so the box needs outbound access
 for that once. It also needs `systemd-run` (any systemd box has it) and, free, about 1.5 GiB
 of memory. A box that lacks any of these builds on your machine instead.
+
+### arm64 servers
+
+Since sproutd 2026.12.18 the installer sets up an arm64 (aarch64) box the same way, with the
+release's arm64 files. `deploy --host` reads the box's architecture in its first check and builds
+for it: on the box with the box's own kit, or here with the release's arm64 kit
+(`sproutd-kit-<version>-linux-arm64.tar.gz`, cached apart from the x86-64 one). A build here checks that
+`module.so` is an ELF for the box's architecture before anything is copied. A rollback only relinks a
+release that was built for that box, so it needs nothing more.
+
+To build the folder yourself for an arm64 server:
+
+```sh
+sproutboat build --target sproutd --arch arm64 --kit 2026.12.23
+```
+
+`--arch` takes `x64` (the default, whatever machine builds it) or `arm64`. A release before
+2026.12.18 has no arm64 kit, and asking for one says so.
 
 ## Deploy
 
@@ -40,7 +59,7 @@ sproutboat deploy --host me@box
 
 In this order:
 
-- It connects once and checks the box: Linux x86-64, the service is installed and
+- It connects once and checks the box: Linux x86-64 or arm64, the service is installed and
   answers, it can reload one app, and which sproutd version runs.
 - It reads who owns the app (`.owner`) and takes the app's lock.
 - It decides where to build (below): on the box, or here.
@@ -51,8 +70,9 @@ In this order:
   box-wide build lock, so two apps never compile at once. It writes `releases/<time>.tmp`,
   and the CLI copies the assets in, checks `module.so`'s sha256 again and renames the
   folder to `releases/<time>`. The build folder is removed on every way out.
-- Here: it builds with the sproutd kit of the box's version (`--kit <dir | version>`
-  picks another), the same build as `sproutboat build --target sproutd`, copies
+- Here: it builds with the sproutd kit of the box's version for the box's architecture
+  (`--kit <dir | version>` picks another), the same build as
+  `sproutboat build --target sproutd --arch <the box's>`, copies
   `releases/<time>/` (`module.so`, your wrangler file, `build.json`, and the assets
   folder) to the app's folder over a tar stream, checks the module's sha256 on the box,
   and renames the release into place.
@@ -289,7 +309,9 @@ Other flags:
 - `--force` takes over an app another tool owns (below).
 - `--build box|local` picks where the build runs (above).
 - `--kit <dir | version>` builds here with another kit than the box's version. A kit of
-  another sproutd generation makes the daemon refuse the module.
+  another sproutd generation makes the daemon refuse the module. On an arm64 box a version
+  means that release's arm64 kit, and a version before 2026.12.18 is refused; a kit
+  directory must be one for the box's architecture.
 
 `--host` cannot be combined with `--api-url`, `--profile`, `--account`, `--env`,
 `--module`, `--sproutd`, `--generation`, `--prepare-out` or `--secrets-file`.

@@ -2,6 +2,7 @@
  * `deploy --host` and `rollback --host`: the order of a deploy to one server, written against `Box` so a test can play the
  * box. Everything that can refuse does so before a byte is copied; everything after the switch can be undone by relinking.
  */
+import { existsSync } from "node:fs";
 import {
   BuildFailed,
   HostError,
@@ -18,6 +19,7 @@ import {
 import { count, shortReason, type HostIo } from "./host-output";
 import { makeStamp, servingText, withCommit, type DeployStamp, type GitInfo } from "./host-stamp";
 import { tomlBlocker } from "./host-stage";
+import { arm64Missing, boxArch, KIT_VERSION, type SproutdArch } from "./sproutd-kit";
 
 export const KEEP_RELEASES = 5;
 export const WATCH_MS = 15_000;
@@ -100,13 +102,14 @@ export function checkAppName(name: string): string {
   return name;
 }
 
-/** The box has to be one this tool can deploy to, or the reason it is not, before any file is copied. */
-export function refuseBox(info: BoxInfo, host: string, needsVersion: boolean): void {
-  if (!/^Linux (x86_64|amd64)$/.test(info.system)) {
-    if (/aarch64|arm/i.test(info.system))
-      throw new HostError(`sproutd has no ARM release yet (${host} is ${info.system})`);
-    throw new HostError(`sproutd runs on Linux x86-64 only, and ${host} is ${info.system}`);
-  }
+/**
+ * The box has to be one this tool can deploy to, or the reason it is not, before any file is copied. Answers the box's
+ * architecture: x86-64 and arm64 (since sproutd 2026.12.18) are deployable; 32-bit ARM and anything else are not.
+ */
+export function refuseBox(info: BoxInfo, host: string, needsVersion: boolean): SproutdArch {
+  const arch = boxArch(info.system);
+  if (arch === undefined)
+    throw new HostError(`sproutd runs on Linux x86-64 and arm64 only, and ${host} is ${info.system}`);
   if (!info.installed)
     throw new HostError(`sproutd is not installed as a service on ${host}. On the box, run:\n  ${INSTALL_LINE}`);
   if (info.missingTools.length > 0)
@@ -123,6 +126,7 @@ export function refuseBox(info: BoxInfo, host: string, needsVersion: boolean): v
     );
   if (needsVersion && info.version === undefined)
     throw new HostError(`could not read which sproutd version ${host} runs; pass --kit <dir | version>`);
+  return arch;
 }
 
 export function compareReleases(a: string, b: string): number {
@@ -327,7 +331,8 @@ export type HostDeployDeps = {
   io: HostIo;
   clock: HostClock;
   /** Compiles the project with the kit (a version or a directory), puts the stamp into its build.json and says what to copy. */
-  build(kit: string, stamp: DeployStamp): Promise<UploadSource>;
+  /** `arch` is the box's: the module is linked for it (an arm64 box gets the arm64 kit of that version). */
+  build(kit: string, stamp: DeployStamp, arch: SproutdArch): Promise<UploadSource>;
   /** Bundles the project and writes what the box compiles: needed when the build can run on the box. */
   stage?(): Promise<StagedProject>;
 };
@@ -347,7 +352,7 @@ export async function deployToHost(input: HostDeployInput, deps: HostDeployDeps)
   const { box, io, clock } = deps;
   checkAppName(input.name);
   const info = await box.probe();
-  refuseBox(info, input.host, false);
+  const arch = refuseBox(info, input.host, false);
   const plan = chooseBuild(info, input);
   const unreadable = input.toml
     ? tomlBlocker(plan.mode === "local" ? (input.kit ?? info.version) : info.version)
@@ -355,6 +360,12 @@ export async function deployToHost(input: HostDeployInput, deps: HostDeployDeps)
   if (unreadable !== undefined) throw new HostError(unreadable);
   if (plan.mode === "local" && input.kit === undefined && info.version === undefined)
     throw new HostError(`could not read which sproutd version ${input.host} runs; pass --kit <dir | version>`);
+  // A local build for an arm64 box needs a release that has an arm64 kit: say so now, not after the lock and the bundle.
+  const localKit = plan.mode === "local" ? (input.kit ?? info.version) : undefined;
+  if (arch === "arm64" && localKit !== undefined && KIT_VERSION.test(localKit) && !existsSync(localKit)) {
+    const missing = arm64Missing(localKit);
+    if (missing !== undefined) throw new HostError(`${input.host} is ${info.system}: ${missing}`);
+  }
   io.head(input.name, input.host, info.version);
   io.detail(`box       ${input.host}: sproutd ${info.version ?? "(version unknown)"}, ${info.system}`);
   // Read first, so an app of another tool is refused before the lock puts a file in its folder; read again under the lock.
@@ -399,6 +410,7 @@ export async function deployToHost(input: HostDeployInput, deps: HostDeployDeps)
       release,
       stamp,
       kit: input.kit ?? info.version!,
+      arch,
     });
     if (source !== undefined) {
       io.detail(
@@ -454,6 +466,7 @@ type BuildContext = {
   release: string;
   stamp: DeployStamp;
   kit: string;
+  arch: SproutdArch;
 };
 
 /**
@@ -467,7 +480,7 @@ async function buildRelease(deps: HostDeployDeps, context: BuildContext): Promis
   if (plan.why !== undefined) io.step("warn", "build on box", `not possible: ${plan.why}`);
   const started = clock.now().getTime();
   try {
-    const source = await deps.build(context.kit, context.stamp);
+    const source = await deps.build(context.kit, context.stamp, context.arch);
     io.step("ok", "built", `locally · ${seconds(started, clock)}`);
     return source;
   } catch (error) {
