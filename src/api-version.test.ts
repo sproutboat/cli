@@ -38,3 +38,10 @@ test("the update line names the command for how this copy was installed, in the 
     "update: bump the sproutboat dependency",
   );
 });
+
+test("a candidate meets the minimum of the release it is for, and not a later one", () => {
+  expect(controlVersionWarning(reply({ [MIN_CLI_HEADER]: "0.79.0" }), "0.79.0-rc.1")).toBeNull();
+  expect(controlVersionWarning(reply({ [MIN_CLI_HEADER]: "0.79.1" }), "0.79.0-rc.1")).toContain(
+    "needs sproutboat 0.79.1",
+  );
+});

@@ -30,18 +30,24 @@ async function readCache(): Promise<Cache | undefined> {
   }
 }
 
-/** Numeric x.y.z compare; a trailing `-tag` (prerelease) sorts before its release. */
+/** Numeric x.y.z compare; a `-rc.K` (or any `-tag`) release candidate sorts before its release, and candidates by their number. */
 export function isNewer(latest: string, current: string): boolean {
-  const parts = (v: string) =>
-    v
-      .split("-")[0]
-      .split(".")
-      .map((n) => Number.parseInt(n, 10) || 0);
-  const [a, b] = [parts(latest), parts(current)];
+  const split = (v: string) => {
+    const [numbers = "", pre] = v.split("-", 2);
+    return { numbers: numbers.split(".").map((n) => Number.parseInt(n, 10) || 0), pre };
+  };
+  const [a, b] = [split(latest), split(current)];
   for (let i = 0; i < 3; i++) {
-    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+    if ((a.numbers[i] ?? 0) !== (b.numbers[i] ?? 0)) return (a.numbers[i] ?? 0) > (b.numbers[i] ?? 0);
   }
-  return false;
+  if (a.pre === undefined) return b.pre !== undefined;
+  if (b.pre === undefined) return false;
+  return (Number.parseInt(a.pre.replace(/^\D+/, ""), 10) || 0) > (Number.parseInt(b.pre.replace(/^\D+/, ""), 10) || 0);
+}
+
+/** The release a version is, or is a candidate for: `0.79.0` for `0.79.0-rc.2`. */
+export function releaseOf(version: string): string {
+  return version.split("-", 1)[0] ?? version;
 }
 
 async function latestVersion(): Promise<string | undefined> {
