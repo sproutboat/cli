@@ -257,7 +257,7 @@ describe("the commands, as a user runs them", () => {
     ]) {
       const run = await cli(args);
       expect(run.code).toBe(0);
-      expect(run.stdout).toMatch(/^\d+\.\d+\.\d+\n$/);
+      expect(run.stdout).toMatch(/^\d+\.\d+\.\d+(-rc\.\d+)?\n$/);
     }
     expect(sshCalls()).toEqual([]);
   });
@@ -265,7 +265,7 @@ describe("the commands, as a user runs them", () => {
   test("--verbose is accepted on deploy --host, and is not the version", async () => {
     answers([{ match: "sproutd.service", stdout: "uname=Linux aarch64\n" }]);
     const run = await cli(["deploy", "--host", "me@box", "--verbose"]);
-    expect(run.stdout).not.toMatch(/^\d+\.\d+\.\d+\n$/);
+    expect(run.stdout).not.toMatch(/^\d+\.\d+\.\d+(-rc\.\d+)?\n$/);
     expect(run.code).toBe(1);
     expect(run.stderr).toContain("sproutd has no ARM release yet");
   }, 30_000);

@@ -164,6 +164,9 @@ describe("ci-classify", () => {
     expect(run(files, { ...dep("^0.1.1"), ...same }, { ...dep(">=0"), ...bumped }).light).toBe(false);
     expect(run(files, { ...dep("0.1.1"), ...same }, { ...dep("*"), ...bumped }).light).toBe(false);
     expect(run(files, { ...dep("0.1.1"), ...same }, { ...dep("0.1.2"), ...bumped }).light).toBe(true);
+    const candidate = { "packages/dev/package.json": dev({ version: "0.1.2-rc.1" }) };
+    expect(run(files, { ...dep("0.1.1"), ...same }, { ...dep("0.1.2-rc.1"), ...candidate }).light).toBe(true);
+    expect(run(files, { ...dep("0.1.2-rc.1"), ...candidate }, { ...dep("0.1.2"), ...bumped }).light).toBe(true);
     expect(run(files, { ...dep("^0.1.0"), ...same }, { ...dep("^0.1.2"), ...bumped }).light).toBe(true);
     expect(run(files, { ...dep("^0.1.1"), ...same }, { ...dep("^0.1.2 || ^0.2.0"), ...bumped }).light).toBe(false);
     expect(run(files, { ...dep("^0.1.1"), ...same }, { ...dep("*"), ...same }).light).toBe(false);

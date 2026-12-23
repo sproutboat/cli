@@ -99,7 +99,7 @@ function isSelfPin(
   const was = own.base.get(name);
   const now = own.head.get(name);
   if (was === undefined || now === undefined || was === now) return false;
-  const form = /^([~^]?)\d+\.\d+\.\d+$/.exec(before);
+  const form = /^([~^]?)\d+\.\d+\.\d+(?:-rc\.\d+)?$/.exec(before);
   return form !== null && after === form[1] + now;
 }
 
