@@ -112,6 +112,8 @@ const run = (
     });
     let stderr = "";
     child.stderr.on("data", (chunk) => (stderr += String(chunk)));
+    // Without a listener a program that is not installed leaves this promise pending; `close` still follows.
+    child.on("error", (error) => (stderr += error.message));
     child.on("close", (code) => done({ code: code ?? 1, stderr }));
   });
 
