@@ -10,7 +10,7 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
-## [0.79.0] - 2026-12-23
+## [0.79.0] - 2026-12-24
 
 sproutd on arm64 servers: `deploy --host` builds for an arm64 box and `build --target sproutd --arch arm64` builds for one. A sproutd build here now runs the compile kit on the Bun it needs, so it works with Bun 1.5.0 or no Bun installed. `@sproutboat/dev` is 0.1.9.
 
