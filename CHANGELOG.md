@@ -10,6 +10,12 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+### Fixed
+
+- A first build that failed while it was preparing SQLite and BearSSL (for example with `unzip`, `tar` or `make` missing) left a cache lock behind, and sometimes a compiler still running, so a build started again within five minutes timed out waiting for that lock. The failed build now waits for the other of the two to finish before it stops, so the next build can start at once. The error can take up to about half a minute longer to appear.
+- `login` on a Linux server where gnome-keyring is started on the session bus and asks for a keyring password on a screen the server does not have saved the key in the plain file after five seconds and then never exited. It now exits once the login is done. Where and how keys are stored is unchanged.
+- `login --account` and `login --token` without a value said `unexpected argument`. They now say the flag needs a value, as the other commands do. A global flag without its value (`deploy --api-url`) now prints the usage of the command it was given to, when that lists the flag.
+
 ## [0.80.0] - 2026-12-24
 
 The CLI stops at a redirect from the endpoint instead of following it, `build --standalone` reuses the compiled runtime between builds, and a first build with a build tool missing ends in an error. `@sproutboat/dev` is 0.2.0.

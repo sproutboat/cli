@@ -329,6 +329,24 @@ export async function inUnitDir(unitDir: string, compile: (dir: string) => Promi
   }
 }
 
+type NativeSteps = { sqlite: typeof ensureSqliteObject; bearssl: typeof ensureBearssl };
+
+/**
+ * SQLite and BearSSL for a build, side by side when both are needed. A failure in one waits for the other to end: the CLI
+ * exits on the error, and a step still running would leave its cache lock behind and its compiler running.
+ */
+export async function nativeInputs(
+  input: { embedded: boolean; subtle: boolean; target: BuildTarget; zigBin: string | undefined },
+  steps: NativeSteps = { sqlite: ensureSqliteObject, bearssl: ensureBearssl },
+): Promise<{ sqliteObject: string | null; tls: Awaited<ReturnType<typeof ensureBearssl>> | null }> {
+  const { embedded, subtle, target, zigBin } = input;
+  if (!embedded) return { sqliteObject: null, tls: subtle ? await steps.bearssl({ target, zigBin }) : null };
+  const [sqlite, tls] = await Promise.allSettled([steps.sqlite({ target, zigBin }), steps.bearssl({ target, zigBin })]);
+  if (sqlite.status === "rejected") throw sqlite.reason;
+  if (tls.status === "rejected") throw tls.reason;
+  return { sqliteObject: sqlite.value, tls: tls.value };
+}
+
 /** Compile `sprout.generated.js` in a folder of `inUnitDir`, and copy it to `unitDir` once that succeeded. */
 export async function compileUnits(
   unitDir: string,
@@ -449,9 +467,7 @@ export async function buildArtifact(input: BuildInput): Promise<BuildOutput> {
       // Acquire native inputs only after a cache miss. A host build never needs
       // the cross-compiler; embedded builds link SQLite and BearSSL as well.
       const zigBin = host ? undefined : await ensureZig();
-      const [sqliteObject, tls] = embedded
-        ? await Promise.all([ensureSqliteObject({ target, zigBin }), ensureBearssl({ target, zigBin })])
-        : [null, subtle ? await ensureBearssl({ target, zigBin }) : null];
+      const { sqliteObject, tls } = await nativeInputs({ embedded, subtle, target, zigBin });
       const unitDir = unitDirFor(input);
       const compileAt = async (generatedPath: string) => {
         runtimeUnits = await compileSprout({

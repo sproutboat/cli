@@ -17,7 +17,7 @@ export type GlobalFlags = {
   version: boolean;
 };
 
-export type GlobalParse = { flags: GlobalFlags; rest: string[] } | { error: string };
+export type GlobalParse = { flags: GlobalFlags; rest: string[] } | { error: string; flag: string };
 
 type Spec = { names: readonly string[]; key: "config" | "cwd" | "env" | "envFiles" | "profile" | "apiUrl" };
 
@@ -60,7 +60,7 @@ export function extractGlobalFlags(argv: readonly string[]): GlobalParse {
     }
     const value = eq < 0 ? argv[(at += 1)] : arg.slice(eq + 1);
     if (value === undefined || value === "" || (eq < 0 && value.startsWith("-") && value !== "-"))
-      return { error: `${name} needs a value` };
+      return { error: `${name} needs a value`, flag: name };
     if (spec.key === "envFiles") flags.envFiles.push(value);
     else flags[spec.key] = value;
   }

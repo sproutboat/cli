@@ -38,6 +38,14 @@ const CASES: [string[], string, string][] = [
   [["secrets", "list", "--account"], "--account", "usage: sproutboat secrets list [project-dir]"],
   [["secrets", "put", "--account"], "--account", "usage: sproutboat secrets put <NAME> [project-dir]"],
   [["secrets", "bulk", "--account"], "--account", "usage: sproutboat secrets bulk [file.json | file.env]"],
+  [["login", "--account"], "--account", "usage: sproutboat login [--api-url <url>] [--token <token>]"],
+  [["login", "--token"], "--token", "usage: sproutboat login [--api-url <url>] [--token <token>]"],
+  [["login", "--account", "--insecure-storage"], "--account", "usage: sproutboat login [--api-url <url>]"],
+  // a global flag: the usage of the command it came with, which lists it
+  [["deploy", "--api-url"], "--api-url", "usage: sproutboat deploy [project-dir]"],
+  [["whoami", "--api-url"], "--api-url", "usage: sproutboat whoami"],
+  // a global flag the command's usage does not list: the global usage
+  [["deploy", "--profile"], "--profile", "usage: sproutboat <command> [-c, --config <file>]"],
 ];
 
 test("a flag with no value prints the command's own usage, with no unfilled placeholder", async () => {
