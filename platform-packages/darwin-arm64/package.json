@@ -1,6 +1,6 @@
 {
   "name": "@sproutboat/cli-darwin-arm64",
-  "version": "0.79.0-rc.1",
+  "version": "0.79.0-rc.2",
   "description": "Sproutboat CLI executable for darwin arm64",
   "license": "MIT",
   "repository": {

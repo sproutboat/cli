@@ -25,10 +25,10 @@
         "wrangler": "4.161.0",
       },
       "optionalDependencies": {
-        "@sproutboat/cli-darwin-arm64": "0.79.0-rc.1",
-        "@sproutboat/cli-darwin-x64": "0.79.0-rc.1",
-        "@sproutboat/cli-linux-arm64": "0.79.0-rc.1",
-        "@sproutboat/cli-linux-x64": "0.79.0-rc.1",
+        "@sproutboat/cli-darwin-arm64": "0.79.0-rc.2",
+        "@sproutboat/cli-darwin-x64": "0.79.0-rc.2",
+        "@sproutboat/cli-linux-arm64": "0.79.0-rc.2",
+        "@sproutboat/cli-linux-x64": "0.79.0-rc.2",
       },
     },
     "packages/dev": {
