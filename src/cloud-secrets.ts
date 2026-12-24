@@ -5,7 +5,7 @@
 import { BINDING_NAME } from "./config";
 import { EnvFileError, parseDotenv } from "./env-file";
 import { readFile } from "node:fs/promises";
-import { CloudError, KeyRefusedError } from "./cloud";
+import { CloudError, EndpointRedirectError, KeyRefusedError } from "./cloud";
 import { makeCall, type CloudCredentials } from "./cloud-deploy";
 import { messageFailure, type Failure } from "./failure";
 import { isSafeInteger, isString, jsonObject, parseJsonValue, type JsonObject } from "./json";
@@ -86,7 +86,7 @@ export async function storedSecretNames(
       exists: true,
     };
   } catch (error) {
-    if (error instanceof KeyRefusedError) throw error;
+    if (error instanceof KeyRefusedError || error instanceof EndpointRedirectError) throw error;
     return {
       names: [],
       warning: `could not list the app's stored secrets (${error instanceof Error ? error.message : String(error)}); only the declared ones are bound`,

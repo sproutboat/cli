@@ -28,6 +28,53 @@ export class MultiFetchError extends Error {
   }
 }
 
+/**
+ * The endpoint answered with a redirect. The CLI never follows one: a followed redirect would send the request, body
+ * included, to wherever it points. `location` is only the scheme, host and port of the target, or a note when the answer
+ * named none or an unreadable one.
+ */
+export class RedirectRefusedError extends Error {
+  constructor(
+    readonly endpoint: string,
+    readonly status: number,
+    readonly location: string,
+  ) {
+    super(
+      `${endpoint} answered with a redirect (HTTP ${status}) to ${location}. The CLI does not follow redirects, so the request was not sent there. Check --api-url, SPROUTBOAT_API_URL or the profile's endpoint, and give the address the Cloud answers on itself`,
+    );
+    this.name = "RedirectRefusedError";
+  }
+}
+
+/** Any 3xx but 304 (an answer to a conditional request, which the CLI never sends) is a redirect. */
+function isRedirect(status: number): boolean {
+  return status >= 300 && status < 400 && status !== 304;
+}
+
+/** Where a redirect points, reduced to scheme, host and port: never the raw header, which may carry a query or credentials. */
+function redirectTarget(location: string | null, base: URL): string {
+  if (location === null || location.trim() === "") return "no address";
+  try {
+    const target = new URL(location, base);
+    if (target.host === "") return "an address that is not a web address";
+    // The server wrote the host name: print only so much of it.
+    const host = target.host.length > 80 ? `${target.host.slice(0, 80)}...` : target.host;
+    return `${target.protocol}//${host}`;
+  } catch {
+    return "an unreadable address";
+  }
+}
+
+async function refuseRedirect(response: Response, target: URL): Promise<Response> {
+  if (!isRedirect(response.status)) return response;
+  if (response.body) await response.body.cancel().catch(() => {});
+  throw new RedirectRefusedError(
+    target.origin,
+    response.status,
+    redirectTarget(response.headers.get("location"), target),
+  );
+}
+
 /** The addresses a failed `fetchMulti` tried, or undefined when it never resolved any (a DNS failure). */
 export function addressesTried(cause: unknown): number | undefined {
   return cause instanceof MultiFetchError ? cause.attempts : undefined;
@@ -128,7 +175,8 @@ async function request(
   if (controller !== undefined)
     signal = signal === undefined ? controller.signal : AbortSignal.any([signal, controller.signal]);
   try {
-    const request: BunFetchRequestInit = { ...init };
+    // A redirect is answered to the caller as it is, never followed (fetchMulti refuses it).
+    const request: BunFetchRequestInit = { ...init, redirect: "manual" };
     if (signal !== undefined) request.signal = signal;
     if (address === undefined) return await transport(url.toString(), request);
     const headers = new Headers(init.headers);
@@ -157,6 +205,7 @@ async function resolveAll(hostname: string, options: MultiFetchOptions): Promise
  * retryable. A GET or HEAD is cut at 5 s and may be sent again; a request with a body is never cut, and only a failure
  * that surely never reached a server is retried. A body is never sent twice. New attempts stop at 60 s.
  */
+// A redirect is never followed: it throws a RedirectRefusedError.
 export async function fetchMulti(
   url: string,
   init: BunFetchRequestInit = {},
@@ -169,7 +218,8 @@ export async function fetchMulti(
   const connectTimeoutMs = options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
   const method = (init.method ?? "GET").toUpperCase();
 
-  if (proxied(target, options.env ?? process.env)) return request(transport, target, undefined, init, undefined);
+  if (proxied(target, options.env ?? process.env))
+    return refuseRedirect(await request(transport, target, undefined, init, undefined), target);
 
   const hostname = bareHostname(target.hostname);
   const replayable = isReplayable(init.body);
@@ -200,6 +250,7 @@ export async function fetchMulti(
       if (!safe) throw error;
       continue;
     }
+    await refuseRedirect(response, target);
     if (!replayable || !retryable(response, method)) return response;
     const more = index + 1 < addresses.length && deadline - now() > 0 && !init.signal?.aborted;
     if (!more) return response;

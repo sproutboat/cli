@@ -52,6 +52,7 @@ import {
   DEFAULT_PROFILE,
   forgetToken,
   listProfiles,
+  LoginStoreError,
   PROFILE_NAME,
   loginStoreFilePath,
   markChecked,
@@ -108,6 +109,7 @@ import {
   CloudError,
   DEFAULT_API_URL,
   detectKind,
+  EndpointRedirectError,
   NotCloudError,
   notCloudMessage,
   ensureLoginStore,
@@ -120,7 +122,8 @@ import {
   type CloudIo,
 } from "./cloud";
 import { chooseUpload, type BundleUpload } from "./bundle-deploy";
-import { fetchMulti } from "./multi-fetch";
+import { fetchMulti, RedirectRefusedError } from "./multi-fetch";
+import { openInBrowser } from "./open-url";
 import {
   BundleKindUnavailable,
   buildAndDeploy,
@@ -1496,6 +1499,7 @@ async function whoami(args: string[]) {
           email: who.person?.email,
         };
       } catch (error) {
+        if (error instanceof EndpointRedirectError) return failWith({ what: error.message });
         if (!(error instanceof CloudError)) throw error;
         return {
           team: {
@@ -1550,7 +1554,7 @@ async function deploy(args: string[]) {
   const verbosity = deployVerbosity(args);
   const outputFlags = new Set(["--verbose", "-q", "--quiet"]);
   args.splice(0, args.length, ...args.filter((arg) => !outputFlags.has(arg)));
-  const flags = takeFlags(args, DEPLOY_FLAGS);
+  const flags = takeFlags(args, DEPLOY_FLAGS, usageOf("deploy"));
   refuseLegacyEnv(args);
   await refuseWhileLegacyDiffers(args.find((arg) => !arg.startsWith("--")));
   await refuseLegacyHandlerEarly(args.find((arg) => !arg.startsWith("--")));
@@ -1662,14 +1666,14 @@ async function guard<T>(step: () => Promise<T>): Promise<T> {
   }
 }
 
-function takeFlags<Name extends string>(args: string[], names: readonly Name[]) {
+/** `usage` is the command's grammar, printed when a flag has no value. */
+function takeFlags<Name extends string>(args: string[], names: readonly Name[], usage: string) {
   const values: { [flag in Name]?: string } = {};
   for (const name of names) {
     const at = args.indexOf(name);
     if (at < 0) continue;
     const value = args[at + 1];
-    if (value === undefined || value.startsWith("--"))
-      usageError(`${name} needs a value`, "deploy [project-dir] [${name} <value>]");
+    if (value === undefined || value.startsWith("--")) usageError(`${name} needs a value`, usage);
     values[name] = value;
     args.splice(at, 2);
   }
@@ -1684,27 +1688,10 @@ async function requireCloud(apiUrl: string, dryRun = false): Promise<void> {
     await detectKind(apiUrl);
   } catch (error) {
     if (error instanceof NotCloudError) return fail(error.message);
-    if (dryRun) return;
+    if (dryRun && !(error instanceof EndpointRedirectError)) return;
     return fail(
       error instanceof CloudError ? error.message : `cannot reach ${apiUrl}; check the address and your network`,
     );
-  }
-}
-
-function openInBrowser(url: string): boolean {
-  const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
-  const headless =
-    process.platform === "linux" &&
-    (!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY) || process.env.SSH_CONNECTION);
-  if (headless || !Bun.which(opener)) return false;
-  try {
-    Bun.spawn(opener === "cmd" ? ["cmd", "/c", "start", "", url] : [opener, url], {
-      stdout: "ignore",
-      stderr: "ignore",
-    });
-    return true;
-  } catch {
-    return false;
   }
 }
 
@@ -1889,7 +1876,7 @@ async function deployCloud(
       },
     });
   } catch (error) {
-    if (!dryRun || !(error instanceof CloudError)) throw error;
+    if (!dryRun || !(error instanceof CloudError) || error instanceof EndpointRedirectError) throw error;
     report.warn(`${error.message}; the plan below uses a placeholder team`);
   }
   const team = session?.slug ?? account ?? "<team>";
@@ -2015,7 +2002,10 @@ async function deployCloud(
     );
   for (const line of describeCloudBindings(cloudBindings)) planInfo("binding", line);
   if (undeclared.length > 0)
-    planInfo("secrets", `${undeclared.join(", ")} bound although the config does not declare them (stored on the app)`);
+    planInfo(
+      "secrets",
+      `${undeclared.join(", ")} kept bound by the Cloud (stored on the app, not declared in the config)`,
+    );
   if (services.length > 0)
     planInfo("services", services.map((entry) => `${entry.binding} -> ${entry.service}`).join(", "));
   if (secretValues) planInfo("secrets", `${Object.keys(secretValues).length} from ${secretsFile} (set, others kept)`);
@@ -2485,8 +2475,15 @@ async function cloudTail(parsed: TailArgs, targetUrl: string) {
       signal: controller.signal,
       // The live tail is a GET stream: an address walk before the stream starts is safe, and none happens after it does.
       fetchFn: Object.assign(
-        (input: string | URL | Request, init?: BunFetchRequestInit) =>
-          fetchMulti(input instanceof Request ? input.url : String(input), init),
+        async (input: string | URL | Request, init?: BunFetchRequestInit) => {
+          try {
+            return await fetchMulti(input instanceof Request ? input.url : String(input), init);
+          } catch (error) {
+            // A redirect is final: the reconnect loop would otherwise retry it for ever.
+            if (error instanceof RedirectRefusedError) throw new TailError(error.message);
+            throw error;
+          }
+        },
         { preconnect: fetch.preconnect },
       ),
       // A Cloud API restart (an install) answers 5xx for ~15 s: keep reconnecting (backoff up to 8 s) until it is back or Ctrl-C.
@@ -2504,7 +2501,7 @@ async function domains(args: string[]) {
     args[0] && !args[0].startsWith("-") && ["list", "add", "verify", "delete"].includes(args[0])
       ? args.shift()!
       : "list";
-  const flags = takeFlags(args, ["--account"] as const);
+  const flags = takeFlags(args, ["--account"] as const, usageOf("domains"));
   const host = sub === "list" ? undefined : args.shift();
   if (sub !== "list" && !host)
     usageError(`domains ${sub}: missing <hostname>`, `domains ${sub} <hostname> [project-dir]`);
@@ -2539,13 +2536,13 @@ async function secrets(args: string[]) {
   const sub = args[0] && ["list", "put", "delete", "bulk"].includes(args[0]) ? args.shift()! : "list";
   const noDeploy = args.includes("--no-deploy");
   if (noDeploy) args.splice(args.indexOf("--no-deploy"), 1);
-  const flags = takeFlags(args, ["--account"] as const);
+  const grammar = `secrets ${sub} ${sub === "list" ? "" : sub === "bulk" ? "[file.json | file.env] " : "<NAME> "}[project-dir] [--api-url <url>] [--account <team>]`;
+  const flags = takeFlags(args, ["--account"] as const, grammar);
 
   // `--value` is opt-in; without it the value comes from stdin, so a secret does not land in shell history. It also
   // disambiguates `secrets put NAME <value> [project-dir]`, which could not tell a value from a path.
   let inlineValue: string | undefined;
   const positional: string[] = [];
-  const grammar = `secrets ${sub} ${sub === "list" ? "" : sub === "bulk" ? "[file.json | file.env] " : "<NAME> "}[project-dir] [--api-url <url>] [--account <team>]`;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === "--value" || arg.startsWith("--value=")) {
@@ -3291,131 +3288,137 @@ args.splice(0, args.length, ...checked.args);
 banner = terminalBanner(bannerPlan(command, args, terminalSurface()), "stderr");
 await banner.open();
 
-switch (resolveCommand(command)) {
-  case "init": {
-    const parsed = takeOutputFlags("init", args, usageOf("init"));
-    logVerbosity = parsed.verbosity;
-    await init(parsed.args, parsed.verbosity);
-    break;
-  }
-  case "check": {
-    const parsed = takeOutputFlags("check", args, usageOf("check"));
-    logVerbosity = parsed.verbosity;
-    await check(parsed.args, parsed.verbosity);
-    break;
-  }
-  case "types": {
-    const parsed = takeOutputFlags("types", args, TYPES_USAGE);
-    logVerbosity = parsed.verbosity;
-    await types(parsed.args, parsed.verbosity);
-    break;
-  }
-  case "dev": {
-    const parsed = takeOutputFlags("dev", args, DEV_USAGE);
-    logVerbosity = parsed.verbosity;
-    await dev(parsed.args, parsed.verbosity);
-    break;
-  }
-  case "run":
-    await run(args);
-    break;
-  case "build": {
-    const parsed = takeOutputFlags("build", args, usageOf("build"));
-    const verbosity = parsed.verbosity;
-    args.splice(0, args.length, ...parsed.args);
-    logVerbosity = verbosity;
-    const targetAt = args.indexOf("--target");
-    const targetArg = targetAt >= 0 ? args[targetAt + 1] : undefined;
-    if (targetArg === "sproutd") {
-      const valued = new Set(["--target", "--out", "--sproutd", "--generation", "--kit", "--arch"]);
-      const here = args.find((arg, at) => !arg.startsWith("--") && !valued.has(args[at - 1] ?? ""));
-      for (const flagName of ["--standalone", "--release", "--deploy-files", "--emit-only"])
-        if (args.includes(flagName))
-          usageError(`${flagName} is for the standalone build, not --target sproutd`, SPROUTD_BUILD_USAGE);
-      await buildSproutd(here, args, buildSink(verbosity));
+// A login file that cannot be read stops every command the same way, with its path and the way out, not a stack trace.
+try {
+  switch (resolveCommand(command)) {
+    case "init": {
+      const parsed = takeOutputFlags("init", args, usageOf("init"));
+      logVerbosity = parsed.verbosity;
+      await init(parsed.args, parsed.verbosity);
       break;
     }
-    if (
-      args.includes("--out") ||
-      args.includes("--sproutd") ||
-      args.includes("--generation") ||
-      args.includes("--kit") ||
-      args.includes("--arch")
-    )
-      usageError("--out, --kit, --arch, --sproutd and --generation belong to --target sproutd", SPROUTD_BUILD_USAGE);
-    const target = targetAt < 0 ? "linux-x86_64" : parseTarget(targetArg);
-    if (target === undefined)
-      usageError(
-        `unknown --target ${targetArg === undefined ? "(missing)" : `"${targetArg}"`}`,
-        `build [--target ${TARGET_NAMES}] [project-dir]`,
-      );
-    const directory = args.find((arg, at) => !arg.startsWith("--") && (targetAt < 0 || at !== targetAt + 1));
-    const deployFiles = args.includes("--deploy-files");
-    if ((deployFiles || target === "linux-arm64") && !args.includes("--standalone"))
-      usageError(
-        `${deployFiles ? "--deploy-files" : "--target linux-arm64"} requires --standalone: the platform runs x86_64`,
-        "build --standalone [--target linux-x64 | linux-arm64] [--deploy-files] [project-dir]",
-      );
-    if (deployFiles && !isLinuxTarget(target))
-      usageError(
-        "--deploy-files needs a Linux target",
-        "build --standalone --target linux-x64 --deploy-files [project-dir]",
-      );
-    if (args.includes("--emit-only")) await emitOnly(directory, target, args.includes("--standalone"), verbosity);
-    else if (args.includes("--standalone"))
-      await buildStandaloneBinary(directory, target, deployFiles, isReleaseBuild(args), verbosity);
-    else await build(directory, target, verbosity);
-    break;
+    case "check": {
+      const parsed = takeOutputFlags("check", args, usageOf("check"));
+      logVerbosity = parsed.verbosity;
+      await check(parsed.args, parsed.verbosity);
+      break;
+    }
+    case "types": {
+      const parsed = takeOutputFlags("types", args, TYPES_USAGE);
+      logVerbosity = parsed.verbosity;
+      await types(parsed.args, parsed.verbosity);
+      break;
+    }
+    case "dev": {
+      const parsed = takeOutputFlags("dev", args, DEV_USAGE);
+      logVerbosity = parsed.verbosity;
+      await dev(parsed.args, parsed.verbosity);
+      break;
+    }
+    case "run":
+      await run(args);
+      break;
+    case "build": {
+      const parsed = takeOutputFlags("build", args, usageOf("build"));
+      const verbosity = parsed.verbosity;
+      args.splice(0, args.length, ...parsed.args);
+      logVerbosity = verbosity;
+      const targetAt = args.indexOf("--target");
+      const targetArg = targetAt >= 0 ? args[targetAt + 1] : undefined;
+      if (targetArg === "sproutd") {
+        const valued = new Set(["--target", "--out", "--sproutd", "--generation", "--kit", "--arch"]);
+        const here = args.find((arg, at) => !arg.startsWith("--") && !valued.has(args[at - 1] ?? ""));
+        for (const flagName of ["--standalone", "--release", "--deploy-files", "--emit-only"])
+          if (args.includes(flagName))
+            usageError(`${flagName} is for the standalone build, not --target sproutd`, SPROUTD_BUILD_USAGE);
+        await buildSproutd(here, args, buildSink(verbosity));
+        break;
+      }
+      if (
+        args.includes("--out") ||
+        args.includes("--sproutd") ||
+        args.includes("--generation") ||
+        args.includes("--kit") ||
+        args.includes("--arch")
+      )
+        usageError("--out, --kit, --arch, --sproutd and --generation belong to --target sproutd", SPROUTD_BUILD_USAGE);
+      const target = targetAt < 0 ? "linux-x86_64" : parseTarget(targetArg);
+      if (target === undefined)
+        usageError(
+          `unknown --target ${targetArg === undefined ? "(missing)" : `"${targetArg}"`}`,
+          `build [--target ${TARGET_NAMES}] [project-dir]`,
+        );
+      const directory = args.find((arg, at) => !arg.startsWith("--") && (targetAt < 0 || at !== targetAt + 1));
+      const deployFiles = args.includes("--deploy-files");
+      if ((deployFiles || target === "linux-arm64") && !args.includes("--standalone"))
+        usageError(
+          `${deployFiles ? "--deploy-files" : "--target linux-arm64"} requires --standalone: the platform runs x86_64`,
+          "build --standalone [--target linux-x64 | linux-arm64] [--deploy-files] [project-dir]",
+        );
+      if (deployFiles && !isLinuxTarget(target))
+        usageError(
+          "--deploy-files needs a Linux target",
+          "build --standalone --target linux-x64 --deploy-files [project-dir]",
+        );
+      if (args.includes("--emit-only")) await emitOnly(directory, target, args.includes("--standalone"), verbosity);
+      else if (args.includes("--standalone"))
+        await buildStandaloneBinary(directory, target, deployFiles, isReleaseBuild(args), verbosity);
+      else await build(directory, target, verbosity);
+      break;
+    }
+    case "toolchain":
+      await toolchain(args);
+      break;
+    case "login":
+      await login(args);
+      break;
+    case "logout":
+      await logout(args);
+      break;
+    case "whoami":
+      await whoami(args);
+      break;
+    case "profile":
+      await profile(args);
+      break;
+    case "deploy":
+      await deploy(args);
+      break;
+    case "deployments":
+      await deployments(args);
+      break;
+    case "versions":
+      await versions(args);
+      break;
+    case "rollback":
+      await rollback(args);
+      break;
+    case "domains":
+      await domains(args);
+      break;
+    case "secrets":
+      await secrets(args);
+      break;
+    case "kv":
+    case "d1":
+    case "r2":
+    case "queues":
+      // SAFETY: the four case labels above are the four StorageName values.
+      await storageRoute(resolveCommand(command) as StorageName, args);
+      break;
+    case "tail":
+      await tail(args);
+      break;
+    case "delete":
+      await deleteProject(args);
+      break;
+    case "complete":
+      complete(args[0]);
+      break;
+    default:
+      usage();
   }
-  case "toolchain":
-    await toolchain(args);
-    break;
-  case "login":
-    await login(args);
-    break;
-  case "logout":
-    await logout(args);
-    break;
-  case "whoami":
-    await whoami(args);
-    break;
-  case "profile":
-    await profile(args);
-    break;
-  case "deploy":
-    await deploy(args);
-    break;
-  case "deployments":
-    await deployments(args);
-    break;
-  case "versions":
-    await versions(args);
-    break;
-  case "rollback":
-    await rollback(args);
-    break;
-  case "domains":
-    await domains(args);
-    break;
-  case "secrets":
-    await secrets(args);
-    break;
-  case "kv":
-  case "d1":
-  case "r2":
-  case "queues":
-    // SAFETY: the four case labels above are the four StorageName values.
-    await storageRoute(resolveCommand(command) as StorageName, args);
-    break;
-  case "tail":
-    await tail(args);
-    break;
-  case "delete":
-    await deleteProject(args);
-    break;
-  case "complete":
-    complete(args[0]);
-    break;
-  default:
-    usage();
+} catch (error) {
+  if (error instanceof LoginStoreError) failWith(error.failure);
+  throw error;
 }
