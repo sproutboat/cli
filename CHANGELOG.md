@@ -10,12 +10,17 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+## [0.80.0] - 2026-12-24
+
+The CLI stops at a redirect from the endpoint instead of following it, `build --standalone` reuses the compiled runtime between builds, and a first build with a build tool missing ends in an error. `@sproutboat/dev` is 0.2.0.
+
 ### Changed
 
 - The CLI no longer follows a redirect from the endpoint. Every request to it that is answered with a redirect now stops the command with an error that names the scheme, host and port the redirect pointed to; the request is not sent there. If you see it, put the address the Cloud answers on itself in `--api-url`, `SPROUTBOAT_API_URL` or the profile.
 - The browser opener that `login` starts and the programs `init` runs (the package manager and git) no longer get `SPROUTBOAT_API_TOKEN` or `SPROUTBOAT_TOKEN` in their environment. The rest of the environment is passed on as before.
 - `build --standalone` without `--release` reuses the compiled runtime between builds. The app is now a C unit of its own, and the runtime's objects are kept in `~/.cache/sproutboat/objects` by a hash of their C source, headers, compiler and flags, at most 512 MB of them. Most edits compile only the app. An edit that makes the app use a part of the language or the runtime it did not use before still compiles most of the runtime, now in parts on all cores. `--verbose` says how many runtime units were reused. `--release`, `dev` and `--target sproutd` build as before (`@sproutboat/dev` 0.2.0).
 - `smol-toml`, which reads `wrangler.toml`, is updated from 1.4.2 to 1.9.1, which fixes three security advisories in the older versions.
+- `@sproutboat/toolchain` is 0.33.1: a compile does less work, and the generated C is the same.
 
 ### Fixed
 
@@ -2301,7 +2306,8 @@ its own package.
 - Renamed the package to `sproutboat` (was `@sproutboat/cli`); dropped the
   `sprout` bin alias in favour of a user-defined shell alias.
 
-[Unreleased]: https://github.com/sproutboat/cli/compare/v0.79.0...HEAD
+[Unreleased]: https://github.com/sproutboat/cli/compare/v0.80.0...HEAD
+[0.80.0]: https://github.com/sproutboat/cli/compare/v0.79.0...v0.80.0
 [0.79.0]: https://github.com/sproutboat/cli/compare/v0.78.1...v0.79.0
 [0.78.1]: https://github.com/sproutboat/cli/compare/v0.78.0...v0.78.1
 [0.78.0]: https://github.com/sproutboat/cli/compare/v0.77.1...v0.78.0
