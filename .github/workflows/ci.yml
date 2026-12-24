@@ -477,3 +477,55 @@ jobs:
       TARGET_DIR: linux-arm64
       CROSS: "false"
     steps: *packaged-steps
+
+  # The sproutd build paths of the packaged CLI (`build --target sproutd`, `deploy --host --build local`) against the latest sproutd release,
+  # installed with its installer and run as its user service on this runner, in three lanes: the kit's Bun (1.4.5) on PATH, the newest Bun
+  # release on PATH, and no bun on PATH. Each lane must compile on the kit's Bun and the deployed app must answer (scripts/sproutd-bun-lanes.ts).
+  # `ssh` is a stand-in that runs the remote command on the runner. Not a required check: a new Bun or sproutd release that turns it red
+  # blocks no merge, and says that a user with that Bun, or none, could not build or deploy for sproutd.
+  sproutd-bun-lanes:
+    name: sproutd build paths (Bun lanes)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.code == 'true' && needs.changes.outputs.light != 'true')) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Keep the newest Bun aside
+        run: |
+          mkdir -p "$RUNNER_TEMP/bun-newest"
+          cp "$(command -v bun)" "$RUNNER_TEMP/bun-newest/bun"
+          "$RUNNER_TEMP/bun-newest/bun" --version
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Keep the kit's Bun aside
+        run: |
+          test "$(bun --version)" = 1.4.5
+          mkdir -p "$RUNNER_TEMP/bun-kit"
+          cp "$(command -v bun)" "$RUNNER_TEMP/bun-kit/bun"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - run: bun scripts/build-cli.ts --target linux-x64
+      - name: Install the latest sproutd and its user service
+        run: |
+          set -eu
+          curl -fsSL --proto '=https' https://sproutboat.com/sproutd/install.sh | sh
+          sudo loginctl enable-linger "$USER"
+          XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export XDG_RUNTIME_DIR
+          for _ in $(seq 30); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 1; done
+          "$HOME/.local/bin/sproutd" service install
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+      - name: Fetch Zig once for every lane
+        run: |
+          set -eu
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/zig-x86_64-linux-0.16.0.tar.xz" https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+          echo "SPROUTD_ZIG_ARCHIVE=$RUNNER_TEMP/zig-x86_64-linux-0.16.0.tar.xz" >> "$GITHUB_ENV"
+      - name: Build and deploy for sproutd in each Bun lane
+        run: bun scripts/sproutd-bun-lanes.ts platform-packages/linux-x64/bin/sproutboat "$RUNNER_TEMP/bun-kit/bun" "$RUNNER_TEMP/bun-newest/bun"
