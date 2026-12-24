@@ -28,6 +28,7 @@ export type StandaloneBuildResult = {
   bytes: number;
   compileCache: BuildOutput["compileCache"];
   compileMs: number;
+  runtimeUnits: BuildOutput["runtimeUnits"];
   artifactDir: string;
 };
 
@@ -167,6 +168,7 @@ export async function buildStandalone(input: StandaloneBuildInput): Promise<Stan
     bytes: Bun.file(outPath).size,
     compileCache: artifact.compileCache,
     compileMs: artifact.compileMs,
+    runtimeUnits: artifact.runtimeUnits,
     artifactDir: artifact.artifactDir,
   };
 }

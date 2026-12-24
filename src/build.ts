@@ -9,6 +9,8 @@ import { bearsslStamp, ensureBearssl } from "./bearssl";
 import { compileSprout, loadPrelude, ltoEnabled, porfforChannel, PORFFOR_LAUNCH, type Transport } from "./compile";
 import { compileCached } from "./compile-cache";
 import { dropLock, holdLock, lockWaitNotice } from "./held-locks";
+import { objectStore, objectStoreRoot, OBJECT_STORE_LIMIT, pruneObjects } from "./object-store";
+import type { RuntimeUnits } from "@sproutboat/dev/unit-build";
 import type { BuildTarget } from "./targets";
 import { integrationSourceFiles } from "@sproutboat/dev/identity";
 import {
@@ -81,6 +83,8 @@ export type BuildOutput = {
   manifest: ArtifactManifest;
   compileCache: "hit" | "miss" | "bypass";
   compileMs: number;
+  /** For a build that keeps the runtime's objects: how many it had and how many it compiled. */
+  runtimeUnits?: RuntimeUnits;
 };
 
 /** Baking megabytes of assets into the module makes the Porffor compile crawl;
@@ -289,6 +293,14 @@ function unitDirFor(input: BuildInput): string {
 }
 
 /**
+ * Whether the app is compiled as a unit of its own, with the runtime's objects kept between builds: a standalone build
+ * without LTO. A broker build has no such mode, and with LTO the link compiles the whole program every time.
+ */
+function keepsRuntimeObjects(input: BuildInput): boolean {
+  return input.transport === "embedded" && input.optimize !== "dev" && !ltoEnabled(input);
+}
+
+/**
  * Run a compile in a folder below `unitDir` whose path no killed or failed build has used: C compilers can outlive their
  * build, and go on writing objects at the paths they were given, of older source too. The folder of the last good compile
  * is used again, for its objects. `.reusable` marks it, and deleting that file is what claims the folder.
@@ -383,6 +395,7 @@ async function compileCacheKey(input: BuildInput, prepared: PreparedBuild): Prom
       optimize: input.optimize ?? "release",
       // a non-LTO link is a different binary from the release one
       lto: ltoEnabled({ ...input, target }),
+      appUnit: keepsRuntimeObjects(input),
       toolchain: toolchainStamp(),
       toolchainPackageVersion,
       porffor: [PORFFOR_A28_COMMIT_FULL, PORFFOR_A28_ARCHIVE_SHA256],
@@ -430,6 +443,8 @@ export async function buildArtifact(input: BuildInput): Promise<BuildOutput> {
   try {
     await mkdir(artifactDir, { recursive: true });
 
+    let runtimeUnits: RuntimeUnits | undefined;
+    const store = keepsRuntimeObjects(input) ? objectStore() : undefined;
     const compile = async (outPath: string) => {
       // Acquire native inputs only after a cache miss. A host build never needs
       // the cross-compiler; embedded builds link SQLite and BearSSL as well.
@@ -438,8 +453,8 @@ export async function buildArtifact(input: BuildInput): Promise<BuildOutput> {
         ? await Promise.all([ensureSqliteObject({ target, zigBin }), ensureBearssl({ target, zigBin })])
         : [null, subtle ? await ensureBearssl({ target, zigBin }) : null];
       const unitDir = unitDirFor(input);
-      const compileAt = (generatedPath: string) =>
-        compileSprout({
+      const compileAt = async (generatedPath: string) => {
+        runtimeUnits = await compileSprout({
           sourcePath: input.sourcePath,
           generatedPath,
           generatedSource,
@@ -462,9 +477,12 @@ export async function buildArtifact(input: BuildInput): Promise<BuildOutput> {
           lto: input.lto,
           versionMetadata,
           launch: PORFFOR_LAUNCH,
+          objectStore: store,
         });
+      };
       if (input.generatedPath) await compileAt(input.generatedPath);
       else await compileUnits(unitDir, compileAt);
+      if (runtimeUnits?.compiled) await pruneObjects(objectStoreRoot(), OBJECT_STORE_LIMIT);
     };
     let compileCache: BuildOutput["compileCache"] = "bypass";
     const compileStartedAt = performance.now();
@@ -538,7 +556,7 @@ export async function buildArtifact(input: BuildInput): Promise<BuildOutput> {
       await rm(resolve(artifactDir, "assets.json"), { force: true });
       await rm(resolve(artifactDir, "assets"), { recursive: true, force: true });
     }
-    return { artifactDir, manifest, compileCache, compileMs };
+    return { artifactDir, manifest, compileCache, compileMs, runtimeUnits };
   } finally {
     dropLock(artifactLock);
   }

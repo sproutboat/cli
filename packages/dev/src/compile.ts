@@ -23,6 +23,8 @@ import {
 } from "./toolchain";
 import { emitLog } from "./log";
 import { linuxTriple, type BuildTarget } from "./targets";
+import { splitAppUnit } from "./app-unit";
+import { buildFromUnits, type ObjectStore, type RuntimeUnits } from "./unit-build";
 import {
   buildStandaloneA21,
   composeStandaloneA21,
@@ -138,6 +140,11 @@ export type CompileInput = {
    * consumer passes whatever its binary understands.
    */
   launch?: string[];
+  /**
+   * Compile the app as a unit of its own and take the runtime's objects from this store, so that an edit compiles only
+   * the app. For an embedded build without LTO: with LTO the link compiles everything again anyway.
+   */
+  objectStore?: ObjectStore;
   /** Aborts a compile that has not finished: the render is killed, and no later stage starts. */
   signal?: AbortSignal;
 };
@@ -281,12 +288,16 @@ async function writeGenerated(input: CompileInput): Promise<string> {
  * With `emitOnly`, write `generatedPath` and return before any of the native
  * compile's inputs are acquired. Generation needs only the runtime prelude and
  * the wrapper, never Porffor itself.
+ *
+ * Returns what an `objectStore` saved, undefined for a build without one.
  */
-export async function compileSprout(input: CompileInput): Promise<void> {
+export async function compileSprout(input: CompileInput): Promise<RuntimeUnits | undefined> {
   if (input.emitOnly) {
     await writeGenerated(input);
-    return;
+    return undefined;
   }
+  if (input.objectStore && (input.transport !== "embedded" || ltoEnabled(input) || input.optimize === "dev"))
+    throw new Error("objectStore is for embedded release builds without LTO");
   input.signal?.throwIfAborted();
   // Seed the Porffor uWebSockets cache from the prebuilt archive in `vendor/` so
   // the first build needs no `git` / `make`. The two targets keep separate
@@ -335,7 +346,7 @@ export async function compileSprout(input: CompileInput): Promise<void> {
   const zigDir = input.zigBin ? `${dirname(input.zigBin)}:` : "";
   const hostCompiler = input.target === "host" ? await resolveHostCompiler() : undefined;
   const path = `${zigDir}${process.env.PATH ?? ""}`;
-  await compileSproutA21(input, {
+  const units = await compileSproutA21(input, {
     generatedPath,
     launch: input.launch ?? [process.execPath],
     path,
@@ -343,6 +354,7 @@ export async function compileSprout(input: CompileInput): Promise<void> {
     uwsVariant,
   });
   await chmod(input.outPath, 0o555);
+  return units;
 }
 
 /**
@@ -361,17 +373,19 @@ async function compileSproutA21(
     hostCompiler?: { cc: string[]; cxx: string[]; usingZig: boolean };
     uwsVariant?: string;
   },
-): Promise<void> {
+): Promise<RuntimeUnits | undefined> {
   const a21Channel = standaloneA21Channel(porfforChannel());
   const a21 = await ensurePorfforA21(a21Channel);
   const dir = dirname(build.generatedPath);
   const composed = composeStandaloneA21(await readFile(build.generatedPath, "utf8"));
+  const split = input.objectStore ? splitAppUnit(composed.sharedPrelude) : undefined;
   // beside sprout.generated.js (which stays the wrapped module, for emit-only, dev and the cache key)
-  await writeFile(resolve(dir, SHARED_PRELUDE_FILE), composed.sharedPrelude);
-  const entry = resolve(dir, "sprout.a22.js");
-  await writeFile(entry, composed.entry);
-  const unitsDir = resolve(dir, "units-a22");
-  await clearRenderedUnits(unitsDir);
+  const sources = split?.files ?? { [SHARED_PRELUDE_FILE]: composed.sharedPrelude, "sprout.a22.js": composed.entry };
+  for (const [name, text] of Object.entries(sources)) await writeFile(resolve(dir, name), text);
+  const entry = resolve(dir, split?.entry ?? "sprout.a22.js");
+  const unitsDir = resolve(dir, split ? "units-app" : "units-a22");
+  if (split) await rm(unitsDir, { recursive: true, force: true });
+  else await clearRenderedUnits(unitsDir);
   // the compiler's own build cache (keyed by entry path) is not used: `c` only renders
   const render = Bun.spawn(
     [
@@ -382,6 +396,8 @@ async function compileSproutA21(
       "-o",
       `${unitsDir}/`,
       ...STANDALONE_A21_COMPILE_FLAGS,
+      // Porffor trusts the shared prelude, where an app without a unit of its own is, and refuses its inline C elsewhere.
+      ...(split ? ["--sb-allow-intrinsics"] : []),
     ],
     { cwd: dir, stdout: "pipe", stderr: "pipe", env: { ...process.env, PATH: build.path }, signal: input.signal },
   );
@@ -405,6 +421,22 @@ async function compileSproutA21(
       ? `uWebSockets-${uwsCommitFull()}`
       : `uWebSockets-${uwsCommitFull()}-musl${build.uwsVariant ? `-${build.uwsVariant}` : ""}`,
   );
+  if (split && input.objectStore) {
+    const units = await buildFromUnits({
+      unitsDir,
+      appConfig: split.appConfig,
+      outPath: input.outPath,
+      cc,
+      cxx,
+      uwsDir,
+      extraLink: input.extraLink,
+      extraCflags: standaloneExtraCflags(input),
+      musl: !host,
+      store: input.objectStore,
+      signal: input.signal,
+    });
+    return units;
+  }
   // The C compile and link below run in @sproutboat/toolchain, which takes no signal: once started they finish.
   input.signal?.throwIfAborted();
   await buildStandaloneA21({
@@ -424,4 +456,5 @@ async function compileSproutA21(
     strip: true,
   });
   if (!(await Bun.file(input.outPath).exists())) throw new Error("native build produced no binary");
+  return undefined;
 }
