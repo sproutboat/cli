@@ -191,7 +191,15 @@ describe("account field", () => {
 });
 
 describe("device login", () => {
-  const options = (url: string, io: CloudIo) => ({ apiUrl: url, io, hostname: "testbox", os: "linux x64" });
+  // A clock that stands still: the wait is then the fake sleeps alone, so a millisecond of real time before the first
+  // poll cannot split the first sleep (release run 51493156330 saw [4999, 1, ...]).
+  const options = (url: string, io: CloudIo) => ({
+    apiUrl: url,
+    io,
+    hostname: "testbox",
+    os: "linux x64",
+    now: () => 0,
+  });
 
   test("detects a Cloud by /v1/config", async () => {
     const cloud = startFakeCloud();
