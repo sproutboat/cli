@@ -13,6 +13,7 @@ maintained going forward by the `release` skill.
 ### Changed
 
 - `build --standalone` without `--release` reuses the compiled runtime between builds. The app is now a C unit of its own, and the runtime's objects are kept in `~/.cache/sproutboat/objects` by a hash of their C source, headers, compiler and flags, at most 512 MB of them. Most edits compile only the app. An edit that makes the app use a part of the language or the runtime it did not use before still compiles most of the runtime, now in parts on all cores. `--verbose` says how many runtime units were reused. `--release`, `dev` and `--target sproutd` build as before (`@sproutboat/dev` 0.2.0).
+- `smol-toml`, which reads `wrangler.toml`, is updated from 1.4.2 to 1.9.1, which fixes three security advisories in the older versions.
 
 ## [0.79.0] - 2026-12-24
 
