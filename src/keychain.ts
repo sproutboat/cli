@@ -31,9 +31,17 @@ export function keychainTimeoutMs(system: string = process.platform): number {
   return system === "linux" ? 5_000 : 60_000;
 }
 
+/** Keychain calls that timed out and have not ended since. Bun cannot cancel one, and while it waits the process cannot end. */
+let waiting = 0;
+
 function withTimeout<T>(operation: () => Promise<T>, ms: number): Promise<T> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("the OS keychain did not answer in time")), ms);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      waiting += 1;
+      reject(new Error("the OS keychain did not answer in time"));
+    }, ms);
     let pending: Promise<T>;
     try {
       pending = operation();
@@ -42,17 +50,29 @@ function withTimeout<T>(operation: () => Promise<T>, ms: number): Promise<T> {
       reject(error instanceof Error ? error : new Error("the OS keychain failed"));
       return;
     }
+    const settle = () => {
+      clearTimeout(timer);
+      if (timedOut) waiting -= 1;
+    };
     pending.then(
       (value) => {
-        clearTimeout(timer);
+        settle();
         resolve(value);
       },
       (error: Error) => {
-        clearTimeout(timer);
+        settle();
         reject(error);
       },
     );
   });
+}
+
+/**
+ * For the end of a command: exit now if a keychain call is still waiting. On a Linux server gnome-keyring can ask for a
+ * keyring password on a screen there is not, and `Bun.secrets.set` never answers; the key went to the file meanwhile.
+ */
+export function exitIfKeychainWaits(): void {
+  if (waiting > 0) process.exit(Number(process.exitCode ?? 0));
 }
 
 function requireLinuxBus(): void {

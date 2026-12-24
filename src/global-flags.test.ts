@@ -69,8 +69,15 @@ test("the value of a free-text flag is never read as a global flag", () => {
 });
 
 test("a global flag without a value is an error", () => {
-  for (const argv of [["--profile"], ["-c"], ["deploy", "--env-file", "--dry-run"], ["--cwd="], ["-e", "-v"]])
-    expect(extractGlobalFlags(argv)).toEqual({ error: expect.stringContaining("needs a value") });
+  const cases: [string[], string][] = [
+    [["--profile"], "--profile"],
+    [["-c"], "-c"],
+    [["deploy", "--env-file", "--dry-run"], "--env-file"],
+    [["--cwd="], "--cwd"],
+    [["-e", "-v"], "-e"],
+  ];
+  for (const [argv, flag] of cases)
+    expect(extractGlobalFlags(argv)).toEqual({ error: expect.stringContaining("needs a value"), flag });
 });
 
 test("--config names the project: its directory is the project directory", () => {
@@ -103,7 +110,7 @@ test("--api-url is a global flag in both forms, so every command that talks to a
     expect(flags.apiUrl).toBe("https://a.test");
     expect(rest).toEqual(["deploy", "--dry-run"]);
   }
-  expect(extractGlobalFlags(["deploy", "--api-url"])).toEqual({ error: "--api-url needs a value" });
+  expect(extractGlobalFlags(["deploy", "--api-url"])).toEqual({ error: "--api-url needs a value", flag: "--api-url" });
   expect(parse("deploy", "--api-url", "https://a.test", "--api-url=https://b.test").flags.apiUrl).toBe(
     "https://b.test",
   );

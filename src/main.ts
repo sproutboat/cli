@@ -64,7 +64,7 @@ import {
   storedTeamToken,
   useProfile,
 } from "./credentials";
-import { KeyStoreError, secretItemName } from "./keychain";
+import { exitIfKeychainWaits, KeyStoreError, secretItemName } from "./keychain";
 import { displayKeyName } from "./key-names";
 import { formatPlaintextWarning, removedFromValue, savedStoreValue, storeLines } from "./store-output";
 import { extractGlobalFlags, globalFlags, locateProject, setGlobalFlags } from "./global-flags";
@@ -1566,6 +1566,8 @@ async function deploy(args: string[]) {
   await guard(() => deployCloud(args, targetUrl, flags, { verbosity, headerShown }));
 }
 
+const LOGIN_USAGE = "login [--api-url <url>] [--token <token>] [--account <team>] [--insecure-storage]";
+
 async function parseLoginArgs(args: string[], options: { allowNewProfile?: boolean } = {}) {
   let token: string | undefined;
   let account: string | undefined;
@@ -1577,17 +1579,15 @@ async function parseLoginArgs(args: string[], options: { allowNewProfile?: boole
       continue;
     }
     const value = args[index + 1];
-    if (arg === "--token" && value) {
+    if ((arg === "--token" || arg === "--account") && (!value || value.startsWith("--")))
+      usageError(`${arg} needs a value`, LOGIN_USAGE);
+    if (arg === "--token") {
       token = value;
       index += 1;
-    } else if (arg === "--account" && value) {
+    } else if (arg === "--account") {
       account = value;
       index += 1;
-    } else
-      usageError(
-        `unexpected argument "${arg}"`,
-        "login [--api-url <url>] [--token <token>] [--account <team>] [--insecure-storage]",
-      );
+    } else usageError(`unexpected argument "${arg}"`, LOGIN_USAGE);
   }
   const { apiUrl, source, target } = await resolveApiUrl(undefined, options);
   return { apiUrl, source, target, token, account, insecureStorage };
@@ -3182,8 +3182,15 @@ function terminalBanner(plan: BannerPlan, stream: "stdout" | "stderr"): Banner {
   });
 }
 
+/** A global flag with no value: the usage of the command it came with, when that lists the flag, as for its own flags. */
+function globalFlagUsage(argv: readonly string[], flag: string): string | readonly string[] {
+  const name = argv.find((arg) => !arg.startsWith("-"));
+  const usage = name === undefined ? undefined : usageOf(resolveCommand(name));
+  return usage !== undefined && new RegExp(`(^|[\\s[|])${flag}[\\s\\]]`).test(usage) ? usage : GLOBAL_USAGE;
+}
+
 const parsedArgv = extractGlobalFlags(process.argv.slice(2));
-if ("error" in parsedArgv) usageError(parsedArgv.error, GLOBAL_USAGE);
+if ("error" in parsedArgv) usageError(parsedArgv.error, globalFlagUsage(process.argv.slice(2), parsedArgv.flag));
 const globals = parsedArgv.flags;
 if (globals.version) {
   // Like cf: the bare version on stdout, the banner line on stderr only on a terminal.
@@ -3422,3 +3429,4 @@ try {
   if (error instanceof LoginStoreError) failWith(error.failure);
   throw error;
 }
+exitIfKeychainWaits();
