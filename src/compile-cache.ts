@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { dropLock, holdLock, lockWaitNotice } from "./held-locks";
 
 type CacheRecord = { key: string; hash: string; size: number };
 
@@ -53,9 +54,10 @@ export async function compileCached(
   await mkdir(cacheRoot, { recursive: true });
   const lock = `${entry}.lock`;
   const deadline = Date.now() + 12 * 60_000;
+  const notice = lockWaitNotice(lock);
   while (true) {
     try {
-      await mkdir(lock);
+      holdLock(lock);
       break;
     } catch (error) {
       // SAFETY: Node filesystem errors expose code; unrelated failures are
@@ -66,7 +68,11 @@ export async function compileCached(
         await publish(ready, outPath);
         return "hit";
       }
-      if (Date.now() > deadline) throw new Error(`timed out waiting for compile cache lock ${lock}`);
+      if (Date.now() > deadline)
+        throw new Error(
+          `timed out waiting for compile cache lock ${lock}; if no other build is running, delete that folder`,
+        );
+      notice();
       const lockInfo = await stat(lock).catch(() => null);
       if (lockInfo && Date.now() - lockInfo.mtimeMs > 15 * 60_000) await rm(lock, { recursive: true, force: true });
       else await Bun.sleep(100);
@@ -93,6 +99,6 @@ export async function compileCached(
     return "miss";
   } finally {
     if (stage) await rm(stage, { recursive: true, force: true });
-    await rm(lock, { recursive: true, force: true });
+    dropLock(lock);
   }
 }

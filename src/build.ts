@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { cp, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { readAssetRules, walkAssets, type AssetManifest } from "./assets";
 import { queueSettings, resourceRefs, type SproutboatConfig } from "./config";
@@ -8,6 +8,7 @@ import { sqliteStamp } from "./sqlite";
 import { bearsslStamp, ensureBearssl } from "./bearssl";
 import { compileSprout, loadPrelude, ltoEnabled, porfforChannel, PORFFOR_LAUNCH, type Transport } from "./compile";
 import { compileCached } from "./compile-cache";
+import { dropLock, holdLock, lockWaitNotice } from "./held-locks";
 import type { BuildTarget } from "./targets";
 import { integrationSourceFiles } from "@sproutboat/dev/identity";
 import {
@@ -111,13 +112,18 @@ async function acquireArtifactLock(artifactDir: string): Promise<string> {
   const lock = `${artifactDir}.lock`;
   await mkdir(dirname(lock), { recursive: true });
   const deadline = Date.now() + 12 * 60_000;
+  const notice = lockWaitNotice(lock);
   while (true) {
     try {
-      await mkdir(lock);
+      holdLock(lock);
       return lock;
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
-      if (Date.now() > deadline) throw new Error(`timed out waiting for artifact lock ${lock}`);
+      if (Date.now() > deadline)
+        throw new Error(
+          `timed out waiting for artifact lock ${lock}; if no other build is running, delete that folder`,
+        );
+      notice();
       const info = await stat(lock).catch(() => null);
       if (info && Date.now() - info.mtimeMs > 15 * 60_000) await rm(lock, { recursive: true, force: true });
       else await Bun.sleep(100);
@@ -269,10 +275,10 @@ async function prepareBuild(input: BuildInput) {
 }
 
 /**
- * Porffor caches compiled C units per entry path, so compile from one path per
- * project and build shape: unchanged units (the uWebSockets server alone is
- * ~1.75 s of clang) are reused instead of rebuilt, and Porffor keeps one build
- * dir per shape instead of one per artifact. `sprout.generated.js` lives here.
+ * One directory per project and build shape. A compile works in a folder below
+ * it (see `inUnitDir`) that the next one uses again, so unchanged units (the
+ * uWebSockets server alone is ~1.75 s of clang) are not rebuilt.
+ * A build that succeeded and `--emit-only` write `sprout.generated.js` here; sproutd's build scripts read it.
  */
 function unitDirFor(input: BuildInput): string {
   return resolve(
@@ -280,6 +286,47 @@ function unitDirFor(input: BuildInput): string {
     ".sproutboat/porffor-units",
     `${input.target ?? "linux-x86_64"}-${input.transport ?? "broker"}-${input.optimize ?? "release"}`,
   );
+}
+
+/**
+ * Run a compile in a folder below `unitDir` whose path no killed or failed build has used: C compilers can outlive their
+ * build, and go on writing objects at the paths they were given, of older source too. The folder of the last good compile
+ * is used again, for its objects. `.reusable` marks it, and deleting that file is what claims the folder.
+ */
+export async function inUnitDir(unitDir: string, compile: (dir: string) => Promise<void>): Promise<void> {
+  const lock = await acquireArtifactLock(unitDir);
+  try {
+    let dir: string | undefined;
+    for (const name of await readdir(unitDir).catch((): string[] => [])) {
+      if (!name.startsWith("build-")) continue;
+      const found = resolve(unitDir, name);
+      const claimed = await unlink(resolve(found, ".reusable")).then(
+        () => true,
+        () => false,
+      );
+      if (claimed && !dir) dir = found;
+      // A compiler that still writes there can make this fail; the next build tries again.
+      else await rm(found, { recursive: true, force: true }).catch(() => {});
+    }
+    dir ??= resolve(unitDir, `build-${randomUUID()}`);
+    await mkdir(dir, { recursive: true });
+    await compile(dir);
+    await writeFile(resolve(dir, ".reusable"), "");
+  } finally {
+    dropLock(lock);
+  }
+}
+
+/** Compile `sprout.generated.js` in a folder of `inUnitDir`, and copy it to `unitDir` once that succeeded. */
+export async function compileUnits(
+  unitDir: string,
+  compileAt: (generatedPath: string) => Promise<void>,
+): Promise<void> {
+  await inUnitDir(unitDir, async (dir) => {
+    const generated = resolve(dir, "sprout.generated.js");
+    await compileAt(generated);
+    await cp(generated, resolve(unitDir, "sprout.generated.js"));
+  });
 }
 
 /**
@@ -293,7 +340,7 @@ export async function emitGenerated(input: BuildInput): Promise<{ generatedPath:
   const { bindings, bakedAssets, versionMetadata, generatedSource } = await prepareBuild(input);
   const unitDir = unitDirFor(input);
   const generatedPath = input.generatedPath ?? resolve(unitDir, "sprout.generated.js");
-  // Same lock as a full build, so an emit never races a compile reading the file.
+  // Two emits write the same file.
   const unitLock = input.generatedPath ? null : await acquireArtifactLock(unitDir);
   try {
     await compileSprout({
@@ -314,7 +361,7 @@ export async function emitGenerated(input: BuildInput): Promise<{ generatedPath:
       emitOnly: true,
     });
   } finally {
-    if (unitLock) await rm(unitLock, { recursive: true, force: true });
+    if (unitLock) dropLock(unitLock);
   }
   return { generatedPath };
 }
@@ -391,11 +438,10 @@ export async function buildArtifact(input: BuildInput): Promise<BuildOutput> {
         ? await Promise.all([ensureSqliteObject({ target, zigBin }), ensureBearssl({ target, zigBin })])
         : [null, subtle ? await ensureBearssl({ target, zigBin }) : null];
       const unitDir = unitDirFor(input);
-      const unitLock = input.generatedPath ? null : await acquireArtifactLock(unitDir);
-      try {
-        await compileSprout({
+      const compileAt = (generatedPath: string) =>
+        compileSprout({
           sourcePath: input.sourcePath,
-          generatedPath: input.generatedPath ?? resolve(unitDir, "sprout.generated.js"),
+          generatedPath,
           generatedSource,
           outPath,
           vars: input.config.vars ?? {},
@@ -417,9 +463,8 @@ export async function buildArtifact(input: BuildInput): Promise<BuildOutput> {
           versionMetadata,
           launch: PORFFOR_LAUNCH,
         });
-      } finally {
-        if (unitLock) await rm(unitLock, { recursive: true, force: true });
-      }
+      if (input.generatedPath) await compileAt(input.generatedPath);
+      else await compileUnits(unitDir, compileAt);
     };
     let compileCache: BuildOutput["compileCache"] = "bypass";
     const compileStartedAt = performance.now();
@@ -495,6 +540,6 @@ export async function buildArtifact(input: BuildInput): Promise<BuildOutput> {
     }
     return { artifactDir, manifest, compileCache, compileMs };
   } finally {
-    await rm(artifactLock, { recursive: true, force: true });
+    dropLock(artifactLock);
   }
 }

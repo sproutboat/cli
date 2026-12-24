@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { buildArtifact } from "./build";
 import { clearRenderedUnits } from "./compile";
 
@@ -35,10 +35,13 @@ native(
       const sourcePath = join(projectDir, "src/index.js");
       const build = (source: string) =>
         buildArtifact({ projectDir, config, sourcePath, source, target: "host", transport: "embedded" });
-      const objDir = join(projectDir, ".sproutboat/porffor-units/host-embedded-release/units-a22/obj");
+      const unitDir = join(projectDir, ".sproutboat/porffor-units/host-embedded-release");
       const mtimes = async () => {
+        const folders = (await readdir(unitDir)).filter((name) => name.startsWith("build-"));
+        expect(folders).toHaveLength(1);
+        const objDir = join(unitDir, folders[0]!, "units-a22/obj");
         const out: Record<string, number> = {};
-        for (const name of (await readdir(objDir)).filter((n) => n.endsWith(".o")))
+        for (const name of (await readdir(objDir, { recursive: true })).filter((n) => n.endsWith(".o")))
           out[name] = (await stat(join(objDir, name))).mtimeMs;
         return out;
       };
@@ -60,9 +63,9 @@ native(
       const edited = await build(literal("two"));
       expect(edited.compileCache).toBe("miss");
       const afterLiteral = await mtimes();
-      expect(changed(objects, afterLiteral).filter((name) => name.startsWith("porf_main"))).toHaveLength(1);
+      expect(changed(objects, afterLiteral).filter((name) => basename(name).startsWith("porf_main"))).toHaveLength(1);
       // the unit holding the 7 MB prelude is untouched, which is the expensive one to recompile
-      expect(changed(objects, afterLiteral).some((name) => name.startsWith("shared-prelude"))).toBe(false);
+      expect(changed(objects, afterLiteral).some((name) => basename(name).startsWith("shared-prelude"))).toBe(false);
       expect(changed(objects, afterLiteral).length).toBeLessThanOrEqual(2);
 
       // a logic edit: new code can shift numbering in the other generated units, but never all of them
@@ -71,7 +74,7 @@ native(
       );
       const afterLogic = await mtimes();
       const logicChanged = changed(afterLiteral, afterLogic);
-      expect(logicChanged.some((name) => name.startsWith("porf_main"))).toBe(true);
+      expect(logicChanged.some((name) => basename(name).startsWith("porf_main"))).toBe(true);
       expect(logicChanged.length).toBeLessThan(Object.keys(afterLogic).length);
     } finally {
       await rm(projectDir, { recursive: true, force: true });

@@ -72,7 +72,14 @@ import { chooseTarget, TargetError, type Target } from "./target";
 import { BuildFailed, HostError, Reported, sshBox } from "./host-box";
 import { assetsPathForHost, hasHostFlag, hostOnlyFlag, parseHostArgs, type HostArgs } from "./host-cli";
 import { deployToHost, listOnHost, rollbackOnHost, type StagedProject } from "./host-deploy";
-import { createHostIo, formatStep, toolchainDownloadLine, type HostIo, type Verbosity } from "./host-output";
+import {
+  buildWaitLine,
+  createHostIo,
+  formatStep,
+  toolchainDownloadLine,
+  type HostIo,
+  type Verbosity,
+} from "./host-output";
 import { consoleLog, setDefaultLog } from "@sproutboat/dev/log";
 import { gitInfo, withStamp } from "./host-stamp";
 import { BUNDLE_PATH, projectBlocksBoxBuild, stagedWrangler, type StagedWrangler } from "./host-stage";
@@ -228,6 +235,7 @@ import { bannerLines, bannerPlan, createBanner, type Banner, type BannerPlan } f
 import { markNoticeShown, noticeShownAt, outdatedVersion, updateHint } from "./update-check";
 import { amber, bold, colorEnabled, colorWanted, dim, ok, rose } from "./style";
 import { writeErr } from "./output";
+import { cleanLocksOnSignal, WAITING_FOR_BUILD } from "./held-locks";
 import {
   deleteNeedsConfirmation,
   formatFailure,
@@ -650,6 +658,7 @@ async function build(directory?: string, target: BuildTarget = "linux-x86_64", v
   const project = await readProject(directory);
   io.info("target", buildTargetInfo(target));
   const progress = startCompileProgress(verbosity);
+  const off = cleanLocksOnSignal();
   let artifact;
   try {
     artifact = await buildArtifact({
@@ -660,6 +669,7 @@ async function build(directory?: string, target: BuildTarget = "linux-x86_64", v
       target,
     });
   } finally {
+    off();
     progress.stop();
   }
   io.step("ok", "compiled", formatCompiledValue(artifact.compileMs, artifact.compileCache));
@@ -685,6 +695,7 @@ async function buildStandaloneBinary(
   const project = await readProject(directory);
   io.info("target", `standalone ${target}, ${release ? "release, LTO" : "no LTO"}`);
   const progress = startCompileProgress(verbosity);
+  const off = cleanLocksOnSignal();
   let result: Awaited<ReturnType<typeof buildStandalone>> | undefined;
   let failure: unknown;
   try {
@@ -699,6 +710,7 @@ async function buildStandaloneBinary(
   } catch (error) {
     failure = error;
   } finally {
+    off();
     progress.stop();
   }
   if (result === undefined) fail(failure instanceof Error ? failure.message : String(failure));
@@ -3199,6 +3211,15 @@ setDefaultLog((event) => {
     if (logVerbosity === "quiet") return;
     console.log(toolchainDownloadLine({ verbosity: logVerbosity, color: colorEnabled }));
     if (logVerbosity === "verbose") console.log(dim(`  ${event.message}`));
+    return;
+  }
+  if (event.kind === "warn" && event.message.startsWith(WAITING_FOR_BUILD)) {
+    const line = buildWaitLine(event.message.slice(WAITING_FOR_BUILD.length), {
+      verbosity: logVerbosity,
+      color: colorEnabled,
+    });
+    // On a terminal the compile ticker may stand on this line.
+    if (logVerbosity !== "quiet") writeErr(`${colorEnabled && process.stderr.isTTY ? "\r\x1b[2K" : ""}${line}`);
     return;
   }
   consoleLog(event);

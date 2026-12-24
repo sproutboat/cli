@@ -41,6 +41,10 @@ export function formatStep(event: Step, style: OutputStyle): string {
 export const toolchainDownloadLine = (style: OutputStyle): string =>
   formatStep({ mark: "wait", step: "first build", value: "downloading the toolchain" }, style);
 
+/** A build that waits for another one: `… waiting          for another build, which holds <lock folder>`. */
+export const buildWaitLine = (lock: string, style: OutputStyle): string =>
+  formatStep({ mark: "wait", step: "waiting", value: `for another build, which holds ${lock}` }, style);
+
 /** `1 release`, `2 releases`. */
 export const count = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
