@@ -716,6 +716,8 @@ async function buildStandaloneBinary(
   if (result === undefined) fail(failure instanceof Error ? failure.message : String(failure));
   const mb = `${(result.bytes / 1_000_000).toFixed(1)} MB`;
   io.step("ok", "compiled", formatCompiledValue(result.compileMs, result.compileCache));
+  if (result.runtimeUnits)
+    io.detail(`runtime: ${result.runtimeUnits.reused} C units reused, ${result.runtimeUnits.compiled} compiled`);
   io.info("output", result.artifactDir);
   if (!release)
     io.detail("built without LTO (faster to build, slower to serve); add --release for the binary you publish");

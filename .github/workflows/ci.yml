@@ -208,8 +208,10 @@ jobs:
       # (~/.cache/porffor/build). Every entry is checked before it is used:
       # the first three against recorded sha256 digests and the exact compiler
       # command, the units byte for byte against freshly generated C and flags,
-      # so a stale entry is rebuilt rather than trusted. Every binary is still
-      # compiled and linked from scratch. The key carries the toolchain version
+      # so a stale entry is rebuilt rather than trusted. A standalone build's
+      # runtime objects (~/.cache/sproutboat/objects) are found by a hash of all
+      # their inputs and checked too. Every binary is still linked from scratch.
+      # The key carries the toolchain version
       # and the host C/C++ compiler's version, since the units are LTO objects
       # only that compiler can link. Not the runner image version: the
       # ubuntu-latest pool serves several images at once, and keying on it
@@ -290,8 +292,10 @@ jobs:
       # (~/.cache/porffor/build). Every entry is checked before it is used:
       # the first three against recorded sha256 digests and the exact compiler
       # command, the units byte for byte against freshly generated C and flags,
-      # so a stale entry is rebuilt rather than trusted. Every binary is still
-      # compiled and linked from scratch. The key carries the toolchain version
+      # so a stale entry is rebuilt rather than trusted. A standalone build's
+      # runtime objects (~/.cache/sproutboat/objects) are found by a hash of all
+      # their inputs and checked too. Every binary is still linked from scratch.
+      # The key carries the toolchain version
       # and the host C/C++ compiler's version, since the units are LTO objects
       # only that compiler can link. Not the runner image version: the
       # ubuntu-latest pool serves several images at once, and keying on it

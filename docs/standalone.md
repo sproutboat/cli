@@ -414,6 +414,19 @@ cache entry or the other way round. Switching modes recompiles the units once.
 `deploy` and `build` without `--standalone` are unaffected. `SPROUTBOAT_FLTO=1|0`
 still overrides the link either way, for measurements.
 
+Without `--release`, the app is compiled as a C unit of its own and the runtime's
+objects are kept between builds, for all projects, in `~/.cache/sproutboat/objects`.
+They are found by a hash of their C source, headers, compiler and flags, so another
+compiler or CLI version never links an old one, and the binary does not depend on
+what was built before. The folder is kept under 512 MB (one version of the runtime is
+about 30 MB; the ones used longest ago go first) and can be deleted at any time.
+
+Most edits then compile only the app. An edit that makes the app use something of the
+language or the runtime for the first time (say, `padStart`) changes the runtime's C
+source too, and most of the runtime is compiled again; so does removing the last use,
+unless that version of the runtime is still in the folder. `--verbose` prints how many
+runtime units were reused.
+
 What it costs and saves, on the macOS arm64 build machine (load average 3 to 5,
 `/usr/bin/time -l`, whole build including the compiler's own processes):
 
