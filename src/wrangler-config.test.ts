@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { APP_NAME_MAX, parseWranglerConfig, WORKERS_COMPAT_FLOOR } from "./wrangler-config";
+import { isString, jsonObject, type JsonValue } from "./json";
+import { APP_NAME_MAX, parseWranglerConfig, parseWranglerSource, WORKERS_COMPAT_FLOOR } from "./wrangler-config";
 
 const load = (text: string, kind: "wrangler-jsonc" | "wrangler-toml" = "wrangler-jsonc", env?: string) =>
   parseWranglerConfig(text, kind, { file: kind === "wrangler-toml" ? "wrangler.toml" : "wrangler.jsonc", env });
@@ -35,6 +36,28 @@ describe("the basics", () => {
     );
     expect(r.ok && r.value.vars).toEqual({ A: "b" });
     expect(r.ok && r.value.kv_namespaces).toEqual(["KV"]);
+  });
+
+  test("toml tables, whatever way they are written, are ordinary objects, and a __proto__ key stays a key", () => {
+    const parsed = parseWranglerSource(
+      'name = "app"\ninline = { b = { c = 1 } }\n[env.x.vars]\n"__proto__" = "b"\n[[kv_namespaces]]\nbinding = "KV"\n[a.b]\nc.d = 1\n',
+      "wrangler-toml",
+    );
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const withoutPrototype: string[] = [];
+    const walk = (value: JsonValue | undefined, path: string): void => {
+      if (Array.isArray(value)) return value.forEach((entry, index) => walk(entry, `${path}[${index}]`));
+      if (value === undefined || value === null || isString(value)) return;
+      if (Object.getPrototypeOf(Object(value)) === null) withoutPrototype.push(path);
+      for (const [key, entry] of Object.entries<JsonValue>(Object(value))) walk(entry, `${path}.${key}`);
+    };
+    walk(parsed.raw, "");
+    expect(withoutPrototype).toEqual([]);
+    expect(Object.keys(jsonObject(parsed.raw.inline ?? null) ?? {})).toEqual(["b"]);
+    expect(
+      Object.keys(jsonObject(jsonObject(jsonObject(parsed.raw.env ?? null)?.x ?? null)?.vars ?? null) ?? {}),
+    ).toEqual(["__proto__"]);
   });
 
   test("main may be outside src/, and absent with assets is a Worker with only assets", () => {

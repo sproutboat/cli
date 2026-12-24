@@ -288,6 +288,19 @@ export function wranglerKind(fileName: string): WranglerKind | undefined {
   return undefined;
 }
 
+/**
+ * smol-toml 1.9 and later return tables with no prototype, which `instanceof Object` (how `jsonObject` tells an object) does not
+ * accept. Rebuild each table as an ordinary object, as the older versions returned it; dates and arrays are kept as they are.
+ * `Object.fromEntries` defines own properties, so a key named `__proto__` stays a key.
+ */
+function withObjectPrototype(value: JsonValue): JsonValue {
+  if (Array.isArray(value)) return value.map(withObjectPrototype);
+  if (value === null || Object.getPrototypeOf(value) !== null) return value;
+  // SAFETY: an object with no prototype that smol-toml built is a table; its entries are TOML values, as JSON ones plus dates.
+  const table = value as JsonObject;
+  return Object.fromEntries(Object.entries(table).map(([key, entry]) => [key, withObjectPrototype(entry)]));
+}
+
 export function parseWranglerSource(
   text: string,
   kind: WranglerKind,
@@ -295,7 +308,7 @@ export function parseWranglerSource(
   if (kind === "wrangler-toml") {
     try {
       // SAFETY: a TOML file holds the same tables, arrays and scalars as JSON; the dates TOML adds never appear in a Wrangler file.
-      const raw = parseToml(text) as Rec;
+      const raw = withObjectPrototype(parseToml(text) as JsonValue) as Rec;
       return { ok: true, raw };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
