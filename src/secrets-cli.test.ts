@@ -278,7 +278,10 @@ describe("a deploy binds every stored secret", () => {
       );
       const run = await cli(dir, ["deploy", "--dry-run"], env);
       expect(run.code).toBe(0);
-      expect(run.stdout).toContain("secrets   BetterAuthSecret_text bound although the config does not declare them");
+      expect(run.stdout).toContain(
+        "secrets   BetterAuthSecret_text kept bound by the Cloud (stored on the app, not declared in the config)",
+      );
+      expect(run.stdout).not.toContain("bound although");
       expect(run.stdout).toContain("BetterAuthSecret_text");
       expect(run.stdout).not.toContain("secrets   API_KEY");
       expect(run.stdout + run.stderr).not.toMatch(/"v"|=v\b/);
@@ -293,7 +296,7 @@ describe("a deploy binds every stored secret", () => {
       const run = await cli(dir, ["deploy", "--dry-run"], env);
       expect(run.code).toBe(0);
       expect(run.stderr).toContain("lacks secret:list");
-      expect(run.stdout).not.toContain("bound although");
+      expect(run.stdout).not.toContain("kept bound by the Cloud");
     });
   });
 });

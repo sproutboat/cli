@@ -317,7 +317,7 @@ describe("migration into logins.json", () => {
     const { configDir, folder } = await scratch();
     await writeFile(join(folder, "logins.json"), "{ not json");
     await withConfig(configDir, async () => {
-      await expect(listProfiles()).rejects.toThrow("could not read local Sproutboat logins");
+      await expect(listProfiles()).rejects.toThrow("is not a login file this CLI can read");
       await expect(saveTeam("https://dash.test", "acme", team("acme"))).rejects.toThrow();
     });
     expect(await readFile(join(folder, "logins.json"), "utf8")).toBe("{ not json");

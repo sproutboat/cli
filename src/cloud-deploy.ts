@@ -16,6 +16,7 @@ import {
   authHeaders,
   cannotReach,
   CloudError,
+  EndpointRedirectError,
   explainApiFailure,
   KeyRefusedError,
   parseBody,
@@ -35,7 +36,7 @@ import {
 } from "./cloud-output";
 import { isSafeInteger, isString, jsonObject, type JsonObject, type JsonValue } from "./json";
 import { moduleInputDigest, recordModule, reusableModule } from "./module-cache";
-import { fetchMulti } from "./multi-fetch";
+import { fetchMulti, RedirectRefusedError } from "./multi-fetch";
 import { CLI_VERSION } from "./report";
 import { dim, ok, rose, step } from "./style";
 
@@ -438,7 +439,8 @@ async function refuseIfOverAppLimit(call: CallFn): Promise<void> {
   let reply: CallResult;
   try {
     reply = await call({ method: "GET", path: "/v1/limits", ok: [401, 403, 404, 429, 500, 502, 503] });
-  } catch {
+  } catch (error) {
+    if (error instanceof EndpointRedirectError) throw error;
     return;
   }
   const refusal = reply.status === 200 ? jsonObject(reply.body?.new_app_refusal ?? null) : null;
@@ -521,6 +523,7 @@ export async function waitForCertificate(
     try {
       reply = await call({ method: "GET", path: `/v1/apps/${plan.project}`, ok: [404] });
     } catch (error) {
+      if (error instanceof EndpointRedirectError) throw error;
       const why = error instanceof Error ? error.message : String(error);
       return { state: "unchecked", host, error: why, waitedMs: Date.now() - started };
     }
@@ -1096,8 +1099,9 @@ async function followBuild(
     let response: Response;
     try {
       response = await fetchMulti(`${plan.apiUrl}/v1/builds/${first.id}/events?after=${lastSeq}`, { headers, signal });
-    } catch {
+    } catch (error) {
       if (signal?.aborted) throw new Interrupted("build canceled");
+      if (error instanceof RedirectRefusedError) throw new EndpointRedirectError(error.message);
       continue;
     }
     if (response.status === 401 || response.status === 403)
@@ -1327,8 +1331,10 @@ export async function buildAndDeploy(plan: BuildPlan, io: CloudIo, signal?: Abor
       if (error instanceof Interrupted) {
         try {
           await cancelCloudBuild(plan, view.id);
-        } catch {
-          // The cancel is best effort; the build ends on its own.
+        } catch (cancelError) {
+          if (cancelError instanceof EndpointRedirectError)
+            throw new EndpointRedirectError(`${cancelError.message}; the build was not canceled and keeps running`);
+          // Otherwise the cancel is best effort; the build ends on its own.
         }
       }
       throw error;

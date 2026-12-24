@@ -12,6 +12,7 @@ import {
   secretItemName,
   type Keychain,
 } from "./keychain";
+import type { Failure } from "./failure";
 
 /** Only a Sproutboat Cloud has a kind. A profile stored by an older CLI for a self-hosted Community server has none: `logout` still forgets it. */
 export type EndpointKind = "cloud";
@@ -459,19 +460,42 @@ function foldLegacy(previous: StoreData, legacy: StoreData): StoreData {
   };
 }
 
+/** logins.json is there but cannot be read: every command stops with this, and none writes over the file. */
+export class LoginStoreError extends Error {
+  readonly failure: Failure;
+
+  constructor(path: string) {
+    const failure: Failure = {
+      what: `${path} is not a login file this CLI can read`,
+      why: "it is damaged or was written by another version; it holds the saved logins and may hold keys saved as plain text",
+      next: `move it aside and log in again: mv "${path}" "${path}.bad" && sproutboat login`,
+    };
+    super(failure.what);
+    this.name = "LoginStoreError";
+    this.failure = failure;
+  }
+}
+
 async function readStore(): Promise<StoreData> {
-  const loginsText = await readFileOrMissing(loginsPath());
+  const path = loginsPath();
+  let loginsText: string | undefined;
+  try {
+    loginsText = await readFileOrMissing(path);
+  } catch {
+    // No permission, or a directory: the same way out as a damaged file.
+    throw new LoginStoreError(path);
+  }
   if (loginsText !== undefined) {
     // Once logins.json exists it is the only store: credentials.json and profiles.json belong to an older CLI.
     let parsed: JsonObject | undefined;
     try {
       parsed = obj(JSON.parse(loginsText));
     } catch {
-      throw new Error("could not read local Sproutboat logins");
+      throw new LoginStoreError(path);
     }
     const store = parsed?.version === 2 ? parseNewProfiles(parsed) : undefined;
     if (store) return store;
-    throw new Error("could not read local Sproutboat logins");
+    throw new LoginStoreError(path);
   }
   const profilesText = await readFileOrMissing(profilesPath());
   const previous = readPreviousStore(profilesText);

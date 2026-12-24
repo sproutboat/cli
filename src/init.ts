@@ -6,6 +6,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
+import { withoutCredentials } from "./child-env";
 import { CURRENT_COMPAT_DATE, parseWranglerConfig } from "./wrangler-config";
 import {
   detectPackageManager,
@@ -326,7 +327,13 @@ export function terminalInitIo(
   };
   const spawn = (command: string, args: readonly string[], cwd: string) => {
     try {
-      return Bun.spawnSync([command, ...args], { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+      return Bun.spawnSync([command, ...args], {
+        cwd,
+        env: withoutCredentials(),
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
     } catch {
       return undefined;
     }
@@ -359,7 +366,14 @@ export function terminalInitIo(
     confirm: async (text, fallback, ways = "--yes") => promptConfirm(text, fallback, { ways, unavailable }),
     run: async (command, args, cwd) => {
       try {
-        const child = Bun.spawn([command, ...args], { cwd, stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+        // The package manager runs the dependencies' install scripts: none of them gets the Sproutboat key.
+        const child = Bun.spawn([command, ...args], {
+          cwd,
+          env: withoutCredentials(),
+          stdin: "inherit",
+          stdout: "inherit",
+          stderr: "inherit",
+        });
         return await child.exited;
       } catch {
         return 127;

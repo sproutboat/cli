@@ -12,11 +12,17 @@ maintained going forward by the `release` skill.
 
 ### Changed
 
+- The CLI no longer follows a redirect from the endpoint. Every request to it that is answered with a redirect now stops the command with an error that names the scheme, host and port the redirect pointed to; the request is not sent there. If you see it, put the address the Cloud answers on itself in `--api-url`, `SPROUTBOAT_API_URL` or the profile.
+- The browser opener that `login` starts and the programs `init` runs (the package manager and git) no longer get `SPROUTBOAT_API_TOKEN` or `SPROUTBOAT_TOKEN` in their environment. The rest of the environment is passed on as before.
 - `build --standalone` without `--release` reuses the compiled runtime between builds. The app is now a C unit of its own, and the runtime's objects are kept in `~/.cache/sproutboat/objects` by a hash of their C source, headers, compiler and flags, at most 512 MB of them. Most edits compile only the app. An edit that makes the app use a part of the language or the runtime it did not use before still compiles most of the runtime, now in parts on all cores. `--verbose` says how many runtime units were reused. `--release`, `dev` and `--target sproutd` build as before (`@sproutboat/dev` 0.2.0).
 - `smol-toml`, which reads `wrangler.toml`, is updated from 1.4.2 to 1.9.1, which fixes three security advisories in the older versions.
 
 ### Fixed
 
+- `logout` removes the local login even when the saved endpoint answers with a redirect. It says the key was not revoked on the server and exits 1.
+- A `logins.json` that cannot be read (damaged, empty, or written by another version) no longer makes every command end in a stack trace. Each command now stops with the file's path and how to move it aside and log in again, and leaves the file as it is.
+- A value flag given without its value (`deploy --secrets-file`, `secrets put --account` and the others) printed a usage line with a literal `${name}` in it, and named `deploy` for `secrets` and `domains`. It now prints the usage of the command that was run.
+- `deploy` said stored secrets that the config does not declare were "bound although the config does not declare them". The default upload does not list them: the Cloud binds every secret stored on the app. The line now reads `<names> kept bound by the Cloud (stored on the app, not declared in the config)`.
 - A first build on a machine without `unzip`, `tar`, `make` or the C compiler it asks for stops with an error that names the program. It used to print an internal stack trace and never finish.
 
 ## [0.79.0] - 2026-12-24

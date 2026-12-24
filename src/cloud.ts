@@ -14,7 +14,7 @@ import {
   LOGIN_WAIT_STEP_MS,
   type LoginLine,
 } from "./login-output";
-import { addressesTried, fetchMulti } from "./multi-fetch";
+import { addressesTried, fetchMulti, RedirectRefusedError } from "./multi-fetch";
 import { requiredSecretsMessage } from "./required-secrets";
 import {
   applyMigration,
@@ -61,6 +61,9 @@ export class CloudError extends Error {
 /** The Cloud refused the key (401): revoked or expired. The caller can print the shared refusedKey failure. */
 export class KeyRefusedError extends CloudError {}
 
+/** The endpoint answered with a redirect, which the CLI refuses (multi-fetch.ts). Final: never retried, never skipped by --dry-run. */
+export class EndpointRedirectError extends CloudError {}
+
 export type CloudIo = {
   log(line: string): void;
   /** Warnings are written to stderr already formatted, with their amber `!` mark. */
@@ -100,6 +103,7 @@ function errorText(body: JsonObject | undefined, status: number): string {
 
 /** What every API call says when no address answered: the same sentence as before, now counting the addresses it tried. */
 export function cannotReach(apiUrl: string, cause: unknown): CloudError {
+  if (cause instanceof RedirectRefusedError) return new EndpointRedirectError(cause.message);
   const tried = addressesTried(cause);
   if (tried === undefined) return new CloudError(`cannot reach ${apiUrl}; check the address and your network`);
   return new CloudError(
@@ -221,7 +225,11 @@ export async function deviceLogin(options: DeviceLoginOptions): Promise<DeviceLo
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ grant_type: DEVICE_GRANT, device_code: deviceCode, client_id: CLI_CLIENT_ID }),
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof RedirectRefusedError) {
+        clearWait();
+        throw new EndpointRedirectError(error.message);
+      }
       if (++transient > 5) {
         clearWait();
         throw new CloudError(`lost contact with ${apiUrl} while waiting for approval`);
@@ -237,7 +245,11 @@ export async function deviceLogin(options: DeviceLoginOptions): Promise<DeviceLo
       let email: string | undefined;
       try {
         email = (await fetchWhoami(apiUrl, result.token, false)).person?.email;
-      } catch {
+      } catch (error) {
+        if (error instanceof EndpointRedirectError)
+          throw new EndpointRedirectError(
+            `${error.message}; the key this approval created was not saved, so revoke it in the dashboard`,
+          );
         email = undefined;
       }
       writeLoginLine(io, formatLoginApproved({ email, role: result.team.role, slug: result.slug }, style));
@@ -372,13 +384,34 @@ export async function revokeKey(apiUrl: string, token: string): Promise<"revoked
   let response: Response;
   try {
     response = await fetchMulti(`${apiUrl}/v1/keys/self`, { method: "DELETE", headers: authHeaders(token) });
-  } catch {
+  } catch (error) {
+    if (error instanceof RedirectRefusedError) throw new EndpointRedirectError(error.message);
     return "unreachable";
   }
   await response.text();
   if (response.ok) return "revoked";
   if (response.status === 401) return "already-gone";
   throw new CloudError(`the Cloud refused to revoke the key (HTTP ${response.status}); the local login was kept`);
+}
+
+/** `logout` forgets the local login even when a redirect stops the revoke; the command then fails and says so. */
+async function revokeAndForget<T>(apiUrl: string, token: string | undefined, forget: () => Promise<T>) {
+  let server: Awaited<ReturnType<typeof revokeKey>> = "unreachable";
+  let refused: EndpointRedirectError | undefined;
+  if (token !== undefined) {
+    try {
+      server = await revokeKey(apiUrl, token);
+    } catch (error) {
+      if (!(error instanceof EndpointRedirectError)) throw error;
+      refused = error;
+    }
+  }
+  const forgotten = await forget();
+  if (refused)
+    throw new EndpointRedirectError(
+      `${refused.message}; the local login was removed, but the key was not revoked on the server: revoke it in the dashboard`,
+    );
+  return { server, forgotten };
 }
 
 export type TokenSource = "SPROUTBOAT_API_TOKEN" | "SPROUTBOAT_TOKEN" | "stored login";
@@ -446,6 +479,9 @@ export async function ensureLoginStore(
   const style = { color: io.color ?? false };
   type Check = { state: "ok"; who: Whoami } | { state: "refused" } | { state: "unreachable" };
   const pending = new Map<string, Promise<Check>>();
+  // A redirecting endpoint's keys are moved unchecked like a silent one's, and the command then stops with its error.
+  let redirect: EndpointRedirectError | undefined;
+  const redirectedHosts = new Set<string>();
   const check = (apiUrl: string, token: string): Promise<Check> => {
     const key = `${apiUrl}\n${token}`;
     const existing = pending.get(key);
@@ -455,6 +491,10 @@ export async function ensureLoginStore(
         return { state: "ok", who: await fetchWhoami(apiUrl, token, false) };
       } catch (error) {
         if (error instanceof KeyRefusedError) return { state: "refused" };
+        if (error instanceof EndpointRedirectError) {
+          redirect ??= error;
+          redirectedHosts.add(endpointHost(apiUrl));
+        }
         if (error instanceof CloudError) return { state: "unreachable" };
         throw error;
       }
@@ -589,8 +629,13 @@ export async function ensureLoginStore(
   }
   writeStep("ok", "cleaned", "keys removed from credentials.json and profiles.json");
   for (const host of silent)
-    io.warn(formatWarning(`${host} did not answer: its keys are checked the first time they are used`, style).text);
+    if (!redirectedHosts.has(host))
+      io.warn(formatWarning(`${host} did not answer: its keys are checked the first time they are used`, style).text);
   io.warn(`${painter(style.color)("33")("!")} sproutboat versions older than this one no longer see this login`);
+  if (redirect)
+    throw new EndpointRedirectError(
+      `${redirect.message}; the saved keys were moved and are checked the first time they are used`,
+    );
   return { migrated: true, fallback: result.fallback };
 }
 
@@ -757,7 +802,11 @@ export async function loginAndStore(
             color: options.io.color ?? false,
           }).text,
         );
-    } catch {
+    } catch (error) {
+      if (error instanceof EndpointRedirectError)
+        throw new EndpointRedirectError(
+          `${error.message}; the new login is saved, but the key it replaces was not revoked, so revoke it in the dashboard`,
+        );
       options.io.warn(
         formatWarning("the key this login replaces could not be revoked on the server", {
           color: options.io.color ?? false,
@@ -816,10 +865,9 @@ export async function cloudLogout(apiUrl: string, account?: string): Promise<Log
     } catch {
       token = undefined;
     }
-    const server = token === undefined ? "unreachable" : await revokeKey(apiUrl, token);
     const store = profile.store ?? "keychain";
     const item = secretItemName(apiUrl);
-    await forgetToken(apiUrl);
+    const { server } = await revokeAndForget(apiUrl, token, () => forgetToken(apiUrl));
     return {
       kind: "done",
       slug: "(unknown team)",
@@ -837,8 +885,7 @@ export async function cloudLogout(apiUrl: string, account?: string): Promise<Log
   } catch {
     token = undefined;
   }
-  const server = token === undefined ? "unreachable" : await revokeKey(apiUrl, token);
-  const result = await forgetToken(apiUrl, slug);
+  const { server, forgotten: result } = await revokeAndForget(apiUrl, token, () => forgetToken(apiUrl, slug));
   return {
     kind: "done",
     slug,
