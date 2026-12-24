@@ -29,7 +29,7 @@ const cacheDir = (): string =>
     `sqlite-${SQLITE_VERSION}`,
   );
 const SQLITE_ZIP = `https://sqlite.org/2025/sqlite-amalgamation-3500400.zip`;
-const SQLITE_SHA256 = "1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032";
+export const SQLITE_SHA256 = "1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032";
 
 const digest = async (path: string): Promise<string> =>
   createHash("sha256")
@@ -95,6 +95,8 @@ const run = (cmd: string, args: string[]): Promise<{ code: number; stderr: strin
     const child = spawn(cmd, args, { stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
     child.stderr.on("data", (chunk) => (stderr += String(chunk)));
+    // Without a listener a program that is not installed leaves this promise pending; `close` still follows.
+    child.on("error", (error) => (stderr += error.message));
     child.on("close", (code) => done({ code: code ?? 1, stderr }));
   });
 

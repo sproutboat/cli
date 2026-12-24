@@ -15,6 +15,10 @@ maintained going forward by the `release` skill.
 - `build --standalone` without `--release` reuses the compiled runtime between builds. The app is now a C unit of its own, and the runtime's objects are kept in `~/.cache/sproutboat/objects` by a hash of their C source, headers, compiler and flags, at most 512 MB of them. Most edits compile only the app. An edit that makes the app use a part of the language or the runtime it did not use before still compiles most of the runtime, now in parts on all cores. `--verbose` says how many runtime units were reused. `--release`, `dev` and `--target sproutd` build as before (`@sproutboat/dev` 0.2.0).
 - `smol-toml`, which reads `wrangler.toml`, is updated from 1.4.2 to 1.9.1, which fixes three security advisories in the older versions.
 
+### Fixed
+
+- A first build on a machine without `unzip`, `tar`, `make` or the C compiler it asks for stops with an error that names the program. It used to print an internal stack trace and never finish.
+
 ## [0.79.0] - 2026-12-24
 
 sproutd on arm64 servers: `deploy --host` builds for an arm64 box and `build --target sproutd --arch arm64` builds for one. A sproutd build here now runs the compile kit on the Bun it needs, so it works with Bun 1.5.0 or no Bun installed. `@sproutboat/dev` is 0.1.9.
