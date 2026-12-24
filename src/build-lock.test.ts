@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { inUnitDir } from "./build";
+import { compileUnits, inUnitDir } from "./build";
 
 const temporary: string[] = [];
 afterEach(async () => {
@@ -69,4 +69,19 @@ test("a good compile leaves its objects for the next one, a failed one does not"
     expect(existsSync(join(dir, "unit.o"))).toBe(false);
   });
   expect(await folders(unitDir)).toHaveLength(1);
+});
+
+test("a good compile leaves its generated source where sproutd's build scripts read it", async () => {
+  const unitDir = join(await scratch(), "units");
+  const source = () => readFile(join(unitDir, "sprout.generated.js"), "utf8");
+  await compileUnits(unitDir, (path) => writeFile(path, "first"));
+  expect(await source()).toBe("first");
+  await compileUnits(unitDir, (path) => writeFile(path, "second"));
+  expect(await source()).toBe("second");
+  const failed = compileUnits(unitDir, async (path) => {
+    await writeFile(path, "broken");
+    throw new Error("a unit did not compile");
+  });
+  expect(await failed.catch((error: Error) => error.message)).toBe("a unit did not compile");
+  expect(await source()).toBe("second");
 });

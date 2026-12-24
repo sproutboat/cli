@@ -278,7 +278,7 @@ async function prepareBuild(input: BuildInput) {
  * One directory per project and build shape. A compile works in a folder below
  * it (see `inUnitDir`) that the next one uses again, so unchanged units (the
  * uWebSockets server alone is ~1.75 s of clang) are not rebuilt.
- * `--emit-only` writes `sprout.generated.js` here.
+ * A build that succeeded and `--emit-only` write `sprout.generated.js` here; sproutd's build scripts read it.
  */
 function unitDirFor(input: BuildInput): string {
   return resolve(
@@ -315,6 +315,18 @@ export async function inUnitDir(unitDir: string, compile: (dir: string) => Promi
   } finally {
     dropLock(lock);
   }
+}
+
+/** Compile `sprout.generated.js` in a folder of `inUnitDir`, and copy it to `unitDir` once that succeeded. */
+export async function compileUnits(
+  unitDir: string,
+  compileAt: (generatedPath: string) => Promise<void>,
+): Promise<void> {
+  await inUnitDir(unitDir, async (dir) => {
+    const generated = resolve(dir, "sprout.generated.js");
+    await compileAt(generated);
+    await cp(generated, resolve(unitDir, "sprout.generated.js"));
+  });
 }
 
 /**
@@ -452,7 +464,7 @@ export async function buildArtifact(input: BuildInput): Promise<BuildOutput> {
           launch: PORFFOR_LAUNCH,
         });
       if (input.generatedPath) await compileAt(input.generatedPath);
-      else await inUnitDir(unitDir, (dir) => compileAt(resolve(dir, "sprout.generated.js")));
+      else await compileUnits(unitDir, compileAt);
     };
     let compileCache: BuildOutput["compileCache"] = "bypass";
     const compileStartedAt = performance.now();

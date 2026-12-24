@@ -687,12 +687,11 @@ sproutboat build --standalone --emit-only
 # .sproutboat/porffor-units/linux-x86_64-embedded-release/sprout.generated.js
 ```
 
-The file is byte for byte the module a full `--standalone` build compiles (that
-build writes it to its own `build-<id>` folder beside this file): prelude,
-embedded transport, bindings and the bundled handler. Every check that fails a
-build still fails this one, with the same message and exit code (unsupported
-Node, Bun or Deno APIs, a handler without a default export, service bindings,
-missing or oversized assets). Nothing native is acquired or compiled:
+The file is byte for byte what a full `--standalone` build writes at the same
+path: prelude, embedded transport, bindings and the bundled handler. Every check
+that fails a build still fails this one, with the same message and exit code
+(unsupported Node, Bun or Deno APIs, a handler without a default export, service
+bindings, missing or oversized assets). Nothing native is acquired or compiled:
 no Zig, SQLite, BearSSL, Porffor or uWebSockets, and no binary is written. It
 suits tooling that inspects the wrapped source and never runs the binary.
 
