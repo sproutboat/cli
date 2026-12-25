@@ -10,7 +10,7 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
-## [0.80.0] - 2026-12-24
+## [0.80.0] - 2026-12-25
 
 The CLI stops at a redirect from the endpoint instead of following it, `build --standalone` reuses the compiled runtime between builds, and a first build with a build tool missing ends in an error. `@sproutboat/dev` is 0.2.0.
 
