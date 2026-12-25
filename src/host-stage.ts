@@ -2,7 +2,9 @@
  * What the box compiles for `deploy --host`: the handler bundled here (so the box needs no node_modules and no registry) and the
  * project's wrangler file with `main` pointing at the bundle. The rest of the file, comments included, is left as it is.
  */
+import { resolve } from "node:path";
 import { applyEdits, modify } from "jsonc-parser";
+import { assetsRefusal, servedWith } from "./assets-guard";
 import { jsonObject, type JsonValue } from "./json";
 import { parseWranglerSource } from "./wrangler-config";
 
@@ -11,6 +13,22 @@ import { parseWranglerSource } from "./wrangler-config";
  * it is not under a dot folder: sproutd's build hash skips `.sproutboat/`, so a bundle there would reuse a stale module.
  */
 export const BUNDLE_PATH = "worker.js";
+
+/**
+ * Where a local build for deploy --host writes module.so, build.json and the wrangler file, in the project. Never dist/:
+ * that is often the assets folder, which the release serves. --host refuses assets in .sproutboat/, so they cannot meet.
+ */
+export const HOST_BUILD_DIR = ".sproutboat/sproutd-build";
+
+/** Why deploy --host cannot send this assets folder (already checked by assetsPathForHost), or undefined when it can. */
+export function hostAssetsRefusal(projectDir: string, assets: string): string | undefined {
+  const refusal = assetsRefusal(projectDir, assets);
+  if (refusal !== undefined) return refusal;
+  // A symlink could still lead the assets folder into the build folder.
+  if (servedWith(resolve(projectDir, assets), resolve(projectDir, HOST_BUILD_DIR)))
+    return `assets.directory "${assets}" leads into ${HOST_BUILD_DIR}, where the build is written: put the assets in a folder of their own`;
+  return undefined;
+}
 
 /** Why the staged project cannot hold this assets folder next to its own files, or undefined when it can. */
 export function stagedNameClash(assets: string | undefined, wranglerName: string): string | undefined {

@@ -9,6 +9,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { APP_NAME_MAX } from "./wrangler-config";
 import { readAssetRules, walkAssets, type AssetEntry, type AssetManifest } from "./assets";
+import { assetsRefusal } from "./assets-guard";
 import type { SproutboatConfig } from "./config";
 import { MAX_BINDINGS, type CloudBindings, type RecordBinding, type RecordQueueConsumer } from "./cloud-bindings";
 import type { BundleUpload } from "./bundle-deploy";
@@ -114,6 +115,8 @@ export function buildAssetBundle(projectDir: string, assets: NonNullable<Sproutb
   const dir = resolve(projectDir, assets.directory);
   if (!existsSync(dir))
     throw new CloudError(`assets.directory "${assets.directory}" not found; run your site build first`);
+  const refusal = assetsRefusal(projectDir, assets.directory);
+  if (refusal !== undefined) throw new CloudError(refusal);
   const files: Record<string, CloudAssetEntry> = walkAssets(dir);
   const manifest: Omit<AssetManifest, "files"> & { files: Record<string, CloudAssetEntry> } = {
     notFound: assets.not_found_handling ?? "none",

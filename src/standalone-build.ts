@@ -4,7 +4,8 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { chmod, cp, mkdir } from "node:fs/promises";
-import { resolve } from "node:path";
+import { relative, resolve } from "node:path";
+import { servedWith } from "./assets-guard";
 import { readAssetRules, walkAssets } from "./assets";
 import { buildArtifact, emitGenerated, type BuildInput, type BuildOutput } from "./build";
 import { ASSETS_STORE_MIN_DATE } from "./cloud-deploy";
@@ -156,10 +157,16 @@ export async function emitStandalone(
 
 export async function buildStandalone(input: StandaloneBuildInput): Promise<StandaloneBuildResult> {
   assertStandaloneSupported(input);
+  const outPath = input.outPath ?? resolve(input.projectDir, "dist", input.config.name);
+  // The binary carries the assets, so one inside their folder would be served by the next build, and by a Cloud deploy.
+  const assets = input.config.assets?.directory;
+  if (assets !== undefined && servedWith(resolve(input.projectDir, assets), outPath))
+    throw new Error(
+      `build --standalone writes the binary to ${relative(input.projectDir, outPath)}, which is in assets.directory "${assets}": the next build or deploy would serve it with the assets. Put the assets in another folder`,
+    );
   const { release, ...rest } = input;
   const artifact = await buildArtifact({ ...rest, transport: "embedded", lto: release === true });
 
-  const outPath = input.outPath ?? resolve(input.projectDir, "dist", input.config.name);
   await mkdir(resolve(outPath, ".."), { recursive: true });
   await cp(resolve(artifact.artifactDir, "sprout"), outPath);
   await chmod(outPath, 0o755);

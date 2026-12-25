@@ -83,7 +83,16 @@ import {
 } from "./host-output";
 import { consoleLog, setDefaultLog } from "@sproutboat/dev/log";
 import { bundleRecord, gitInfo, KEPT_DIR, releaseRecord, withStamp } from "./host-stamp";
-import { BUNDLE_PATH, projectBlocksBoxBuild, stagedNameClash, stagedWrangler, type StagedWrangler } from "./host-stage";
+import {
+  BUNDLE_PATH,
+  HOST_BUILD_DIR,
+  hostAssetsRefusal,
+  projectBlocksBoxBuild,
+  stagedNameClash,
+  stagedWrangler,
+  type StagedWrangler,
+} from "./host-stage";
+import { servedWith } from "./assets-guard";
 import { openSsh, SshError } from "./host-ssh";
 import {
   ASSETS_ONLY_MAIN,
@@ -899,6 +908,11 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
   if (refusal) fail(refusal);
   const name = project.config.name;
   const outDir = resolve(value("--out") ?? resolve(project.directory, "dist"));
+  const assetsDir = project.config.assets?.directory;
+  if (assetsDir !== undefined && servedWith(resolve(project.directory, assetsDir), outDir))
+    fail(
+      `${value("--out") === undefined ? "the default --out, dist," : `--out ${value("--out")}`} is in assets.directory "${assetsDir}": module.so, build.json and the wrangler file would be served with the assets. Pass --out <dir> outside it, for example --out .sproutboat/sproutd`,
+    );
   let built: SproutdBuild;
   if (kit !== undefined) {
     // x64 keeps the line it always had; arm64 says so.
@@ -2279,6 +2293,12 @@ async function hostCommand(command: "deploy" | "rollback", args: string[]) {
   );
   let transport: Awaited<ReturnType<typeof openSsh>> | undefined;
   try {
+    // Before the box is reached: no file of a build may go out with the assets.
+    if (command === "deploy") {
+      const assets = assetsPathForHost(project.config.assets?.directory);
+      const refusal = assets === undefined ? undefined : hostAssetsRefusal(project.directory, assets);
+      if (refusal !== undefined) throw new HostError(refusal);
+    }
     transport = await openSsh(parsed.host);
     const box = sshBox(transport);
     const interrupted = async () => {
@@ -2322,6 +2342,7 @@ async function runHost(
     return done.exitCode;
   }
   const assets = assetsPathForHost(project.config.assets?.directory);
+  const outDir = resolve(project.directory, HOST_BUILD_DIR);
   const outcome = await deployToHost(
     {
       ...base,
@@ -2340,7 +2361,6 @@ async function runHost(
       clock,
       stage: () => stageForBox(parsed.directory, project, assets),
       build: async (kit, stamp, arch, staged) => {
-        const outDir = resolve(project.directory, "dist");
         // The kit compiles what the box would: the staged project, with a copy of the assets beside it.
         if (staged !== undefined && assets !== undefined)
           await cp(resolve(project.directory, assets), resolve(staged.source.buildDir, assets), {
