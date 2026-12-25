@@ -17,6 +17,13 @@ maintained going forward by the `release` skill.
 - In the project the box compiles, the bundle is `worker.js` beside the wrangler file instead of `dist/worker.js`, so the wrangler file a release carries says `"main": "worker.js"`.
 - `deploy --host` refuses an `assets.directory` in `.sproutboat/` (that folder of a release holds the bundle), and one named `worker.js` or like the wrangler file, before anything is built or copied.
 
+### Fixed
+
+- With `assets.directory` set to `dist`, a `deploy --host` that built on your machine wrote `module.so`, `build.json`, `wrangler.jsonc`, `inputs` and `.module-cache.json` into `dist/`, and the box served the first four as static files. The build now goes to `.sproutboat/sproutd-build/`, and `dist/` is left alone. Releases already on the box still carry the files, and a rollback to one serves them again: delete those releases (docs/deploy-host.md says how).
+- Builds, `dev`, Cloud deploys and `deploy --host` stop with an error when the assets folder holds `module.so` or `.module-cache.json`, which an earlier build wrote there. The error lists the build files present; delete them and run the command again.
+- `build --target sproutd` stops when its output folder (`--out`, default `dist`) is in the assets folder, and `build --standalone` when the binary it writes (`dist/<name>`) is. Pass an `--out` outside the assets folder, or move the assets.
+- An `assets.directory` that holds the project's `.sproutboat/` (such as `"."`) is refused: it would upload the builds and the local data of `sproutboat dev`. `deploy --host` refused `"."` already.
+
 ## [0.80.0] - 2026-12-25
 
 The CLI stops at a redirect from the endpoint instead of following it, `build --standalone` reuses the compiled runtime between builds, and a first build with a build tool missing ends in an error. `@sproutboat/dev` is 0.2.0.
