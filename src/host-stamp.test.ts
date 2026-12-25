@@ -6,6 +6,7 @@ import type { UploadSource } from "./host-box";
 import { deployToHost, rollbackOnHost, type HostDeployInput } from "./host-deploy";
 import { FakeBox, fakeClock, type FakeBuild } from "./host-fake";
 import { createHostIo, type Verbosity } from "./host-output";
+import { HOST_BUILD_DIR } from "./host-stage";
 import {
   ageText,
   bundleRecord,
@@ -152,6 +153,10 @@ describe("the commit of a project folder", () => {
     expect(clean).toEqual({ commit: git(repo, "rev-parse", "--short", "HEAD"), sha, dirty: false });
     mkdirSync(join(app, "dist"));
     writeFileSync(join(app, "dist", "module.so"), "built");
+    expect((await gitInfo(app))?.dirty).toBe(false);
+    // The local build of deploy --host writes here, in a project that may not ignore .sproutboat/.
+    mkdirSync(join(app, HOST_BUILD_DIR), { recursive: true });
+    writeFileSync(join(app, HOST_BUILD_DIR, "module.so"), "built");
     expect((await gitInfo(app))?.dirty).toBe(false);
     writeFileSync(join(repo, "README.md"), "changed outside the project\n");
     expect((await gitInfo(app))?.dirty).toBe(false);

@@ -2,6 +2,7 @@
  * What `deploy --host` records about a release in the `deploy` key of its build.json: the commit, the time, the versions that
  * built it and its kept bundle (sproutd reads the fields it knows and ignores the rest). Pure functions plus the one git question.
  */
+import { HOST_BUILD_DIR } from "./host-stage";
 import { jsonObject, parseJsonValue, type JsonValue } from "./json";
 
 export type GitInfo = {
@@ -125,8 +126,8 @@ export function withStamp(text: string, stamp: DeployStamp): string {
 }
 
 /**
- * The commit the project at `directory` is at, whether anything in that folder is uncommitted (the build's own `dist/` does not
- * count), or undefined when it is not in a git repository or git is not there.
+ * The commit the project at `directory` is at, whether anything in that folder is uncommitted (`dist/` and the folder the
+ * local build writes do not count), or undefined when it is not in a git repository or git is not there.
  */
 export async function gitInfo(directory: string): Promise<GitInfo | undefined> {
   const git = async (...args: string[]): Promise<string | undefined> => {
@@ -146,6 +147,6 @@ export async function gitInfo(directory: string): Promise<GitInfo | undefined> {
   const sha = (await git("rev-parse", "HEAD"))?.trim();
   const commit = (await git("rev-parse", "--short", "HEAD"))?.trim();
   if (sha === undefined || commit === undefined || sha === "" || commit === "") return undefined;
-  const changes = await git("status", "--porcelain", "--", ".", ":(exclude)dist");
+  const changes = await git("status", "--porcelain", "--", ".", ":(exclude)dist", `:(exclude)${HOST_BUILD_DIR}`);
   return { commit, sha, dirty: changes === undefined ? false : changes.trim() !== "" };
 }

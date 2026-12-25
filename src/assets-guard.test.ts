@@ -1,12 +1,24 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assetsRefusal, buildLeftovers, servedWith } from "./assets-guard";
 import { emitGenerated } from "./build";
 import { CloudError } from "./cloud";
 import { buildAssetBundle } from "./cloud-deploy";
+import { createHostIo } from "./host-output";
+import { localHostBuild, type HostCompile } from "./host-local-build";
 import { HOST_BUILD_DIR, hostAssetsRefusal } from "./host-stage";
+import { makeStamp } from "./host-stamp";
 import { buildStandalone } from "./standalone-build";
 
 const MAIN = join(import.meta.dir, "main.ts");
@@ -94,6 +106,35 @@ describe("deploy --host", () => {
       expect(servedWith(join(dir, assets), join(dir, HOST_BUILD_DIR, "module.so"))).toBe(false);
     }
     expect(HOST_BUILD_DIR.startsWith(".sproutboat/")).toBe(true);
+  });
+
+  test("the local build writes module.so, build.json and the wrangler file outside dist/, and the release takes dist/ as it was", async () => {
+    const dir = project("host-local", "dist");
+    // Writes what the kit writes into the --out it is given, as the kit does.
+    const outs: string[] = [];
+    const compile: HostCompile = async (_from, args) => {
+      const out = args[args.indexOf("--out") + 1]!;
+      outs.push(out);
+      mkdirSync(out, { recursive: true });
+      writeFileSync(join(out, "module.so"), "module\n");
+      writeFileSync(join(out, "wrangler.jsonc"), "{}\n");
+      writeFileSync(join(out, "inputs"), "");
+      writeFileSync(join(out, ".module-cache.json"), "{}\n");
+      writeFileSync(
+        join(out, "build.json"),
+        JSON.stringify({ schema: 1, name: "host-local", vars: { env: [], baked: {} } }),
+      );
+    };
+    const io = createHostIo({ verbosity: "quiet", color: false }, { out: () => {}, err: () => {} });
+    const build = localHostBuild({ projectDir: dir, directory: dir, assets: "dist", io, compile });
+    for (const round of [1, 2]) {
+      const source = await build("2026.12.25", makeStamp(undefined, new Date()), "x64", undefined);
+      expect(outs.at(-1), `round ${round}`).toBe(join(dir, HOST_BUILD_DIR));
+      expect(source.buildDir).toBe(join(dir, HOST_BUILD_DIR));
+      expect(source.project).toEqual({ dir, paths: ["dist"] });
+      expect(readdirSync(join(dir, "dist")).sort()).toEqual(["index.html"]);
+      expect(JSON.parse(readFileSync(join(dir, HOST_BUILD_DIR, "build.json"), "utf8")).deploy).toBeDefined();
+    }
   });
 
   test("an assets folder that leads into the build folder through a symlink is refused", () => {
