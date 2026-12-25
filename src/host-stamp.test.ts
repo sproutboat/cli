@@ -8,10 +8,12 @@ import { FakeBox, fakeClock, type FakeBuild } from "./host-fake";
 import { createHostIo, type Verbosity } from "./host-output";
 import {
   ageText,
+  bundleRecord,
   commitText,
   gitInfo,
   makeStamp,
   readStamp,
+  releaseRecord,
   servingText,
   withCommit,
   withStamp,
@@ -24,6 +26,7 @@ const SOURCE: UploadSource = {
   files: ["module.so", "wrangler.jsonc", "build.json"],
   moduleSha: "ab".repeat(32),
 };
+const BUNDLE = bundleRecord({ main: "worker.js", wrangler: "wrangler.jsonc", sha256: "ef".repeat(32) });
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 
@@ -87,6 +90,25 @@ describe("build.json with a stamp", () => {
     expect(readStamp('{"deploy":"x"}')).toBeUndefined();
     expect(readStamp("not json")).toBeUndefined();
     expect(readStamp("")).toBeUndefined();
+  });
+  test("the full record: the stamp, then the CLI, sproutd and ABI, then the bundle; reading it back gives the stamp", () => {
+    const bundle = bundleRecord({ main: "worker.js", wrangler: "wrangler.jsonc", sha256: "ef".repeat(32) });
+    const record = releaseRecord(stamp, { cli: "0.81.0", sproutd: "2026.12.25", abi: "3e9dad53", bundle });
+    expect(bundle).toEqual({
+      format: 1,
+      dir: ".sproutboat/bundle",
+      main: "worker.js",
+      wrangler: "wrangler.jsonc",
+      sha256: "ef".repeat(32),
+    });
+    const stamped = JSON.parse(withStamp(built, record));
+    expect(Object.keys(stamped.deploy)).toEqual(["at", "commit", "sha", "dirty", "cli", "sproutd", "abi", "bundle"]);
+    expect(stamped.deploy.bundle).toEqual(bundle);
+    expect(readStamp(withStamp(built, record))).toEqual(stamp);
+  });
+  test("an assets-only release has a null bundle, and a version it could not read is left out", () => {
+    const record = releaseRecord(stamp, { cli: "0.81.0", bundle: null });
+    expect(record).toEqual({ ...stamp, cli: "0.81.0", bundle: null });
   });
   test("a stamp with no git fields reads back with none", () => {
     expect(readStamp(withStamp(built, makeStamp(undefined, new Date("2026-12-14T11:48:00Z"))))).toEqual({
@@ -175,9 +197,19 @@ function harness(options: { verbosity?: Verbosity } = {}) {
         box,
         io,
         clock,
-        build: async (_kit, stamp) => ({ ...SOURCE, stamp }),
+        // As main.ts does: the kit that compiled it and the staged bundle go in beside the stamp.
+        build: async (_kit, stamp, _arch, staged) => ({
+          ...SOURCE,
+          stamp: releaseRecord(stamp, {
+            cli: "0.0.0-test",
+            sproutd: "2026.12.20",
+            abi: "a1",
+            bundle: staged?.bundle ?? null,
+          }),
+        }),
         stage: async () => ({
-          source: { buildDir: "/tmp/stage", files: ["wrangler.jsonc", "dist"] },
+          source: { buildDir: "/tmp/stage", files: ["wrangler.jsonc", "worker.js", ".sproutboat/bundle"] },
+          bundle: BUNDLE,
           dispose: async () => undefined,
         }),
       },
@@ -207,6 +239,10 @@ describe("a deploy records and prints the commit", () => {
       commit: "b4c5d6e",
       sha: CLEAN.sha,
       dirty: false,
+      cli: "0.0.0-test",
+      sproutd: "2026.12.20",
+      abi: "a1",
+      bundle: BUNDLE,
     });
   });
 
@@ -222,7 +258,7 @@ describe("a deploy records and prints the commit", () => {
     const done = await deploy({ build: "local" });
     expect(lines).toContain(`✓ copied           ${done.release}`);
     expect(lines.at(-1)).toBe(`✓ live             ${done.release} · deployed now`);
-    expect(Object.keys(box.stamps.get(done.release!)!)).toEqual(["at"]);
+    expect(Object.keys(box.stamps.get(done.release!)!)).toEqual(["at", "cli", "sproutd", "abi", "bundle"]);
   });
 
   test("a build that takes minutes still ends on 'deployed now': the release was made by this run", async () => {
@@ -239,7 +275,8 @@ describe("a deploy records and prints the commit", () => {
   test("a build on the box is given the stamp to write, and its release line says the commit", async () => {
     const { box, lines, deploy } = harness();
     const done = await deploy({ git: CLEAN });
-    expect(box.compiles[0]?.stamp).toMatchObject({ commit: "b4c5d6e", sha: CLEAN.sha, dirty: false });
+    expect(box.compiles[0]?.stamp).toMatchObject({ commit: "b4c5d6e", sha: CLEAN.sha, dirty: false, bundle: BUNDLE });
+    expect(box.compiles[0]?.bundleSha).toBe(BUNDLE.sha256);
     expect(lines).toContain(`✓ release          ${done.release} · b4c5d6e`);
     expect(lines.at(-1)).toBe(`✓ live             ${done.release} · b4c5d6e · deployed now`);
   });

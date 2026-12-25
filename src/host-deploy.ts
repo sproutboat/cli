@@ -17,7 +17,16 @@ import {
   type UploadSource,
 } from "./host-box";
 import { count, shortReason, type HostIo } from "./host-output";
-import { makeStamp, servingText, withCommit, type DeployStamp, type GitInfo } from "./host-stamp";
+import {
+  makeStamp,
+  releaseRecord,
+  servingText,
+  withCommit,
+  type BundleRecord,
+  type DeployStamp,
+  type GitInfo,
+} from "./host-stamp";
+import { CLI_VERSION } from "./report";
 import { tomlBlocker } from "./host-stage";
 import { arm64Missing, boxArch, KIT_VERSION, type SproutdArch } from "./sproutd-kit";
 
@@ -323,18 +332,21 @@ export type HostDeployInput = {
   required: readonly string[];
 };
 
-/** The project as the box compiles it: the bundled handler and the wrangler file, in a folder `dispose` removes. */
-export type StagedProject = { source: TarSource; dispose(): Promise<void> };
+/**
+ * The project as the box compiles it: the bundled handler, the wrangler file and the copy of both the release keeps, in a folder
+ * `dispose` removes. `bundle` is what the release's build.json says about that copy.
+ */
+export type StagedProject = { source: TarSource; bundle: BundleRecord; dispose(): Promise<void> };
 
 export type HostDeployDeps = {
   box: Box;
   io: HostIo;
   clock: HostClock;
-  /** Compiles the project with the kit (a version or a directory), puts the stamp into its build.json and says what to copy. */
+  /** Compiles the staged project (or, with none, the project) with the kit, records the release in its build.json, says what to copy. */
   /** `arch` is the box's: the module is linked for it (an arm64 box gets the arm64 kit of that version). */
-  build(kit: string, stamp: DeployStamp, arch: SproutdArch): Promise<UploadSource>;
-  /** Bundles the project and writes what the box compiles: needed when the build can run on the box. */
-  stage?(): Promise<StagedProject>;
+  build(kit: string, stamp: DeployStamp, arch: SproutdArch, staged: StagedProject | undefined): Promise<UploadSource>;
+  /** Bundles the project and writes what the box compiles, which a local build compiles too; undefined for an assets-only project. */
+  stage?(): Promise<StagedProject | undefined>;
 };
 
 async function relink(box: Box, name: string, back: string | undefined, io: HostIo): Promise<void> {
@@ -403,7 +415,7 @@ export async function deployToHost(input: HostDeployInput, deps: HostDeployDeps)
     const release = releaseId(clock.now(), state.releases);
     const stamp = makeStamp(input.git, clock.now());
     if (stamp.sha !== undefined) io.detail(`commit    ${stamp.sha}${stamp.dirty ? " (with uncommitted changes)" : ""}`);
-    const source = await buildRelease(deps, {
+    await buildRelease(deps, {
       input,
       info,
       plan,
@@ -412,13 +424,6 @@ export async function deployToHost(input: HostDeployInput, deps: HostDeployDeps)
       kit: input.kit ?? info.version!,
       arch,
     });
-    if (source !== undefined) {
-      io.detail(
-        `copy      releases/${release} (${source.files.join(", ")}${source.project ? `, ${source.project.paths.join(", ")}` : ""})`,
-      );
-      await box.upload(input.name, release, source);
-      io.step("ok", "copied", withCommit(release, stamp));
-    } else io.step("ok", "release", withCommit(release, stamp));
     empty = false;
     if (owner === "write") await box.setOwner(input.name, OWNER);
     const previous = (await box.switchTo(input.name, release)) ?? state.current;
@@ -470,24 +475,38 @@ type BuildContext = {
 };
 
 /**
- * The build, timed, on the box or here. Answers the files to copy for a local build, and nothing when the box built the release
- * in place. A failed one prints its `✗ built` line and the lines that explain it, and ends the run with its exit code.
+ * The build, timed, on the box or here, then the copy of a local build. A failed build prints its `✗ built` line and the lines
+ * that explain it, and ends the run with its exit code. The staged project lives until the copy, which takes the bundle from it.
  */
-async function buildRelease(deps: HostDeployDeps, context: BuildContext): Promise<UploadSource | undefined> {
-  const { io, clock } = deps;
-  const { plan } = context;
-  if (plan.mode === "box" && (await buildOnBox(deps, context))) return undefined;
-  if (plan.why !== undefined) io.step("warn", "build on box", `not possible: ${plan.why}`);
+async function buildRelease(deps: HostDeployDeps, context: BuildContext): Promise<void> {
+  const { box, io, clock } = deps;
+  const { input, plan, release, stamp } = context;
   const started = clock.now().getTime();
+  // One stage for both sides: a build that falls back from the box compiles the same bundle here.
+  const staged = deps.stage === undefined ? undefined : await deps.stage();
   try {
-    const source = await deps.build(context.kit, context.stamp, context.arch);
-    io.step("ok", "built", `locally · ${seconds(started, clock)}`);
-    return source;
-  } catch (error) {
-    if (!(error instanceof BuildFailed)) throw error;
-    io.step("fail", "built", `locally: ${error.head}`);
-    for (const line of error.details) io.why(line);
-    throw new Reported(error.exitCode);
+    if (plan.mode === "box" && (await buildOnBox(deps, context, staged, started))) {
+      io.step("ok", "release", withCommit(release, stamp));
+      return;
+    }
+    if (plan.why !== undefined) io.step("warn", "build on box", `not possible: ${plan.why}`);
+    const local = clock.now().getTime();
+    let source: UploadSource;
+    try {
+      source = await deps.build(context.kit, stamp, context.arch, staged);
+      io.step("ok", "built", `locally · ${seconds(local, clock)}`);
+    } catch (error) {
+      if (!(error instanceof BuildFailed)) throw error;
+      io.step("fail", "built", `locally: ${error.head}`);
+      for (const line of error.details) io.why(line);
+      throw new Reported(error.exitCode);
+    }
+    const more = [...(source.project?.paths ?? []), ...(source.bundle?.paths ?? [])];
+    io.detail(`copy      releases/${release} (${[...source.files, ...more].join(", ")})`);
+    await box.upload(input.name, release, source);
+    io.step("ok", "copied", withCommit(release, stamp));
+  } finally {
+    await staged?.dispose().catch(() => undefined);
   }
 }
 
@@ -495,13 +514,16 @@ async function buildRelease(deps: HostDeployDeps, context: BuildContext): Promis
 const killed = (code: number): boolean => code >= 128;
 
 /** Whether the box built the release; false after a `!` line that says why the build goes on locally. */
-async function buildOnBox(deps: HostDeployDeps, context: BuildContext): Promise<boolean> {
+async function buildOnBox(
+  deps: HostDeployDeps,
+  context: BuildContext,
+  staged: StagedProject | undefined,
+  started: number,
+): Promise<boolean> {
   const { box, io, clock } = deps;
   const { input, info, plan, release } = context;
-  if (deps.stage === undefined) throw new HostError("this build cannot be staged for the box");
+  if (staged === undefined) throw new HostError("this build cannot be staged for the box");
   const forced = input.build === "box";
-  const started = clock.now().getTime();
-  const staged = await deps.stage();
   let result: CompileResult;
   try {
     const dir = await box.stage(input.name, release, staged.source);
@@ -513,16 +535,20 @@ async function buildOnBox(deps: HostDeployDeps, context: BuildContext): Promise<
       dir,
       capMiB: plan.capMiB!,
       assets: staged.source.project?.paths ?? [],
-      stamp: context.stamp,
+      stamp: releaseRecord(context.stamp, { cli: CLI_VERSION, bundle: staged.bundle }),
+      bundleSha: staged.bundle.sha256,
     });
   } finally {
     await box.cleanBuild(input.name).catch(() => undefined);
-    await staged.dispose().catch(() => undefined);
   }
   for (const line of "log" in result ? result.log : []) io.detail(`sproutd   ${line}`);
   if (result.status === "built") {
     io.detail(`module    sha256 ${result.sha}`);
+    io.detail(`bundle    sha256 ${staged.bundle.sha256}`);
     io.step("ok", "built", `on box · ${seconds(started, clock)}`);
+    if (result.record === "failed") io.step("warn", "build.json", "the box could not write the deploy record into it");
+    if (result.record === "partial")
+      io.step("warn", "build.json", "no sproutd version or ABI: the box's kit manifest was not read");
     return true;
   }
   const lines = "log" in result ? result.log.slice(-6) : [];
@@ -538,6 +564,8 @@ async function buildOnBox(deps: HostDeployDeps, context: BuildContext): Promise<
       return stop("the compile wrote no module");
     case "changed":
       return stop("module.so changed while the release was assembled");
+    case "bundle_changed":
+      return stop("the bundle the release keeps is not the one that was sent");
     case "no_scope":
       if (forced) return stop("the box cannot start a memory-capped scope (systemd-run --user --scope)");
       io.step("warn", "build on box", "not possible: no systemd user scope");

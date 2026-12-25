@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync, rmSync } from "node:fs";
 import { isIP } from "node:net";
 import { basename, dirname, relative, resolve } from "node:path";
@@ -82,8 +82,8 @@ import {
   type Verbosity,
 } from "./host-output";
 import { consoleLog, setDefaultLog } from "@sproutboat/dev/log";
-import { gitInfo, withStamp } from "./host-stamp";
-import { BUNDLE_PATH, projectBlocksBoxBuild, stagedWrangler, type StagedWrangler } from "./host-stage";
+import { bundleRecord, gitInfo, KEPT_DIR, releaseRecord, withStamp } from "./host-stamp";
+import { BUNDLE_PATH, projectBlocksBoxBuild, stagedNameClash, stagedWrangler, type StagedWrangler } from "./host-stage";
 import { openSsh, SshError } from "./host-ssh";
 import {
   ASSETS_ONLY_MAIN,
@@ -801,6 +801,10 @@ type BuildSink = {
   callerPrints?: true;
   /** Called once, before the kit or the Zig it compiles with is downloaded: the caller says so, so a long wait does not look stuck. */
   downloading?: () => void;
+  /** The folder is a project deploy --host staged: its bundle was checked when it was made, so it is not bundled again here. */
+  staged?: true;
+  /** Told which kit compiled the module, for the release's build.json. */
+  onKit?: (kit: SproutdKit) => void;
 };
 
 /**
@@ -889,7 +893,8 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
     }
   }
   // Both compile paths run readProject, so the kit sees the same capability rules (#89) and legacy-env scan as a checkout build.
-  const project = await readProject(directory);
+  const project = sink?.staged ? await readProjectConfig(directory) : await readProject(directory);
+  if (kit !== undefined) sink?.onKit?.(kit);
   const refusal = checkWranglerFile(project.configFile, project.dialect, kit !== undefined);
   if (refusal) fail(refusal);
   const name = project.config.name;
@@ -2334,8 +2339,15 @@ async function runHost(
       io: hostIo,
       clock,
       stage: () => stageForBox(parsed.directory, project, assets),
-      build: async (kit, stamp, arch) => {
+      build: async (kit, stamp, arch, staged) => {
         const outDir = resolve(project.directory, "dist");
+        // The kit compiles what the box would: the staged project, with a copy of the assets beside it.
+        if (staged !== undefined && assets !== undefined)
+          await cp(resolve(project.directory, assets), resolve(staged.source.buildDir, assets), {
+            recursive: true,
+            verbatimSymlinks: true,
+          });
+        let used: SproutdKit | undefined;
         // The report of `build --target sproutd` is the detail of --verbose; the status line says it was built. No "run it" line: a
         // deploy is not run by hand.
         // The kit or its Zig is fetched on a first build, minutes of silence: one status line says so (once), the sizes stay in --verbose.
@@ -2344,10 +2356,15 @@ async function runHost(
           { verbosity: "verbose", color: false },
           { out: (line) => hostIo.detail(line), err: (line) => hostIo.detail(line) },
         );
-        await buildSproutd(parsed.directory, ["--kit", kit, "--arch", arch, "--out", outDir], {
+        const from = staged === undefined ? parsed.directory : staged.source.buildDir;
+        await buildSproutd(from, ["--kit", kit, "--arch", arch, "--out", outDir], {
           io: sinkIo,
           runIt: false,
           callerPrints: true,
+          staged: staged === undefined ? undefined : true,
+          onKit: (resolved) => {
+            used = resolved;
+          },
           downloading: () => {
             if (said) return;
             said = true;
@@ -2359,15 +2376,23 @@ async function runHost(
         const written = "wrangler.jsonc";
         if (!existsSync(resolve(outDir, written))) fail(`the build did not write ${written} into ${outDir}`);
         const built = await readKitBuild(outDir);
-        // The release's build.json says which commit it was and when it was deployed; sproutd reads the keys it knows and ignores this one.
+        // The release's build.json says which commit it was, when, what built it and what it keeps; sproutd ignores the key.
+        const record = releaseRecord(stamp, {
+          cli: CLI_VERSION,
+          sproutd: used?.manifest.version,
+          abi: used?.manifest.abi,
+          bundle: staged?.bundle ?? null,
+        });
         const buildJson = resolve(outDir, "build.json");
-        await writeFile(buildJson, withStamp(await readFile(buildJson, "utf8"), stamp));
+        await writeFile(buildJson, withStamp(await readFile(buildJson, "utf8"), record));
         return {
           buildDir: outDir,
           files: ["module.so", written, "build.json"],
           moduleSha: built.moduleSha,
-          stamp,
+          bundleSha: staged?.bundle.sha256,
+          stamp: record,
           project: assets === undefined ? undefined : { dir: project.directory, paths: [assets] },
+          bundle: staged === undefined ? undefined : { dir: staged.source.buildDir, paths: [KEPT_DIR] },
         };
       },
     },
@@ -2375,15 +2400,20 @@ async function runHost(
   return outcome.exitCode;
 }
 
-/** The project as the box compiles it: the bundle (capability rules and legacy-env scan as in a local build) and the wrangler file. */
+/**
+ * The project as the box compiles it: the bundle (capability rules and legacy-env scan as in a local build), the wrangler file,
+ * and the copy of both that the release keeps in .sproutboat/bundle/. An assets-only project has no bundle, so no stage.
+ */
 async function stageForBox(
   directory: string | undefined,
   project: Awaited<ReturnType<typeof readProjectConfig>>,
   assets: string | undefined,
-): Promise<StagedProject> {
+): Promise<StagedProject | undefined> {
+  if (project.config.main === ASSETS_ONLY_MAIN) return undefined;
   const built = await readProject(directory);
   const root = await mkdtemp(resolve(tmpdir(), "sproutboat-box-"));
   let staged: StagedWrangler;
+  const code = Buffer.from(built.bundle.code);
   try {
     const wrangler = await readFile(resolve(project.directory, project.configFile), "utf8");
     try {
@@ -2391,9 +2421,13 @@ async function stageForBox(
     } catch (error) {
       throw new HostError(error instanceof Error ? error.message : String(error));
     }
-    await mkdir(resolve(root, dirname(BUNDLE_PATH)), { recursive: true });
-    await writeFile(resolve(root, BUNDLE_PATH), built.bundle.code);
-    await writeFile(resolve(root, staged.name), staged.text);
+    const clash = stagedNameClash(assets, staged.name);
+    if (clash !== undefined) throw new HostError(clash);
+    for (const dir of [root, resolve(root, KEPT_DIR)]) {
+      await mkdir(dir, { recursive: true });
+      await writeFile(resolve(dir, BUNDLE_PATH), code);
+      await writeFile(resolve(dir, staged.name), staged.text);
+    }
   } catch (error) {
     await rm(root, { recursive: true, force: true });
     throw error;
@@ -2401,9 +2435,14 @@ async function stageForBox(
   return {
     source: {
       buildDir: root,
-      files: [staged.name, dirname(BUNDLE_PATH)],
+      files: [staged.name, BUNDLE_PATH, KEPT_DIR],
       project: assets === undefined ? undefined : { dir: project.directory, paths: [assets] },
     },
+    bundle: bundleRecord({
+      main: BUNDLE_PATH,
+      wrangler: staged.name,
+      sha256: new Bun.CryptoHasher("sha256").update(code).digest("hex"),
+    }),
     dispose: () => rm(root, { recursive: true, force: true }),
   };
 }

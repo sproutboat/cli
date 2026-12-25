@@ -4,6 +4,7 @@ import { arch, platform, tmpdir } from "node:os";
 import { join } from "node:path";
 import { assetsPathForHost, hasHostFlag, hostOnlyFlag, parseHostArgs } from "./host-cli";
 import { FAKE_SSH, PROBE_OUTPUT } from "./host-fake";
+import { CLI_VERSION } from "./report";
 
 const none = {};
 
@@ -144,6 +145,15 @@ describe("the flags of deploy --host and rollback --host", () => {
     expect(assetsPathForHost("static/site")).toBe("static/site");
     expect(() => assetsPathForHost("../shared")).toThrow("outside the project folder");
     expect(() => assetsPathForHost("/srv/assets")).toThrow("outside the project folder");
+  });
+
+  test("assets cannot be the project root or sit in .sproutboat/, the folder of a release that keeps its bundle", () => {
+    expect(() => assetsPathForHost(".")).toThrow("outside the project folder");
+    expect(() => assetsPathForHost("./")).toThrow("outside the project folder");
+    expect(() => assetsPathForHost(".sproutboat")).toThrow("is in .sproutboat/");
+    expect(() => assetsPathForHost("./.sproutboat/bundle/")).toThrow("is in .sproutboat/");
+    expect(assetsPathForHost(".output/public")).toBe(".output/public");
+    expect(assetsPathForHost("public/.sproutboat")).toBe("public/.sproutboat");
   });
 });
 
@@ -396,6 +406,66 @@ describe("the commands, as a user runs them", () => {
     expect(loud.stdout).toContain("sproutd (kit 2026.12.22)");
     expect(loud.stdout).toContain("… first build      downloading the toolchain");
     expect(loud.stdout).toContain("the first compile downloads about 455 MB of Zig");
+  }, 30_000);
+
+  test("a local build compiles the staged project and uploads its bundle, with the record in build.json", async () => {
+    const kit = join(root, "writing-kit");
+    mkdirSync(join(kit, "generation"), { recursive: true });
+    // Writes what the kit writes, and keeps the wrangler file it was given, to show which project it compiled.
+    const compile = [
+      'const fs = require("fs"); const path = require("path");',
+      "const at = (name) => process.argv[process.argv.indexOf(name) + 1];",
+      'const wrangler = at("--wrangler"); const out = at("--out");',
+      "fs.mkdirSync(out, { recursive: true });",
+      'fs.writeFileSync(path.join(out, "module.so"), "module");',
+      'fs.writeFileSync(path.join(out, "wrangler.jsonc"), fs.readFileSync(wrangler));',
+      'fs.writeFileSync(path.join(out, "build.json"), JSON.stringify({ schema: 1, name: "shop", bindings: { kv: [], d1: [], r2: [], queues: [], durableObjects: [], services: [], secrets: ["API_KEY"], crons: [] }, vars: { env: [], baked: {} } }));',
+      `fs.writeFileSync(${JSON.stringify(join(root, "kit-saw.json"))}, JSON.stringify({ wrangler, text: fs.readFileSync(wrangler, "utf8"), files: fs.readdirSync(path.dirname(wrangler)) }));`,
+    ].join("\n");
+    writeFileSync(join(kit, "compile"), compile);
+    writeFileSync(join(kit, "generation", "manifest.json"), JSON.stringify({ bunVersion: Bun.version }));
+    writeFileSync(join(kit, "manifest.json"), JSON.stringify({ version: "2026.12.22", abi: "ab".repeat(32) }));
+    const saved = join(root, "upload.tar");
+    answers([
+      { match: "sproutd.service", stdout: PROBE_OUTPUT },
+      { match: 'echo "exists=1"', stdout: "exists=0\nreleases=\nother=0\nsecrets=API_KEY,\n" },
+      { match: "flock -n 9", hold: true, stdout: "HELD\n" },
+      { match: "tar -xf -", saveStdin: saved, code: 65, stderr: "stop here\n" },
+    ]);
+    const run = await cli(["deploy", "--host", "me@box", "--kit", kit, "--build", "local"], {
+      SPROUTD_ZIG: "/opt/zig/zig",
+    });
+    expect(run.stderr).toContain("stop here");
+    const saw = JSON.parse(readFileSync(join(root, "kit-saw.json"), "utf8"));
+    expect(saw.wrangler.startsWith(project)).toBe(false);
+    expect(JSON.parse(saw.text).main).toBe("worker.js");
+    expect(saw.files.sort()).toEqual([".sproutboat", "worker.js", "wrangler.jsonc"]);
+    const names = Bun.spawnSync(["tar", "-tf", saved]).stdout.toString().split("\n").filter(Boolean);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "module.so",
+        "build.json",
+        ".sproutboat/bundle/worker.js",
+        ".sproutboat/bundle/wrangler.jsonc",
+      ]),
+    );
+    const out = join(root, "unpacked");
+    mkdirSync(out, { recursive: true });
+    Bun.spawnSync(["tar", "-xf", saved, "-C", out]);
+    const kept = readFileSync(join(out, ".sproutboat", "bundle", "worker.js"));
+    const sha = new Bun.CryptoHasher("sha256").update(kept).digest("hex");
+    expect(JSON.parse(readFileSync(join(out, ".sproutboat", "bundle", "wrangler.jsonc"), "utf8")).main).toBe(
+      "worker.js",
+    );
+    const deploy = JSON.parse(readFileSync(join(out, "build.json"), "utf8")).deploy;
+    expect(deploy).toMatchObject({
+      sproutd: "2026.12.22",
+      abi: "ab".repeat(32),
+      bundle: { format: 1, dir: ".sproutboat/bundle", main: "worker.js", wrangler: "wrangler.jsonc", sha256: sha },
+    });
+    expect(deploy.cli).toBe(CLI_VERSION);
+    const upload = sshCalls().find((call) => call.includes("tar -xf -"))!;
+    expect(upload).toContain(`'${sha}'`);
   }, 30_000);
 
   test("an arm64 box builds locally for arm64: an x86-64 kit directory is refused and nothing is copied", async () => {

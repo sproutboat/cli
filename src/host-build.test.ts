@@ -14,7 +14,16 @@ import {
 } from "./host-deploy";
 import { FakeBox, GOOD_INFO, fakeClock } from "./host-fake";
 import { createHostIo, type Verbosity } from "./host-output";
-import { projectBlocksBoxBuild, stagedWrangler, tomlBlocker, tomlToJsonc, withBundledMain } from "./host-stage";
+import {
+  projectBlocksBoxBuild,
+  stagedNameClash,
+  stagedWrangler,
+  tomlBlocker,
+  tomlToJsonc,
+  withBundledMain,
+} from "./host-stage";
+import { bundleRecord } from "./host-stamp";
+import { CLI_VERSION } from "./report";
 
 const LOCAL: UploadSource = {
   buildDir: "/tmp/dist",
@@ -23,8 +32,9 @@ const LOCAL: UploadSource = {
 };
 const STAGED: TarSource = {
   buildDir: "/tmp/stage",
-  files: ["wrangler.jsonc", "dist"],
+  files: ["wrangler.jsonc", "worker.js", ".sproutboat/bundle"],
 };
+const BUNDLE = bundleRecord({ main: "worker.js", wrangler: "wrangler.jsonc", sha256: "ef".repeat(32) });
 
 describe("where the build runs", () => {
   test("the box, when it has the compiler, systemd-run and the memory; the cap leaves room for the daemon", () => {
@@ -82,20 +92,27 @@ describe("where the build runs", () => {
     expect(projectBlocksBoxBuild({ assetsOnly: false, assets: "dist/static" })).toBe("assets folder is dist/");
     expect(projectBlocksBoxBuild({ assetsOnly: false, assets: "public" })).toBeUndefined();
   });
+
+  test("an assets folder named like a file of the staged project is refused, other names are not", () => {
+    expect(stagedNameClash("worker.js", "wrangler.jsonc")).toContain("(worker.js)");
+    expect(stagedNameClash("wrangler.json/x", "wrangler.json")).toContain("(wrangler.json)");
+    expect(stagedNameClash("dist", "wrangler.jsonc")).toBeUndefined();
+    expect(stagedNameClash(undefined, "wrangler.jsonc")).toBeUndefined();
+  });
 });
 
 describe("the wrangler file the box compiles", () => {
   test("main points at the bundle, and the comments and the other keys stay as they are", () => {
     const text = `{\n  // the app\n  "name": "hello",\n  "main": "src/index.ts",\n  "compatibility_date": "2026-11-22",\n}\n`;
     expect(withBundledMain(text)).toBe(
-      `{\n  // the app\n  "name": "hello",\n  "main": "dist/worker.js",\n  "compatibility_date": "2026-11-22",\n}\n`,
+      `{\n  // the app\n  "name": "hello",\n  "main": "worker.js",\n  "compatibility_date": "2026-11-22",\n}\n`,
     );
   });
 
   test("a file without main gets one", () => {
     expect(JSON.parse(withBundledMain('{"name":"hello"}'))).toEqual({
       name: "hello",
-      main: "dist/worker.js",
+      main: "worker.js",
     });
   });
 });
@@ -124,7 +141,7 @@ describe("a wrangler.toml project", () => {
     expect(staged.name).toBe("wrangler.jsonc");
     expect(JSON.parse(staged.text)).toEqual({
       name: "tomlhello",
-      main: "dist/worker.js",
+      main: "worker.js",
       compatibility_date: "2026-11-22",
       vars: { GREETING: "hello from toml" },
       kv_namespaces: [{ binding: "KV", id: "kv_07eda0cba339cb78383f6b8d" }],
@@ -151,7 +168,7 @@ describe("a wrangler.toml project", () => {
   });
 
   test("a project without main gets one, and the JSON projects keep their name and comments", () => {
-    expect(JSON.parse(tomlToJsonc('name = "x"\n', "wrangler.toml"))).toEqual({ name: "x", main: "dist/worker.js" });
+    expect(JSON.parse(tomlToJsonc('name = "x"\n', "wrangler.toml"))).toEqual({ name: "x", main: "worker.js" });
     const jsonc = '{\n  // note\n  "name": "x",\n  "main": "src/a.ts"\n}\n';
     expect(stagedWrangler("wrangler.jsonc", jsonc)).toEqual({ name: "wrangler.jsonc", text: withBundledMain(jsonc) });
     expect(stagedWrangler("wrangler.json", jsonc).name).toBe("wrangler.json");
@@ -179,7 +196,7 @@ describe("a wrangler.toml project", () => {
   });
 });
 
-function setup(options: { verbosity?: Verbosity; info?: Partial<typeof GOOD_INFO> } = {}) {
+function setup(options: { verbosity?: Verbosity; info?: Partial<typeof GOOD_INFO>; noStage?: true } = {}) {
   const box = new FakeBox();
   box.info = { ...GOOD_INFO, ...options.info };
   const clock = fakeClock();
@@ -206,17 +223,19 @@ function setup(options: { verbosity?: Verbosity; info?: Partial<typeof GOOD_INFO
         box,
         io,
         clock,
-        build: async (kit) => {
-          events.push(`build ${kit}`);
+        build: async (kit, _stamp, _arch, staged) => {
+          events.push(`build ${kit}${staged === undefined ? " (no stage)" : ""}`);
           return LOCAL;
         },
-        stage: async (): Promise<StagedProject> => {
+        stage: async (): Promise<StagedProject | undefined> => {
+          if (options.noStage) return undefined;
           events.push("stage");
           return {
             source: {
               ...STAGED,
               project: assets === undefined ? undefined : { dir: "/p", paths: [assets] },
             },
+            bundle: BUNDLE,
             dispose: async () => void events.push("dispose"),
           };
         },
@@ -246,7 +265,7 @@ describe("a toml project on a box", () => {
     expect(events).toEqual(["stage", "dispose"]);
     const local = setup({ info: { version: "2026.12.10.2" } });
     await expect(local.deploy({ toml: true, kit: "2026.12.14" })).resolves.toMatchObject({ status: "deployed" });
-    expect(local.events).toEqual(["build 2026.12.14"]);
+    expect(local.events).toEqual(["stage", "build 2026.12.14", "dispose"]);
     const old = setup();
     await expect(old.deploy({ toml: true, kit: "2026.12.10.2" })).rejects.toThrow("cannot read wrangler.toml");
   });
@@ -359,6 +378,35 @@ describe("a deploy that builds on the box", () => {
     expect(lines).toContain("✗ health check     3/3 requests failed");
   });
 
+  test("the box is given the release record (CLI version and bundle) and the bundle's sha256 to check", async () => {
+    const { box, lines, deploy } = setup({ verbosity: "verbose" });
+    await deploy({});
+    expect(box.compiles[0]?.stamp).toMatchObject({ cli: CLI_VERSION, bundle: BUNDLE });
+    expect(box.compiles[0]?.bundleSha).toBe(BUNDLE.sha256);
+    expect(lines).toContain(`bundle    sha256 ${BUNDLE.sha256}`);
+  });
+
+  test("a kept bundle that does not match is an error with no fallback", async () => {
+    const { box, lines, events, deploy } = setup();
+    box.nextCompile = { status: "bundle_changed", log: [] };
+    await expect(deploy()).rejects.toHaveProperty("exitCode", 1);
+    expect(lines.at(-1)).toBe("✗ built            on box: the bundle the release keeps is not the one that was sent");
+    expect(events).toEqual(["stage", "dispose"]);
+  });
+
+  test("a build.json the box could not complete is a warning; the release still goes live", async () => {
+    for (const [record, why] of [
+      ["partial", "no sproutd version or ABI: the box's kit manifest was not read"],
+      ["failed", "the box could not write the deploy record into it"],
+    ] as const) {
+      const { box, lines, deploy } = setup();
+      box.nextCompile = { status: "built", sha: "cd".repeat(32), log: [], record };
+      const outcome = await deploy();
+      expect(outcome.exitCode).toBe(0);
+      expect(lines[2]).toBe(`! build.json       ${why}`);
+    }
+  });
+
   test("--dry-run builds nothing, on the box or here", async () => {
     const { box, events, deploy } = setup({ verbosity: "verbose" });
     await deploy({ dryRun: true });
@@ -381,7 +429,7 @@ describe("a deploy that falls back to a local build", () => {
       "✓ health check     5/5 requests ok",
       `✓ live             ${outcome.release} · deployed now`,
     ]);
-    expect(events).toEqual(["build 2026.12.20"]);
+    expect(events).toEqual(["stage", "build 2026.12.20", "dispose"]);
     expect(box.calls).not.toContain("stage");
   });
 
@@ -401,7 +449,7 @@ describe("a deploy that falls back to a local build", () => {
         `! build on box     killed (exit ${code}), probably out of memory`,
         "✓ built            locally · 0.0 s",
       ]);
-      expect(events).toEqual(["stage", "dispose", "build 2026.12.20"]);
+      expect(events).toEqual(["stage", "build 2026.12.20", "dispose"]);
       expect(box.calls.indexOf("cleanBuild")).toBeLessThan(box.calls.indexOf("upload"));
     }
   });
@@ -418,6 +466,13 @@ describe("a deploy that falls back to a local build", () => {
     const { lines, deploy } = setup();
     await deploy({ localOnly: "assets-only project" });
     expect(lines[1]).toBe(`${WARN}assets-only project`);
+  });
+
+  test("a project with no stage (assets-only) is built here from the project, with no bundle", async () => {
+    const { box, events, deploy } = setup({ noStage: true });
+    await deploy({ localOnly: "assets-only project" });
+    expect(events).toEqual(["build 2026.12.20 (no stage)"]);
+    expect(box.calls).not.toContain("stage");
   });
 
   test("-q leaves the warning out and keeps the last line", async () => {
@@ -466,7 +521,7 @@ describe("--build forces a side", () => {
   test("--build local builds here on a box that could compile, with no warning", async () => {
     const { box, lines, events, deploy } = setup();
     await deploy({ build: "local" });
-    expect(events).toEqual(["build 2026.12.20"]);
+    expect(events).toEqual(["stage", "build 2026.12.20", "dispose"]);
     expect(lines[1]).toBe("✓ built            locally · 0.0 s");
     expect(box.calls).not.toContain("stage");
   });
@@ -474,7 +529,7 @@ describe("--build forces a side", () => {
   test("--kit builds here with that kit", async () => {
     const { events, deploy } = setup();
     await deploy({ kit: "2026.12.10" });
-    expect(events).toEqual(["build 2026.12.10"]);
+    expect(events).toEqual(["stage", "build 2026.12.10", "dispose"]);
   });
 
   test("--build box on a serve-only box stops before anything is staged, locked or built", async () => {

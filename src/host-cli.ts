@@ -149,5 +149,9 @@ export function assetsPathForHost(directory: string | undefined): string | undef
     throw new HostError(
       `assets.directory "${directory}" is outside the project folder: for --host it must be a folder inside the project, because the release carries it at the same relative path`,
     );
+  if (clean.split("/")[0] === ".sproutboat")
+    throw new HostError(
+      `assets.directory "${directory}" is in .sproutboat/: for --host that folder of a release holds the bundle it was compiled from; put the assets elsewhere`,
+    );
   return clean;
 }

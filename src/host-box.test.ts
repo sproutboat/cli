@@ -341,11 +341,16 @@ describe("the transport over the user's ssh", () => {
     await transport.close();
   });
 
-  test("the upload sends a tar of the build's files and the project's assets, and the module's sha256", async () => {
+  test("the upload sends a tar of the build's files, the project's assets and the kept bundle, and both sha256s", async () => {
     const build = join(dir, "build");
     const project = join(dir, "project");
+    const staged = join(dir, "staged");
     mkdirSync(join(build), { recursive: true });
     mkdirSync(join(project, "public"), { recursive: true });
+    mkdirSync(join(staged, ".sproutboat", "bundle"), { recursive: true });
+    writeFileSync(join(staged, ".sproutboat", "bundle", "worker.js"), "export default {}");
+    writeFileSync(join(staged, ".sproutboat", "bundle", "wrangler.jsonc"), "{}");
+    writeFileSync(join(staged, ".sproutboat", "porffor-units"), "not kept");
     writeFileSync(join(build, "module.so"), "so");
     writeFileSync(join(build, "wrangler.jsonc"), "{}");
     writeFileSync(join(build, "build.json"), "{}");
@@ -362,24 +367,31 @@ describe("the transport over the user's ssh", () => {
       buildDir: build,
       files: ["module.so", "wrangler.jsonc", "build.json"],
       project: { dir: project, paths: ["public"] },
+      bundle: { dir: staged, paths: [".sproutboat/bundle"] },
       moduleSha: "cd".repeat(32),
+      bundleSha: "ef".repeat(32),
     });
     await transport.close();
     const names = Bun.spawnSync(["tar", "-tf", saved]).stdout.toString().split("\n").filter(Boolean);
     expect(names).toContain("module.so");
     expect(names).toContain("public/index.html");
+    expect(names).toContain(".sproutboat/bundle/worker.js");
+    expect(names).toContain(".sproutboat/bundle/wrangler.jsonc");
+    expect(names.some((name) => name.includes("porffor-units"))).toBe(false);
     expect(names.filter((name) => name.startsWith("._"))).toEqual([]);
     const sent = logged().at(-1)!;
     expect(sent.at(-1)).toContain(
-      `'/home/user/.local/share/sproutd/apps' 'hello' '20261213T100000Z' '${"cd".repeat(32)}'`,
+      `'/home/user/.local/share/sproutd/apps' 'hello' '20261213T100000Z' '${"cd".repeat(32)}' '${"ef".repeat(32)}'`,
     );
   });
 
   test("a build on the box: the project goes up as a tar into the build folder, then one script compiles it", async () => {
     const stage = join(dir, "stage");
-    mkdirSync(join(stage, "dist"), { recursive: true });
+    mkdirSync(join(stage, ".sproutboat", "bundle"), { recursive: true });
     writeFileSync(join(stage, "wrangler.jsonc"), "{}");
-    writeFileSync(join(stage, "dist", "worker.js"), "export default {}");
+    writeFileSync(join(stage, "worker.js"), "export default {}");
+    writeFileSync(join(stage, ".sproutboat", "bundle", "wrangler.jsonc"), "{}");
+    writeFileSync(join(stage, ".sproutboat", "bundle", "worker.js"), "export default {}");
     const saved = join(dir, "stage.tar");
     answers([
       { match: "sproutd.service", stdout: PROBE_OUTPUT },
@@ -399,18 +411,27 @@ describe("the transport over the user's ssh", () => {
     await box.probe();
     const where = await box.stage("app", "20261214T100000Z", {
       buildDir: stage,
-      files: ["wrangler.jsonc", "dist"],
+      files: ["wrangler.jsonc", "worker.js", ".sproutboat/bundle"],
     });
     expect(where).toBe("/b/app/ts/app");
     const names = Bun.spawnSync(["tar", "-tf", saved]).stdout.toString().split("\n").filter(Boolean);
-    expect(names).toContain("dist/worker.js");
+    expect(names).toContain("worker.js");
+    expect(names).toContain(".sproutboat/bundle/worker.js");
     const result = await box.compile({
       name: "app",
       release: "20261214T100000Z",
       dir: where,
       capMiB: 2048,
       assets: ["public"],
-      stamp: { at: "2026-12-14T10:00:00.000Z", commit: "b4c5d6e", sha: "b4c5d6e".padEnd(40, "0"), dirty: false },
+      stamp: {
+        at: "2026-12-14T10:00:00.000Z",
+        commit: "b4c5d6e",
+        sha: "b4c5d6e".padEnd(40, "0"),
+        dirty: false,
+        cli: "0.81.0",
+        bundle: null,
+      },
+      bundleSha: "ef".repeat(32),
     });
     expect(result).toEqual({ status: "built", sha: "ab", log: ["done"] });
     await box.cleanBuild("app");
@@ -419,7 +440,7 @@ describe("the transport over the user's ssh", () => {
       .find((line) => line.at(-1)?.includes("--scope"))!
       .at(-1)!;
     expect(compile).toContain(
-      `'/home/user/.local/share/sproutd/apps' 'app' '20261214T100000Z' '/b/app/ts/app' '/home/user/.local/share/sproutd/current/daemon/bin/sproutd' '2048' '/home/user/.local/share/sproutd/builds' '{"at":"2026-12-14T10:00:00.000Z","commit":"b4c5d6e","sha":"b4c5d6e000000000000000000000000000000000","dirty":false}' '/home/user/.local/share/sproutd/current/bun/bun' 'public'`,
+      `'/home/user/.local/share/sproutd/apps' 'app' '20261214T100000Z' '/b/app/ts/app' '/home/user/.local/share/sproutd/current/daemon/bin/sproutd' '2048' '/home/user/.local/share/sproutd/builds' '{"at":"2026-12-14T10:00:00.000Z","commit":"b4c5d6e","sha":"b4c5d6e000000000000000000000000000000000","dirty":false,"cli":"0.81.0","bundle":null}' '/home/user/.local/share/sproutd/current/bun/bun' '/home/user/.local/share/sproutd/current/kit/manifest.json' '${"ef".repeat(32)}' 'public'`,
     );
   });
 

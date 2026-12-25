@@ -21,7 +21,7 @@ import {
   SWITCH,
   UPLOAD,
 } from "./host-scripts";
-import { readStamp, type DeployStamp } from "./host-stamp";
+import { readStamp, type DeployStamp, type ReleaseRecord } from "./host-stamp";
 import type { Transport } from "./host-ssh";
 
 export class HostError extends Error {}
@@ -117,21 +117,26 @@ export type TarSource = {
   files: string[];
   /** Folders taken from the project, at the same relative path (the assets directory). */
   project?: { dir: string; paths: string[] };
+  /** The kept bundle folder (`.sproutboat/bundle`), taken from the staged project at the same relative path. */
+  bundle?: { dir: string; paths: string[] };
 };
 
 export type UploadSource = TarSource & {
   moduleSha: string;
-  /** The stamp the build.json of these files carries (a build here writes it before the copy). */
-  stamp?: DeployStamp;
+  /** The sha256 the kept bundle must have on the box; unset when the release keeps none (an assets-only project). */
+  bundleSha?: string;
+  /** The record the build.json of these files carries (a build here writes it before the copy). */
+  stamp?: ReleaseRecord;
 };
 
 /** What a compile on the box answered: a release in place, or why there is none. `log` is the tail of sproutd's output. */
 export type CompileResult =
-  | { status: "built"; sha: string; log: string[] }
+  | { status: "built"; sha: string; log: string[]; record?: "failed" | "partial" }
   | { status: "busy" }
   | { status: "no_scope"; log: string[] }
   | { status: "no_module"; log: string[] }
   | { status: "changed"; log: string[] }
+  | { status: "bundle_changed"; log: string[] }
   | { status: "failed"; code: number; log: string[] };
 
 export type CompileInput = {
@@ -142,8 +147,10 @@ export type CompileInput = {
   capMiB: number;
   /** Folders of the project that go into the release as they are. */
   assets: string[];
-  /** Goes into the release's build.json, under `deploy`, after the build. */
-  stamp?: DeployStamp;
+  /** Goes into the release's build.json, under `deploy`, after the build; the box adds the sproutd version and ABI of its kit. */
+  stamp?: ReleaseRecord;
+  /** The sha256 of the staged bundle: the copy the release keeps is checked against it. */
+  bundleSha?: string;
 };
 
 export interface Box {
@@ -324,8 +331,11 @@ export function parseCompile(text: string): CompileResult {
   const found = keyValues(text);
   const code = Number(found.get("exit"));
   switch (found.get("build")) {
-    case "ok":
-      return { status: "built", sha: found.get("sha") ?? "", log };
+    case "ok": {
+      const record = found.get("stamp");
+      const built = { status: "built" as const, sha: found.get("sha") ?? "", log };
+      return record === "failed" || record === "partial" ? { ...built, record } : built;
+    }
     case "busy":
       return { status: "busy" };
     case "noscope":
@@ -334,6 +344,8 @@ export function parseCompile(text: string): CompileResult {
       return { status: "no_module", log };
     case "changed":
       return { status: "changed", log };
+    case "bundlechanged":
+      return { status: "bundle_changed", log };
     case "failed":
       return { status: "failed", code: Number.isInteger(code) ? code : 1, log };
     default:
@@ -359,6 +371,7 @@ export type TarStream = (source: TarSource) => {
 export const localTar: TarStream = (source) => {
   const args = ["tar", "-cf", "-", "-C", source.buildDir, ...source.files];
   if (source.project !== undefined) args.push("-C", source.project.dir, ...source.project.paths);
+  if (source.bundle !== undefined) args.push("-C", source.bundle.dir, ...source.bundle.paths);
   const proc = Bun.spawn(args, {
     stdout: "pipe",
     stderr: "pipe",
@@ -406,7 +419,9 @@ export function sshBox(transport: Transport, tar: TarStream = localTar): Box {
     },
     async upload(name, release, source) {
       const sent = tar(source);
-      const run = await transport.run(UPLOAD, [dirs().apps, name, release, source.moduleSha], { stdin: sent.stream });
+      const run = await transport.run(UPLOAD, [dirs().apps, name, release, source.moduleSha, source.bundleSha ?? ""], {
+        stdin: sent.stream,
+      });
       await sent.done();
       if (run.code !== 0) throw new HostError(`the upload failed on the box (exit ${run.code}): ${run.stderr.trim()}`);
     },
@@ -434,6 +449,8 @@ export function sshBox(transport: Transport, tar: TarStream = localTar): Box {
         info.buildRoot,
         input.stamp === undefined ? "" : JSON.stringify(input.stamp),
         info.bin.replace(/\/daemon\/bin\/sproutd$/, "/bun/bun"),
+        info.bin.replace(/\/daemon\/bin\/sproutd$/, "/kit/manifest.json"),
+        input.bundleSha ?? "",
         ...input.assets,
       ];
       const run = await transport.run(BUILD_ON_BOX, args);

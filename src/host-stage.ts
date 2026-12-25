@@ -6,8 +6,19 @@ import { applyEdits, modify } from "jsonc-parser";
 import { jsonObject, type JsonValue } from "./json";
 import { parseWranglerSource } from "./wrangler-config";
 
-/** Where the bundle sits in the staged project, relative to the wrangler file. */
-export const BUNDLE_PATH = "dist/worker.js";
+/**
+ * Where the bundle sits in the staged project, beside the wrangler file. At the root it cannot be inside an assets folder, and
+ * it is not under a dot folder: sproutd's build hash skips `.sproutboat/`, so a bundle there would reuse a stale module.
+ */
+export const BUNDLE_PATH = "worker.js";
+
+/** Why the staged project cannot hold this assets folder next to its own files, or undefined when it can. */
+export function stagedNameClash(assets: string | undefined, wranglerName: string): string | undefined {
+  const top = assets?.split("/")[0];
+  if (top === BUNDLE_PATH || top === wranglerName)
+    return `assets.directory "${assets}" has the name of a file deploy --host puts beside it (${top}): rename the folder`;
+  return undefined;
+}
 
 export function withBundledMain(wranglerText: string): string {
   return applyEdits(

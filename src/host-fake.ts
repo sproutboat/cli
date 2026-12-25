@@ -15,7 +15,7 @@ import {
   type UploadSource,
 } from "./host-box";
 import type { HostClock } from "./host-deploy";
-import type { DeployStamp } from "./host-stamp";
+import type { DeployStamp, ReleaseRecord } from "./host-stamp";
 
 /** `port`: a good build whose own listen port the daemon refused (a warning on the row, the module is deployed). */
 export type FakeBuild = "good" | "broken" | "refused" | "assets" | "services" | "port";
@@ -56,7 +56,7 @@ export class FakeBox implements Box {
   secrets: string[] = [];
   releases = new Map<string, FakeBuild>();
   /** The `deploy` stamp in each release's build.json: what a build put there, or what a test planted. */
-  stamps = new Map<string, DeployStamp>();
+  stamps = new Map<string, DeployStamp | ReleaseRecord>();
   current: string | undefined;
   /** What the next upload will hold, set by the test (the build step). */
   nextBuild: FakeBuild = "good";
