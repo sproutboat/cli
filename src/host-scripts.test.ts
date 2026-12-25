@@ -92,7 +92,10 @@ describe("reading an app folder", () => {
 describe("the release upload", () => {
   const tarOf = (files: Record<string, string>) => {
     const from = mkdtempSync(join(tmpdir(), "sb-tar-"));
-    for (const [name, text] of Object.entries(files)) writeFileSync(join(from, name), text);
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(join(from, name, ".."), { recursive: true });
+      writeFileSync(join(from, name), text);
+    }
     const run = Bun.spawnSync(["tar", "-cf", "-", "-C", from, ...Object.keys(files)], { stdout: "pipe" });
     rmSync(from, { recursive: true, force: true });
     return new Uint8Array(run.stdout);
@@ -114,6 +117,25 @@ describe("the release upload", () => {
     expect(run.stderr).toContain("changed in transit");
     expect(readdirSync(join(apps, "shop", "releases"))).toEqual([]);
   });
+
+  test_(
+    "a kept bundle is checked against its sha256 like the module, and lands owner-only in .sproutboat/bundle",
+    () => {
+      const files = { "module.so": "module", ".sproutboat/bundle/worker.js": "bundle" };
+      const run = sh(UPLOAD, [apps, "shop", R1, sha("module"), sha("bundle")], tarOf(files));
+      expect(run.code).toBe(0);
+      const kept = join(apps, "shop", "releases", R1, ".sproutboat", "bundle", "worker.js");
+      expect(readFileSync(kept, "utf8")).toBe("bundle");
+      expect(lstatSync(kept).mode & 0o077).toBe(0);
+      const changed = sh(UPLOAD, [apps, "shop", R2, sha("module"), sha("other")], tarOf(files));
+      expect(changed.code).toBe(65);
+      expect(changed.stderr).toContain("the bundle changed in transit");
+      const missing = sh(UPLOAD, [apps, "shop", R2, sha("module"), sha("bundle")], tarOf({ "module.so": "module" }));
+      expect(missing.code).toBe(65);
+      expect(missing.stderr).toContain("no .sproutboat/bundle/worker.js");
+      expect(readdirSync(join(apps, "shop", "releases"))).toEqual([R1]);
+    },
+  );
 
   test_("an upload without a module.so, and leftovers of an earlier killed upload", () => {
     mkdirSync(join(apps, "shop", "releases", "20200101T000000Z.tmp"), { recursive: true });
@@ -194,6 +216,8 @@ describe("the small ones", () => {
   test_("removing releases takes only names that are release ids", () => {
     const dir = app();
     mkdirSync(join(dir, "keep"));
+    mkdirSync(join(dir, "releases", R1, ".sproutboat", "bundle"), { recursive: true });
+    writeFileSync(join(dir, "releases", R1, ".sproutboat", "bundle", "worker.js"), "kept");
     sh(REMOVE_RELEASES, [apps, "shop", R1, "../keep", "", "$(touch hacked)"]);
     expect(existsSync(join(dir, "releases", R1))).toBe(false);
     expect(existsSync(join(dir, "releases", R2))).toBe(true);
@@ -283,12 +307,17 @@ describe("a build on the box", () => {
   const OK =
     'out=$4; mkdir -p "$out"; echo module > "$out/module.so"; echo "{}" > "$out/build.json"; echo "sproutd: compiled app in 1 s" >&2';
 
+  const BUNDLE = "export default {}";
+  const BUNDLE_SHA = new Bun.CryptoHasher("sha256").update(BUNDLE).digest("hex");
   const stage = () => {
     const from = mkdtempSync(join(tmpdir(), "sb-stage-"));
-    mkdirSync(join(from, "dist"));
-    writeFileSync(join(from, "wrangler.jsonc"), "{}");
-    writeFileSync(join(from, "dist", "worker.js"), "export default {}");
-    const tar = Bun.spawnSync(["tar", "-cf", "-", "-C", from, "wrangler.jsonc", "dist"], { stdout: "pipe" });
+    mkdirSync(join(from, ".sproutboat", "bundle"), { recursive: true });
+    for (const at of [from, join(from, ".sproutboat", "bundle")]) {
+      writeFileSync(join(at, "wrangler.jsonc"), '{"main":"worker.js"}');
+      writeFileSync(join(at, "worker.js"), BUNDLE);
+    }
+    const files = ["wrangler.jsonc", "worker.js", ".sproutboat/bundle"];
+    const tar = Bun.spawnSync(["tar", "-cf", "-", "-C", from, ...files], { stdout: "pipe" });
     rmSync(from, { recursive: true, force: true });
     const run = sh(STAGE_BUILD, [root, "app", TS], new Uint8Array(tar.stdout));
     expect(run.code).toBe(0);
@@ -296,15 +325,20 @@ describe("a build on the box", () => {
   };
   const build = (dir: string, command: string, ...assets: string[]) => buildWith(dir, command, "", assets);
   /** The stamp is JSON that goes under `deploy` in the release's build.json; the box's bun does it (here, this bun). */
-  const buildWith = (dir: string, command: string, stamp: string, assets: string[], bun = process.execPath) => {
-    const run = Bun.spawnSync(
-      ["sh", "-c", BUILD_ON_BOX, "sh", apps, "app", TS, dir, command, "1024", root, stamp, bun, ...assets],
-      {
-        stdout: "pipe",
-        stderr: "pipe",
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
-      },
-    );
+  const buildWith = (
+    dir: string,
+    command: string,
+    stamp: string,
+    assets: string[],
+    bun = process.execPath,
+    kit = { manifest: "", bundleSha: BUNDLE_SHA },
+  ) => {
+    const args = [apps, "app", TS, dir, command, "1024", root, stamp, bun, kit.manifest, kit.bundleSha];
+    const run = Bun.spawnSync(["sh", "-c", BUILD_ON_BOX, "sh", ...args, ...assets], {
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    });
     return { code: run.exitCode, stdout: run.stdout.toString(), stderr: run.stderr.toString() };
   };
   const releases = () => readdirSync(join(apps, "app", "releases")).sort();
@@ -313,7 +347,7 @@ describe("a build on the box", () => {
     mkdirSync(join(root, "app", "20200101T000000Z"), { recursive: true });
     const dir = stage();
     expect(dir).toBe(join(root, "app", TS, "app"));
-    expect(readdirSync(dir).sort()).toEqual(["dist", "wrangler.jsonc"]);
+    expect(readdirSync(dir).sort()).toEqual([".sproutboat", "worker.js", "wrangler.jsonc"]);
     expect(readdirSync(join(root, "app"))).toEqual([TS]);
     expect(lstatSync(dir).mode & 0o077).toBe(0);
   });
@@ -360,15 +394,66 @@ describe("a build on the box", () => {
         vars: { env: [], baked: {} },
         deploy: JSON.parse(stamp),
       });
-      expect(readdirSync(join(apps, "app", "releases", TS)).sort()).toEqual(["build.json", "module.so"]);
+      expect(readdirSync(join(apps, "app", "releases", TS)).sort()).toEqual([".sproutboat", "build.json", "module.so"]);
     },
   );
+
+  test_(
+    "the release keeps the staged bundle and wrangler file, owner-only, and build.json says which kit built it",
+    () => {
+      scope();
+      const manifest = join(apps, "manifest.json");
+      writeFileSync(manifest, JSON.stringify({ version: "2026.12.25", abi: "3e9dad53", files: {} }));
+      const record = { at: "2026-12-25T12:00:00.000Z", cli: "0.81.0", bundle: { format: 1, sha256: BUNDLE_SHA } };
+      const run = buildWith(stage(), sproutd(OK), JSON.stringify(record), [], process.execPath, {
+        manifest,
+        bundleSha: BUNDLE_SHA,
+      });
+      expect(parseCompile(run.stdout)).toMatchObject({ status: "built" });
+      expect(run.stdout).not.toContain("stamp=");
+      const release = join(apps, "app", "releases", TS);
+      const kept = join(release, ".sproutboat", "bundle");
+      expect(readdirSync(kept).sort()).toEqual(["worker.js", "wrangler.jsonc"]);
+      expect(readFileSync(join(kept, "worker.js"), "utf8")).toBe(BUNDLE);
+      expect(lstatSync(join(kept, "worker.js")).mode & 0o077).toBe(0);
+      expect(lstatSync(kept).mode & 0o077).toBe(0);
+      const written = JSON.parse(readFileSync(join(release, "build.json"), "utf8"));
+      expect(written.deploy).toEqual({
+        at: record.at,
+        cli: "0.81.0",
+        sproutd: "2026.12.25",
+        abi: "3e9dad53",
+        bundle: record.bundle,
+      });
+      expect(Object.keys(written.deploy)).toEqual(["at", "cli", "sproutd", "abi", "bundle"]);
+    },
+  );
+
+  test_("a kit manifest that cannot be read leaves sproutd and abi out, and says so", () => {
+    scope();
+    const record = { at: "2026-12-25T12:00:00.000Z", cli: "0.81.0", bundle: null };
+    const run = buildWith(stage(), sproutd(OK), JSON.stringify(record), [], process.execPath, {
+      manifest: "/nonexistent/manifest.json",
+      bundleSha: "",
+    });
+    expect(parseCompile(run.stdout)).toMatchObject({ status: "built", record: "partial" });
+    const written = JSON.parse(readFileSync(join(apps, "app", "releases", TS, "build.json"), "utf8"));
+    expect(written.deploy).toEqual(record);
+    expect(existsSync(join(apps, "app", "releases", TS, ".sproutboat"))).toBe(false);
+  });
+
+  test_("a kept bundle that is not the one sent is not a release", () => {
+    scope();
+    const run = buildWith(stage(), sproutd(OK), "", [], process.execPath, { manifest: "", bundleSha: "00".repeat(32) });
+    expect(parseCompile(run.stdout)).toMatchObject({ status: "bundle_changed" });
+    expect(releases()).toEqual([]);
+  });
 
   test_("a box that cannot stamp (no bun) still has the release, and says so", () => {
     scope();
     const run = buildWith(stage(), sproutd(OK), '{"at":"2026-12-14T12:48:00.000Z"}', [], "/nonexistent/bun");
     expect(run.stdout).toContain("stamp=failed");
-    expect(parseCompile(run.stdout)).toMatchObject({ status: "built" });
+    expect(parseCompile(run.stdout)).toMatchObject({ status: "built", record: "failed" });
     expect(releases()).toEqual([TS]);
     expect(readFileSync(join(apps, "app", "releases", TS, "build.json"), "utf8")).toBe("{}\n");
   });
@@ -411,11 +496,13 @@ describe("a build on the box", () => {
     expect(parseCompile(build(stage(), sproutd(OK)).stdout)).toEqual({ status: "busy" });
   });
 
-  test_("an asset path that leaves the project is refused before anything runs", () => {
+  test_("an asset path that leaves the project, or is the kept folder, is refused before anything runs", () => {
     scope();
-    const run = build(stage(), sproutd(OK), "../etc");
-    expect(run.code).toBe(64);
-    expect(run.stdout).toBe("");
+    for (const path of ["../etc", ".sproutboat", ".sproutboat/bundle"]) {
+      const run = build(stage(), sproutd(OK), path);
+      expect(run.code).toBe(64);
+      expect(run.stdout).toBe("");
+    }
   });
 
   test_("the leftovers of an earlier killed build are removed, and the clean-up removes the build folder", () => {

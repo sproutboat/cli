@@ -10,6 +10,13 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+### Changed
+
+- `deploy --host` keeps what each release was compiled from: the bundle and the wrangler file the kit compiled, in `.sproutboat/bundle/` at the release root (`worker.js` and `wrangler.jsonc`, or `wrangler.json`), owner-only like the rest of the release. sproutd does not serve dot folders, and a release with the folder is served as before. The release's `build.json` records, under `deploy`, the CLI version (`cli`), the sproutd version and ABI of the kit that compiled it (`sproutd`, `abi`) and the bundle (`bundle`: format 1, its folder, its files and its sha256). The box checks the kept bundle against that sha256, as it checks `module.so`. An assets-only project has no bundle, so its record would say `"bundle": null`; its `--host` build fails with the kit of sproutd 2026.12.25 (`the wrangler file has no main`), as it did before this change. Releases deployed before this have no folder and no new keys; they roll back and are pruned as before. Pruning removes the folder with its release.
+- A local `deploy --host` build (`--build local`, `--kit`, or a box that cannot compile) now compiles the same staged project the box would: the CLI's bundle and the wrangler file with `main` on it, with a copy of the assets beside them. Before, the kit bundled the project's source itself. Both sides now compile one bundle, and a build that falls back from the box compiles the bundle the box was sent.
+- In the project the box compiles, the bundle is `worker.js` beside the wrangler file instead of `dist/worker.js`, so the wrangler file a release carries says `"main": "worker.js"`.
+- `deploy --host` refuses an `assets.directory` in `.sproutboat/` (that folder of a release holds the bundle), and one named `worker.js` or like the wrangler file, before anything is built or copied.
+
 ## [0.80.0] - 2026-12-25
 
 The CLI stops at a redirect from the endpoint instead of following it, `build --standalone` reuses the compiled runtime between builds, and a first build with a build tool missing ends in an error. `@sproutboat/dev` is 0.2.0.

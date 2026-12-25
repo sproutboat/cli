@@ -1,6 +1,6 @@
 /**
- * What `deploy --host` records about a release: the git commit the project was at and when it was deployed, in the `deploy` key of
- * the release's build.json (sproutd reads the fields it knows and ignores the rest). Pure functions plus the one git question.
+ * What `deploy --host` records about a release in the `deploy` key of its build.json: the commit, the time, the versions that
+ * built it and its kept bundle (sproutd reads the fields it knows and ignores the rest). Pure functions plus the one git question.
  */
 import { jsonObject, parseJsonValue, type JsonValue } from "./json";
 
@@ -19,6 +19,44 @@ export type DeployStamp = {
   sha?: string;
   dirty?: boolean;
 };
+
+/** Where a release keeps what it was compiled from, relative to the release root. A dot folder, which sproutd does not serve. */
+export const KEPT_DIR = ".sproutboat/bundle";
+
+/**
+ * 1: one ES module bundled by the CLI's own bundler (src/bundle.ts), Node shims included, with the wrangler file beside it
+ * whose `main` names it. A later bundle that leaves the shims to sproutd gets another number.
+ */
+export const BUNDLE_FORMAT = 1;
+
+/** The `bundle` entry of a release's `deploy` key: the kept folder, the files in it, and the bundle's sha256. */
+export type BundleRecord = { format: number; dir: string; main: string; wrangler: string; sha256: string };
+
+/**
+ * The whole `deploy` key a release gets: the stamp, the CLI that deployed it, the sproutd version and ABI of the kit that
+ * compiled it, and its bundle. `bundle` is null for an assets-only project, which has none.
+ */
+export type ReleaseRecord = DeployStamp & {
+  cli: string;
+  sproutd?: string;
+  abi?: string;
+  bundle: BundleRecord | null;
+};
+
+export function bundleRecord(input: { main: string; wrangler: string; sha256: string }): BundleRecord {
+  return { format: BUNDLE_FORMAT, dir: KEPT_DIR, ...input };
+}
+
+/** The record with its keys in one order: the stamp first, then the versions, then the bundle. */
+export function releaseRecord(
+  stamp: DeployStamp,
+  input: { cli: string; sproutd?: string; abi?: string; bundle: BundleRecord | null },
+): ReleaseRecord {
+  const versions: Pick<ReleaseRecord, "sproutd" | "abi"> = {};
+  if (input.sproutd !== undefined) versions.sproutd = input.sproutd;
+  if (input.abi !== undefined) versions.abi = input.abi;
+  return { ...stamp, cli: input.cli, ...versions, bundle: input.bundle };
+}
 
 export function makeStamp(git: GitInfo | undefined, now: Date): DeployStamp {
   return git === undefined

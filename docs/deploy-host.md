@@ -68,14 +68,14 @@ In this order:
   outside the apps folder, and runs `sproutd build` there with the box's own Bun and kit.
   The compile runs under `systemd-run --user --scope -p MemoryMax=<cap>` and holds a
   box-wide build lock, so two apps never compile at once. It writes `releases/<time>.tmp`,
-  and the CLI copies the assets in, checks `module.so`'s sha256 again and renames the
-  folder to `releases/<time>`. The build folder is removed on every way out.
-- Here: it builds with the sproutd kit of the box's version for the box's architecture
-  (`--kit <dir | version>` picks another), the same build as
-  `sproutboat build --target sproutd --arch <the box's>`, copies
-  `releases/<time>/` (`module.so`, your wrangler file, `build.json`, and the assets
-  folder) to the app's folder over a tar stream, checks the module's sha256 on the box,
-  and renames the release into place.
+  and the CLI copies the kept bundle and the assets in, checks the sha256 of `module.so`
+  and of the bundle again and renames the folder to `releases/<time>`. The build folder
+  is removed on every way out.
+- Here: it compiles the same staged project with the sproutd kit of the box's version for
+  the box's architecture (`--kit <dir | version>` picks another), copies `releases/<time>/`
+  (`module.so`, your wrangler file, `build.json`, the assets folder and the kept bundle) to
+  the app's folder over a tar stream, checks the sha256 of the module and the bundle on the
+  box, and renames the release into place.
 - It switches the `current` link by rename and asks the daemon to reload that one
   app (`POST /reload/<name>` on the operator API).
 - It waits for the verdict. A new version that passes ends with `✓ live`. One that
@@ -103,15 +103,17 @@ exits 1 but leaves the release linked.
 of them in that order, as Wrangler does. A `wrangler.toml` needs sproutd 2026.12.14 or newer on the
 box (its kit is what reads the file); an older box is refused before anything is built or copied.
 
-- On the box: a `wrangler.json` or `wrangler.jsonc` goes there as it is, with `main` pointing at the
-  bundle and the comments kept. A `wrangler.toml` goes as the `wrangler.jsonc` the kit would write for
-  it: the same tables as JSON, `main` on the bundle. A TOML date or time (an unquoted
+- Both sides compile the same staged project: the bundle, `worker.js`, and the wrangler file beside
+  it. A `wrangler.json` or `wrangler.jsonc` goes as it is, with `main` set to `worker.js` and the
+  comments kept. A `wrangler.toml` goes as the `wrangler.jsonc` the kit would write for it: the same
+  tables as JSON, `main` on the bundle. A TOML date or time (an unquoted
   `compatibility_date = 2026-11-22`) cannot become JSON without changing its meaning, so it is refused
   with its key: put it in quotes.
-- Here: the kit writes `wrangler.jsonc` whatever the project's file was, and that is the file the
-  release carries.
-- Either way the release folder holds `wrangler.jsonc`, and the daemon reads that and `module.so`.
-  A string `vars` value is read from it when the daemon starts the app, not compiled in.
+- The kit writes `wrangler.jsonc` whatever the staged file's name was, and that is the file the
+  release carries. The daemon reads that and `module.so`. A string `vars` value is read from it when
+  the daemon starts the app, not compiled in.
+- The release also keeps the staged project itself, in `.sproutboat/bundle/` (see "What a release
+  keeps").
 
 ## Static assets
 
@@ -119,7 +121,8 @@ An app with `assets` in its wrangler file deploys the same way from either build
 inside the project (the release carries it at the same relative path), sproutd serves its files before
 the Worker runs, and `env.ASSETS` reads a copy that the build bakes into the module, so a change to a
 file in the folder is a new module and a new release. A rollback brings the old files back with the old
-module. An assets-only project and an assets folder inside `dist/` are built here (see below).
+module. An assets-only project and an assets folder inside `dist/` are built here (see below). The
+folder cannot be the project root, or be in `.sproutboat/`: that folder of a release holds its bundle.
 
 sproutd serves `assets` only when the service runs with `--experimental`, which also lets in the
 `services` and `analytics_engine_datasets` fields that it serves in part. The unit that
@@ -161,7 +164,9 @@ systemctl --user restart sproutd
 By default the box compiles. The CLI bundles your handler with the same bundler a local
 build uses (so a dependency that reaches for a Node API fails here, as it does anywhere,
 and the box needs no `node_modules` and no registry), and `sproutd build` on the box
-turns the bundle into `module.so`.
+turns the bundle into `module.so`. A build here compiles that same bundle with the kit,
+so both sides compile one thing, and a build that falls back from the box compiles the
+bundle the box was sent.
 
 | | On the box (default) | Here |
 |---|---|---|
@@ -334,9 +339,15 @@ Every release records where it came from, in a `deploy` key that the deploy adds
   "at": "2026-12-14T17:18:04.177Z",
   "commit": "38b1fc3",
   "sha": "38b1fc3bc2a7b5494c4d43c7343171f7ba5caee2",
-  "dirty": false
+  "dirty": false,
+  "cli": "0.81.0",
+  "sproutd": "2026.12.25",
+  "abi": "<the kit's ABI digest>",
+  "bundle": { "format": 1, "dir": ".sproutboat/bundle", "main": "worker.js", "wrangler": "wrangler.jsonc", "sha256": "<sha256 of worker.js>" }
 }
 ```
+
+The last four keys are described in "What a release keeps".
 
 - `commit` and `sha` are the short and full sha of `HEAD` in the project's git repository. `dirty` is true
   when the project folder has uncommitted changes (tracked or untracked, `dist/` left out, files outside
@@ -360,6 +371,40 @@ from that release's `build.json` on the box. The age is `now` under a minute, th
 `1 day ago`, `2 days ago`. A release made before this existed (or by another tool) has no `deploy` key and
 prints only its id. `--verbose` adds the full sha (`commit    <sha>`, with a note when the folder had changes).
 
+## What a release keeps
+
+Each release keeps what it was compiled from, in a dot folder at its root:
+
+```
+releases/<time>/.sproutboat/bundle/
+  worker.js          the bundle the kit compiled
+  wrangler.jsonc     the wrangler file beside it, "main": "worker.js" (wrangler.json if that was the project's)
+```
+
+The folder is the staged project without its assets. The assets are in the release already, at
+their path in the project, so a later compile of this release has everything it needs.
+
+- sproutd does not serve a dot folder from an assets directory, and an `assets.directory` that is the
+  project root or in `.sproutboat/` is refused before anything is built. A release with the folder is
+  served as before: sproutd looks for `module.so` first and does not compile a folder that has one
+  (checked with 2026.12.25).
+- The files are owner-only (0600, folders 0700), as the rest of the release.
+- `build.json` records, under `deploy`:
+  - `cli`: the version of the CLI that deployed the release;
+  - `sproutd` and `abi`: the version and ABI of the kit that compiled it (on the box, read from the
+    kit of the box's install; if it cannot be read, the deploy prints `! build.json` and the two keys
+    are missing);
+  - `bundle`: `format` (1: one ES module from the CLI's bundler, with its Node shims), `dir`, `main`,
+    `wrangler`, and the `sha256` of `worker.js`. The box checks the kept file against it before the
+    release goes into place, as it checks `module.so`.
+- An assets-only project has no bundle, so its record would have `"bundle": null`. Its `--host`
+  build fails with the kit of sproutd 2026.12.25 (`the wrangler file has no main`), as it did before
+  this change.
+- Releases deployed with an earlier CLI have no folder and none of these keys. They roll back as before,
+  and the last 5 releases are kept the same way; a removed release takes its folder with it.
+- `sproutd` does not read the folder yet. It is there so that a later sproutd can compile the release
+  again.
+
 ## Roll back
 
 ```sh
@@ -377,7 +422,7 @@ the exit code is 1.
 
 ```
 ~/.local/share/sproutd/apps/<name>/
-  releases/<time>/     module.so, wrangler.jsonc, build.json, assets
+  releases/<time>/     module.so, wrangler.jsonc, build.json, assets, .sproutboat/bundle/
   current              link to one release, switched by rename
   secrets.env          yours, mode 0600, outside the releases
   .owner               which tool manages the app
