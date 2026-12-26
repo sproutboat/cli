@@ -9,7 +9,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { APP_NAME_MAX } from "./wrangler-config";
 import { readAssetRules, walkAssets, type AssetEntry, type AssetManifest } from "./assets";
-import { assetsRefusal } from "./assets-guard";
+import { assetsRefusal, cloudRulesRefusal } from "./assets-guard";
 import type { SproutboatConfig } from "./config";
 import { MAX_BINDINGS, type CloudBindings, type RecordBinding, type RecordQueueConsumer } from "./cloud-bindings";
 import type { BundleUpload } from "./bundle-deploy";
@@ -124,6 +124,8 @@ export function buildAssetBundle(projectDir: string, assets: NonNullable<Sproutb
     files,
   };
   const rules = readAssetRules(dir);
+  const rulesRefusal = cloudRulesRefusal(rules);
+  if (rulesRefusal !== undefined) throw new CloudError(rulesRefusal);
   if (rules.headers.length) manifest.headers = rules.headers;
   if (rules.redirects.length) manifest.redirects = rules.redirects;
   const blobs = new Map<string, AssetBlob>();

@@ -5,6 +5,7 @@
  */
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { AssetRules } from "./assets";
 
 /** The path with its longest existing part resolved through symlinks, so two spellings of one folder compare equal. */
 function realPath(path: string): string {
@@ -43,6 +44,25 @@ export function buildLeftovers(assets: string): string[] {
   if (!existsSync(join(assets, "module.so")) && !existsSync(join(assets, ".module-cache.json"))) return [];
   return SPROUTD_BUILD_FILES.filter((file) => existsSync(join(assets, file)));
 }
+
+/** Cloudflare documents 1,000 characters for one `_redirects` declaration. */
+const REDIRECT_TARGET_MAX_CHARS = 1000;
+
+/**
+ * The first `_redirects` or `_headers` rule a Sproutboat Cloud deploy does not accept, or undefined. Cloud only:
+ * on your own server the rules stay as they are.
+ */
+export function cloudRulesRefusal({ redirects, headers }: AssetRules): string | undefined {
+  const long = redirects.find((rule) => rule.to.length > REDIRECT_TARGET_MAX_CHARS);
+  if (long !== undefined)
+    return `_redirects: the rule from ${clip(long.from)} has a target of ${long.to.length} characters, and Sproutboat Cloud accepts up to ${REDIRECT_TARGET_MAX_CHARS}. Shorten the target`;
+  const cookie = headers.find((rule) => rule.set.some(([name]) => name.toLowerCase() === "set-cookie"));
+  if (cookie !== undefined)
+    return `_headers: the rule for ${clip(cookie.pattern)} sets Set-Cookie, which Sproutboat Cloud does not accept there; set the cookie from your Worker instead`;
+  return undefined;
+}
+
+const clip = (text: string): string => (text.length > 80 ? `${text.slice(0, 77)}...` : text);
 
 /**
  * Why the assets folder cannot be served as it is, or undefined when it can: it holds the project's .sproutboat/ (builds
