@@ -183,12 +183,15 @@ function fakeBox(overrides: { info?: Partial<BoxInfo>; exists?: boolean } = {}) 
         exists: overrides.exists ?? true,
         currentIsDirectory: false,
         releases: [],
+        releasesOther: [],
+        releasesUnreadable: false,
         foreign: false,
         secrets: [],
       }),
       lock: async () => {
         events.push("lock");
-        return { release: async () => void events.push("release") };
+        const made = { folder: false, releases: false, lock: false };
+        return { made, release: async () => void events.push("release") };
       },
     },
   };

@@ -140,6 +140,8 @@ describe("what the box says about itself", () => {
       currentIsDirectory: false,
       releases: ["20261213T090000Z", "20261213T100000Z"],
       foreign: true,
+      releasesOther: [],
+      releasesUnreadable: false,
       secrets: ["API_KEY", "TOKEN"],
     });
     expect(parseAppState("exists=0")).toMatchObject({
@@ -149,6 +151,18 @@ describe("what the box says about itself", () => {
     });
     expect(parseAppState("exists=1\ncurrent=../../etc\nreleases=../x,20261213T090000Z").current).toBeUndefined();
     expect(parseAppState("exists=1\nreleases=../x,20261213T090000Z").releases).toEqual(["20261213T090000Z"]);
+  });
+
+  test("a current or releases of another shape is kept as found, not dropped", () => {
+    expect(parseAppState("exists=1\ncurrent=releases/v1\nreleases=\nreleases_other=v1,v2,")).toMatchObject({
+      current: undefined,
+      currentOther: "releases/v1",
+      releases: [],
+      releasesOther: ["v1", "v2"],
+    });
+    expect(parseAppState("exists=1\ncurrent_is_file=1").currentOther).toBe("a file");
+    expect(parseAppState("exists=1\nreleases_unreadable=1").releasesUnreadable).toBe(true);
+    expect(parseAppState("exists=1\ncurrent=releases/20261213T100000Z").currentOther).toBeUndefined();
   });
 
   test("the reload row, and an answer that is not one", () => {

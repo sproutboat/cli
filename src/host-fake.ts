@@ -10,6 +10,7 @@ import {
   type BoxInfo,
   type CompileInput,
   type CompileResult,
+  type Made,
   type ReloadRow,
   type TarSource,
   type UploadSource,
@@ -53,6 +54,13 @@ export class FakeBox implements Box {
   owner: string | undefined;
   foreign = false;
   currentIsDirectory = false;
+  currentOther: string | undefined;
+  releasesOther: string[] = [];
+  releasesUnreadable = false;
+  /** What each `abandon` was told the run had made. */
+  abandoned: Made[] = [];
+  /** Runs inside an upload, to play another tool writing to the folder meanwhile. */
+  onUpload: (() => void) | undefined;
   secrets: string[] = [];
   releases = new Map<string, FakeBuild>();
   /** The `deploy` stamp in each release's build.json: what a build put there, or what a test planted. */
@@ -93,8 +101,10 @@ export class FakeBox implements Box {
     this.note("lock");
     this.locks += 1;
     this.openLocks += 1;
+    const made = { folder: !this.exists, releases: this.releases.size === 0, lock: !this.exists };
     this.exists = true;
     return {
+      made,
       release: async () => {
         this.openLocks -= 1;
       },
@@ -108,7 +118,10 @@ export class FakeBox implements Box {
       owner: this.owner,
       current: this.current,
       currentIsDirectory: this.currentIsDirectory,
+      currentOther: this.currentOther,
       releases: [...this.releases.keys()].sort(),
+      releasesOther: this.releasesOther,
+      releasesUnreadable: this.releasesUnreadable,
       foreign: this.foreign,
       secrets: this.secrets,
     };
@@ -116,6 +129,7 @@ export class FakeBox implements Box {
 
   async upload(_name: string, release: string, source: UploadSource) {
     this.note("upload");
+    this.onUpload?.();
     this.uploads.push(source);
     this.releases.set(release, this.nextBuild);
     if (source.stamp !== undefined) this.stamps.set(release, source.stamp);
@@ -255,12 +269,18 @@ export class FakeBox implements Box {
     for (const id of ids) this.releases.delete(id);
   }
 
-  async abandon() {
+  async abandon(_name: string, made: Made) {
     this.calls.push("abandon");
-    this.releases.clear();
-    this.current = undefined;
-    this.exists = this.foreign || this.secrets.length > 0 || (this.owner !== undefined && this.owner !== "cli");
-    if (this.owner === "cli") this.owner = undefined;
+    this.abandoned.push(made);
+    if (made.release !== undefined) {
+      this.releases.delete(made.release);
+      if (this.current === made.release) this.current = undefined;
+    }
+    if (made.owner !== undefined && this.owner === "cli") this.owner = made.owner.previous;
+    const left = this.releases.size > 0 || this.current !== undefined || this.foreign || this.secrets.length > 0;
+    const gone = made.folder && !left && this.owner === undefined;
+    if (gone) this.exists = false;
+    return gone;
   }
 
   async close() {

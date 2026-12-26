@@ -74,6 +74,8 @@ describe("reading an app folder", () => {
       current: R2,
       currentIsDirectory: false,
       releases: [R1, R2],
+      releasesOther: ["not-a-release"],
+      releasesUnreadable: false,
       foreign: false,
       secrets: ["API_KEY", "DB_URL", "TOKEN"],
     });
@@ -86,6 +88,43 @@ describe("reading an app folder", () => {
     const dir = join(apps, "plain");
     mkdirSync(join(dir, "current"), { recursive: true });
     expect(parseAppState(sh(APP_STATE, [apps, "plain"]).stdout).currentIsDirectory).toBe(true);
+  });
+});
+
+describe("reading a current or releases of another shape", () => {
+  const read = (name = "shop") => parseAppState(sh(APP_STATE, [apps, name]).stdout);
+  const relink = (dir: string, to: string) => {
+    rmSync(join(dir, "current"), { force: true });
+    symlinkSync(to, join(dir, "current"));
+  };
+
+  test_("an absolute, ./ or trailing slash current into releases/ reads as the release it names", () => {
+    const dir = app();
+    for (const to of [join(dir, "releases", R1), `./releases/${R1}`, `releases/${R1}/`]) {
+      relink(dir, to);
+      expect(read()).toMatchObject({ current: R1, currentOther: undefined });
+    }
+  });
+
+  test_("other targets, a file, and releases of other names are reported as found", () => {
+    const dir = app();
+    mkdirSync(join(dir, "releases", "v1"));
+    mkdirSync(join(dir, "releases", `${R1}.tmp`));
+    relink(dir, "releases/v1");
+    expect(read()).toMatchObject({ currentOther: "releases/v1", releasesOther: ["v1"], releasesUnreadable: false });
+    relink(dir, apps);
+    expect(read().currentOther).toBe(apps);
+    rmSync(join(dir, "current"));
+    writeFileSync(join(dir, "current"), "v1");
+    expect(read()).toMatchObject({ currentOther: "a file", currentIsDirectory: false });
+  });
+
+  test_("releases that is a file, or cannot be listed, is reported", () => {
+    const file = join(apps, "file");
+    mkdirSync(file);
+    writeFileSync(join(file, "releases"), "");
+    expect(read("file")).toMatchObject({ releasesUnreadable: true, releases: [] });
+    expect(read(app() && "shop").releasesUnreadable).toBe(false);
   });
 });
 
@@ -225,21 +264,64 @@ describe("the small ones", () => {
     expect(existsSync(join(dir, "hacked"))).toBe(false);
   });
 
-  test_("abandoning keeps another tool's owner marker and a folder with secrets in it", () => {
-    const dir = app("alchemy-app");
-    writeFileSync(join(dir, ".owner"), "alchemy:shop/prod/api\n");
-    sh(ABANDON, [apps, "alchemy-app"]);
+  // apps, name, release, folder, releases, lock, wrote the owner, the owner line from before
+  const abandon = (name: string, release: string, flags = "000", wrote = "0", before = "") =>
+    sh(ABANDON, [apps, name, release, flags[0]!, flags[1]!, flags[2]!, wrote, before]).stdout.trim();
+
+  test_("abandoning removes the run's release and leaves every other one, with current where it was", () => {
+    const dir = app("live");
+    mkdirSync(join(dir, "releases", "v1"));
+    mkdirSync(join(dir, "releases", `${R1}.1`));
+    mkdirSync(join(dir, "releases", `${R1}.1.tmp`));
+    expect(abandon("live", `${R1}.1`, "111")).toBe("folder=kept");
+    expect(readdirSync(join(dir, "releases")).sort()).toEqual([R1, R2, "v1"]);
+    expect(readlinkSync(join(dir, "current"))).toBe(`releases/${R2}`);
+  });
+
+  test_("a current that points at the run's release goes with it; an id that is not one removes nothing", () => {
+    const dir = app("mine");
+    abandon("mine", "..", "000");
+    abandon("mine", "", "000");
+    expect(readdirSync(join(dir, "releases")).sort()).toEqual([R1, R2]);
+    abandon("mine", R2);
+    expect(existsSync(join(dir, "current"))).toBe(false);
+    expect(readdirSync(join(dir, "releases"))).toEqual([R1]);
+  });
+
+  test_(
+    "the folder, releases/ and the lock file go only when the run made them, and the folder only when empty",
+    () => {
+      const made = join(apps, "made");
+      mkdirSync(join(made, "releases", R1), { recursive: true });
+      writeFileSync(join(made, ".deploy.lock"), "");
+      expect(abandon("made", R1, "111")).toBe("folder=removed");
+      expect(existsSync(made)).toBe(false);
+      const before = join(apps, "before");
+      mkdirSync(join(before, "releases"), { recursive: true });
+      writeFileSync(join(before, ".deploy.lock"), "");
+      expect(abandon("before", R1)).toBe("folder=kept");
+      expect(readdirSync(before).sort()).toEqual([".deploy.lock", "releases"]);
+      const secrets = join(apps, "secrets");
+      mkdirSync(secrets);
+      writeFileSync(join(secrets, "secrets.env"), "A=1\n");
+      writeFileSync(join(secrets, ".deploy.lock"), "");
+      expect(abandon("secrets", "", "111")).toBe("folder=kept");
+      expect(readdirSync(secrets)).toEqual(["secrets.env"]);
+    },
+  );
+
+  test_("an owner line stays unless the run wrote one, and then the earlier line comes back", () => {
+    const dir = app("owned");
+    writeFileSync(join(dir, ".owner"), "cli\n");
+    abandon("owned", R1);
+    expect(readFileSync(join(dir, ".owner"), "utf8")).toBe("cli\n");
+    abandon("owned", "", "000", "1", "alchemy:shop/prod/api");
     expect(readFileSync(join(dir, ".owner"), "utf8")).toBe("alchemy:shop/prod/api\n");
-    const mine = app("mine");
-    writeFileSync(join(mine, ".owner"), "cli\n");
-    writeFileSync(join(mine, "secrets.env"), "A=1\n");
-    sh(ABANDON, [apps, "mine"]);
-    expect(readdirSync(mine).sort()).toEqual(["secrets.env"]);
-    const empty = join(apps, "empty");
-    mkdirSync(empty);
-    writeFileSync(join(empty, ".deploy.lock"), "");
-    sh(ABANDON, [apps, "empty"]);
-    expect(existsSync(empty)).toBe(false);
+    abandon("owned", "", "000", "1");
+    expect(readFileSync(join(dir, ".owner"), "utf8")).toBe("alchemy:shop/prod/api\n");
+    writeFileSync(join(dir, ".owner"), "cli\n");
+    abandon("owned", "", "000", "1");
+    expect(existsSync(join(dir, ".owner"))).toBe(false);
   });
 });
 
@@ -253,18 +335,18 @@ describe("the lock", () => {
 
   test_("one holder at a time; BUSY for the second; free when the holder's stdin closes or it dies", async () => {
     const one = await hold("shop");
-    expect(one.first).toBe("HELD");
+    expect(one.first).toBe("HELD folder releases lock");
     const two = await hold("shop");
     expect(two.first).toBe("BUSY");
     await two.proc.exited;
     one.proc.stdin.end();
     await one.proc.exited;
     const three = await hold("shop");
-    expect(three.first).toBe("HELD");
+    expect(three.first).toBe("HELD releases");
     three.proc.kill("SIGKILL");
     await three.proc.exited;
     const four = await hold("shop");
-    expect(four.first).toBe("HELD");
+    expect(four.first).toBe("HELD releases");
     four.proc.stdin.end();
     await four.proc.exited;
   });
@@ -272,7 +354,7 @@ describe("the lock", () => {
   test_("a lock on one app does not stop another app", async () => {
     const a = await hold("a");
     const b = await hold("b");
-    expect([a.first, b.first]).toEqual(["HELD", "HELD"]);
+    expect([a.first, b.first]).toEqual(["HELD folder releases lock", "HELD folder releases lock"]);
     a.proc.stdin.end();
     b.proc.stdin.end();
     await Promise.all([a.proc.exited, b.proc.exited]);
