@@ -8,6 +8,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { arch, platform, tmpdir } from "node:os";
@@ -533,6 +534,32 @@ describe("sproutboat build --target sproutd --kit", () => {
     expect(verbose.stdout).toContain("target    sproutd (kit 2026.12.22)");
     expect(verbose.stdout).toContain("vars      GREETING: read from wrangler.jsonc");
     expect(verbose.stdout).toContain("inputs unchanged");
+  }, 60_000);
+
+  test("never writes into the assets folder: the default dist, an --out in it and a symlink to it are refused", async () => {
+    const dir = app("assets-dist-app");
+    const config = JSON.parse(readFileSync(join(dir, "wrangler.jsonc"), "utf8"));
+    writeFileSync(join(dir, "wrangler.jsonc"), JSON.stringify({ ...config, assets: { directory: "dist" } }));
+    mkdirSync(join(dir, "dist", "sub"), { recursive: true });
+    writeFileSync(join(dir, "dist", "index.html"), "hi\n");
+    const build = (...more: string[]) => cli(["build", dir, "--target", "sproutd", "--kit", kitDir, ...more]);
+
+    const byDefault = await build();
+    expect(byDefault.code, byDefault.stderr + byDefault.stdout).toBe(1);
+    expect(byDefault.stderr).toContain('the default --out, dist, is in assets.directory "dist"');
+    const inside = await build("--out", join(dir, "dist", "sub"));
+    expect(inside.code).toBe(1);
+    expect(inside.stderr).toContain('is in assets.directory "dist"');
+    symlinkSync(join(dir, "dist"), join(dir, "linked"));
+    const linked = await build("--out", join(dir, "linked", "out"));
+    expect(linked.code).toBe(1);
+    expect(readdirSync(join(dir, "dist")).sort()).toEqual(["index.html", "sub"]);
+    expect(readdirSync(join(dir, "dist", "sub"))).toEqual([]);
+
+    const outside = await build("--out", join(dir, ".sproutboat", "sproutd"));
+    expect(outside.code, outside.stderr + outside.stdout).toBe(0);
+    expect(existsSync(join(dir, ".sproutboat", "sproutd", "module.so"))).toBe(true);
+    expect(readdirSync(join(dir, "dist")).sort()).toEqual(["index.html", "sub"]);
   }, 60_000);
 
   test("reuses the module when nothing changed, and compiles when the kit or the wrangler file changes", async () => {

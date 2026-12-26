@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { existsSync, rmSync } from "node:fs";
 import { isIP } from "node:net";
 import { basename, dirname, relative, resolve } from "node:path";
@@ -82,8 +82,17 @@ import {
   type Verbosity,
 } from "./host-output";
 import { consoleLog, setDefaultLog } from "@sproutboat/dev/log";
-import { bundleRecord, gitInfo, KEPT_DIR, releaseRecord, withStamp } from "./host-stamp";
-import { BUNDLE_PATH, projectBlocksBoxBuild, stagedNameClash, stagedWrangler, type StagedWrangler } from "./host-stage";
+import { bundleRecord, gitInfo, KEPT_DIR } from "./host-stamp";
+import {
+  BUNDLE_PATH,
+  hostAssetsRefusal,
+  projectBlocksBoxBuild,
+  stagedNameClash,
+  stagedWrangler,
+  type StagedWrangler,
+} from "./host-stage";
+import { servedWith } from "./assets-guard";
+import { localHostBuild } from "./host-local-build";
 import { openSsh, SshError } from "./host-ssh";
 import {
   ASSETS_ONLY_MAIN,
@@ -899,6 +908,11 @@ async function buildSproutd(directory: string | undefined, args: string[], sink?
   if (refusal) fail(refusal);
   const name = project.config.name;
   const outDir = resolve(value("--out") ?? resolve(project.directory, "dist"));
+  const assetsDir = project.config.assets?.directory;
+  if (assetsDir !== undefined && servedWith(resolve(project.directory, assetsDir), outDir))
+    fail(
+      `${value("--out") === undefined ? "the default --out, dist," : `--out ${value("--out")}`} is in assets.directory "${assetsDir}": module.so, build.json and the wrangler file would be served with the assets. Pass --out <dir> outside it, for example --out .sproutboat/sproutd`,
+    );
   let built: SproutdBuild;
   if (kit !== undefined) {
     // x64 keeps the line it always had; arm64 says so.
@@ -2279,6 +2293,12 @@ async function hostCommand(command: "deploy" | "rollback", args: string[]) {
   );
   let transport: Awaited<ReturnType<typeof openSsh>> | undefined;
   try {
+    // Before the box is reached: no file of a build may go out with the assets.
+    if (command === "deploy") {
+      const assets = assetsPathForHost(project.config.assets?.directory);
+      const refusal = assets === undefined ? undefined : hostAssetsRefusal(project.directory, assets);
+      if (refusal !== undefined) throw new HostError(refusal);
+    }
     transport = await openSsh(parsed.host);
     const box = sshBox(transport);
     const interrupted = async () => {
@@ -2339,62 +2359,13 @@ async function runHost(
       io: hostIo,
       clock,
       stage: () => stageForBox(parsed.directory, project, assets),
-      build: async (kit, stamp, arch, staged) => {
-        const outDir = resolve(project.directory, "dist");
-        // The kit compiles what the box would: the staged project, with a copy of the assets beside it.
-        if (staged !== undefined && assets !== undefined)
-          await cp(resolve(project.directory, assets), resolve(staged.source.buildDir, assets), {
-            recursive: true,
-            verbatimSymlinks: true,
-          });
-        let used: SproutdKit | undefined;
-        // The report of `build --target sproutd` is the detail of --verbose; the status line says it was built. No "run it" line: a
-        // deploy is not run by hand.
-        // The kit or its Zig is fetched on a first build, minutes of silence: one status line says so (once), the sizes stay in --verbose.
-        let said = false;
-        const sinkIo = createCommandOutput(
-          { verbosity: "verbose", color: false },
-          { out: (line) => hostIo.detail(line), err: (line) => hostIo.detail(line) },
-        );
-        const from = staged === undefined ? parsed.directory : staged.source.buildDir;
-        await buildSproutd(from, ["--kit", kit, "--arch", arch, "--out", outDir], {
-          io: sinkIo,
-          runIt: false,
-          callerPrints: true,
-          staged: staged === undefined ? undefined : true,
-          onKit: (resolved) => {
-            used = resolved;
-          },
-          downloading: () => {
-            if (said) return;
-            said = true;
-            hostIo.step("wait", "first build", "downloading the toolchain");
-          },
-        });
-        // The kit writes the daemon's copy of the wrangler file as wrangler.jsonc whatever the project's was (a wrangler.toml
-        // becomes its JSON form, a wrangler.json is removed from the folder), and that is the file the release carries.
-        const written = "wrangler.jsonc";
-        if (!existsSync(resolve(outDir, written))) fail(`the build did not write ${written} into ${outDir}`);
-        const built = await readKitBuild(outDir);
-        // The release's build.json says which commit it was, when, what built it and what it keeps; sproutd ignores the key.
-        const record = releaseRecord(stamp, {
-          cli: CLI_VERSION,
-          sproutd: used?.manifest.version,
-          abi: used?.manifest.abi,
-          bundle: staged?.bundle ?? null,
-        });
-        const buildJson = resolve(outDir, "build.json");
-        await writeFile(buildJson, withStamp(await readFile(buildJson, "utf8"), record));
-        return {
-          buildDir: outDir,
-          files: ["module.so", written, "build.json"],
-          moduleSha: built.moduleSha,
-          bundleSha: staged?.bundle.sha256,
-          stamp: record,
-          project: assets === undefined ? undefined : { dir: project.directory, paths: [assets] },
-          bundle: staged === undefined ? undefined : { dir: staged.source.buildDir, paths: [KEPT_DIR] },
-        };
-      },
+      build: localHostBuild({
+        projectDir: project.directory,
+        directory: parsed.directory,
+        assets,
+        io: hostIo,
+        compile: buildSproutd,
+      }),
     },
   );
   return outcome.exitCode;

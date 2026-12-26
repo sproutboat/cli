@@ -123,6 +123,9 @@ the Worker runs, and `env.ASSETS` reads a copy that the build bakes into the mod
 file in the folder is a new module and a new release. A rollback brings the old files back with the old
 module. An assets-only project and an assets folder inside `dist/` are built here (see below). The
 folder cannot be the project root, or be in `.sproutboat/`: that folder of a release holds its bundle.
+Builds, `dev`, Cloud deploys and `deploy --host` stop with an error when the assets folder holds
+`module.so` or `.module-cache.json`, which an earlier build wrote there. The error lists the build
+files present; delete them and run the command again.
 
 sproutd serves `assets` only when the service runs with `--experimental`, which also lets in the
 `services` and `analytics_engine_datasets` fields that it serves in part. The unit that
@@ -166,7 +169,7 @@ build uses (so a dependency that reaches for a Node API fails here, as it does a
 and the box needs no `node_modules` and no registry), and `sproutd build` on the box
 turns the bundle into `module.so`. A build here compiles that same bundle with the kit,
 so both sides compile one thing, and a build that falls back from the box compiles the
-bundle the box was sent.
+bundle the box was sent. A build here goes to `.sproutboat/sproutd-build/`, and `dist/` is left alone.
 
 | | On the box (default) | Here |
 |---|---|---|
@@ -350,7 +353,7 @@ Every release records where it came from, in a `deploy` key that the deploy adds
 The last four keys are described in "What a release keeps".
 
 - `commit` and `sha` are the short and full sha of `HEAD` in the project's git repository. `dirty` is true
-  when the project folder has uncommitted changes (tracked or untracked, `dist/` left out, files outside
+  when the project folder has uncommitted changes (tracked or untracked, `dist/` and `.sproutboat/sproutd-build/` left out, files outside
   the project folder not counted). Outside a git repository, or with no commit yet, the key holds only `at`.
 - `at` is the time of the deploy on the machine that ran the CLI. On the box, the CLI has `sproutd build`
   write `build.json` and then adds the key to it; a local build adds it before the files are copied. If
@@ -440,6 +443,22 @@ next deploy removes.
 The CLI reads these paths from the service unit and the daemon's own status, and
 passes the state directory explicitly, so a bare `sproutd status` on the box
 looking in `./.wrangler/state/sproutd` does not matter.
+
+## Build files in an assets folder (CLI 0.80.0 and earlier)
+
+With `assets.directory` set to `dist`, a `deploy --host` that built on your machine wrote `module.so`,
+`build.json`, `wrangler.jsonc`, `inputs` and `.module-cache.json` into `dist/`, and the box served the
+first four as static files. If you deployed this way:
+
+1. Upgrade sproutboat to 0.80.1.
+2. Delete `module.so`, `build.json`, `wrangler.jsonc`, `inputs` and `.module-cache.json` from the assets
+   folder (the CLI lists the ones present), and deploy again.
+3. On a server deployed with `--host`, older releases still contain the files and a rollback serves
+   them again. Delete the releases whose assets folder contains `module.so` from
+   `<apps>/<app>/releases/` (`~/.local/share/sproutd/apps` after `sproutd service install`), keeping
+   the current one.
+4. If you deployed the same folder to the Sproutboat Cloud, deploy again from the cleaned folder.
+5. If you kept anything sensitive in `vars`, change it.
 
 ## Two tools on one server
 

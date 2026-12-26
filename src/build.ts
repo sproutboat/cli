@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { readAssetRules, walkAssets, type AssetManifest } from "./assets";
+import { assetsRefusal } from "./assets-guard";
 import { queueSettings, resourceRefs, type SproutboatConfig } from "./config";
 import { ensureSqliteObject } from "./sqlite";
 import { sqliteStamp } from "./sqlite";
@@ -196,6 +197,8 @@ async function prepareBuild(input: BuildInput) {
   ) {
     throw new Error(`assets.directory "${input.config.assets?.directory}" not found: run your site build first`);
   }
+  const assetRefusal = input.config.assets && assetsRefusal(input.projectDir, input.config.assets.directory);
+  if (assetRefusal) throw new Error(assetRefusal);
   let assetManifest: AssetManifest | undefined;
   if (assetDir && input.config.assets) {
     assetManifest = {
