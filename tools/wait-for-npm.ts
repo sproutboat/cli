@@ -27,7 +27,8 @@ export function distTagsUrl(spec: string): string {
 /** The specs whose version is the `latest` dist-tag right now. A package npm does not know has no latest; any other unreadable answer is an error, as this is a safety check. */
 export async function latestIsOneOf(specs: string[], fetchFn: Fetch): Promise<string[]> {
   const hits: string[] = [];
-  for (const spec of specs) {
+  // A candidate release also waits for packages it does not publish: an unchanged @sproutboat/dev is rightly latest.
+  for (const spec of specs.filter((s) => s.includes("-rc."))) {
     const response = await fetchFn(distTagsUrl(spec), {
       headers: { "cache-control": "no-cache", accept: "application/json" },
     });
@@ -69,7 +70,7 @@ export async function waitForNpm(options: WaitOptions & { once?: boolean }): Pro
       throw new Error(
         `npm has ${hits.join(", ")} as latest, and a candidate must never be: move latest back with npm dist-tag add NAME@PREVIOUS latest`,
       );
-    (options.log ?? console.log)(`latest is not ${options.specs.join(", ")}`);
+    (options.log ?? console.log)(`latest is not ${options.specs.filter((s) => s.includes("-rc.")).join(", ")}`);
   }
   return served;
 }
