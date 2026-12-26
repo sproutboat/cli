@@ -104,6 +104,12 @@ test("--not-latest passes while latest is another version, and names a package w
   ).rejects.toThrow("@x/a@1.1.0-rc.1 as latest");
 });
 
+test("--not-latest leaves an unchanged plain version alone: it is latest since its own release", async () => {
+  const log = () => {};
+  const tags = withTags({ "@x/dev": { latest: "0.2.0" }, b: { latest: "2.0.0" } });
+  await waitForNpm({ specs: ["b@2.1.0-rc.1", "@x/dev@0.2.0"], fetch: tags, once: true, notLatest: true, log });
+});
+
 test("--not-latest: a package npm does not know has no latest; an unreadable answer is an error", async () => {
   const log = () => {};
   await waitForNpm({ specs: ["new@1.0.0-rc.1"], fetch: withTags({}), once: true, notLatest: true, log });
