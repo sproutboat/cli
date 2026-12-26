@@ -10,13 +10,20 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+## [0.81.0] - 2026-12-27
+
+`deploy --host` and `rollback --host` stop on an app folder they cannot read, and a `deploy --host` that stops early removes only what that run made. A Cloud deploy with assets now refuses a very long `_redirects` target and a `_headers` rule that sets `Set-Cookie`.
+
 ### Changed
 
+- `deploy --host` and `rollback --host` stop on an app folder whose `current` is not a link to a release named by UTC time (`releases/20261213T100000Z`, with `.1`, `.2` for more in the same second), or that has no `current` and only other names in `releases/`. `--force` does not change that. The message says what was found and what to do, and nothing in the folder is changed. To move such an app to the CLI, copy the release that serves to a folder named by time, point `current` at the copy and deploy with `--force`.
 - A Cloud deploy with assets now stops with a message that names the file and the rule when a `_redirects` target is longer than 1,000 characters (Cloudflare documents the same number for one line), or when a `_headers` rule sets `Set-Cookie`. Set cookies from your Worker instead. `deploy --host` and `dev` are unchanged.
 
 ### Fixed
 
-- `deploy --host` no longer removes anything a run did not make: an app folder with other release names is refused, and `--dry-run` changes nothing.
+- A `deploy --host` that stops before anything is live removes only what that run made. Before, on an app folder with other release names it could remove `current` and `releases/`, also with `--dry-run`.
+- `deploy --host --dry-run` takes no lock and changes nothing on the server.
+- `deploy --host` and `rollback --host` read a `current` link written as an absolute path, with `./` or with a trailing slash.
 
 ## [0.80.1] - 2026-12-26
 
@@ -2333,7 +2340,8 @@ its own package.
 - Renamed the package to `sproutboat` (was `@sproutboat/cli`); dropped the
   `sprout` bin alias in favour of a user-defined shell alias.
 
-[Unreleased]: https://github.com/sproutboat/cli/compare/v0.80.1...HEAD
+[Unreleased]: https://github.com/sproutboat/cli/compare/v0.81.0...HEAD
+[0.81.0]: https://github.com/sproutboat/cli/compare/v0.80.1...v0.81.0
 [0.80.1]: https://github.com/sproutboat/cli/compare/v0.80.0...v0.80.1
 [0.80.0]: https://github.com/sproutboat/cli/compare/v0.79.0...v0.80.0
 [0.79.0]: https://github.com/sproutboat/cli/compare/v0.78.1...v0.79.0
