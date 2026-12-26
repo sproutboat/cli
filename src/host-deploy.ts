@@ -12,6 +12,7 @@ import {
   type Box,
   type BoxInfo,
   type CompileResult,
+  type Made,
   type ReloadRow,
   type TarSource,
   type UploadSource,
@@ -151,6 +152,33 @@ export function releaseId(now: Date, existing: readonly string[]): string {
   let n = 1;
   while (existing.includes(`${base}.${n}`)) n += 1;
   return `${base}.${n}`;
+}
+
+/** What `current` and releases/ hold that this CLI cannot read, in words; empty when it can read them. */
+function unreadable(state: AppState): string[] {
+  const found: string[] = [];
+  if (state.currentIsDirectory) found.push("current is a directory, not a link");
+  else if (state.currentOther === "a file") found.push("current is a file, not a link");
+  else if (state.currentOther !== undefined) found.push(`current points at "${state.currentOther}"`);
+  if (state.releasesUnreadable) found.push("releases is not a folder this user can list");
+  // Other names beside a release this CLI reads are left alone: nothing here prunes or removes them.
+  else if (state.releasesOther.length > 0 && (found.length > 0 || isNew(state))) {
+    const more = state.releasesOther.length > 5 ? " and more" : "";
+    found.push(`releases/ holds ${state.releasesOther.slice(0, 5).join(", ")}${more}`);
+  }
+  return found;
+}
+
+const isNew = (state: AppState): boolean => state.releases.length === 0 && state.current === undefined;
+
+/** Refuses a folder laid out in a way this CLI cannot read, whatever the flags: it would take the app for a new one. */
+function checkLayout(state: AppState, host: string, folder: string): void {
+  const found = unreadable(state);
+  if (found.length === 0) return;
+  const owner = state.owner === undefined || state.owner === OWNER ? "" : `\n  .owner says: ${state.owner}`;
+  throw new HostError(
+    `${folder} on ${host} has a current or releases this CLI cannot read, so nothing in it was changed.\n  found: ${found.join("; ")}${owner}\n  The CLI reads a current link to releases/<UTC time>, such as releases/20261213T100000Z, and --force does not change that. Keep deploying this app with what made it, or deploy under another name (the wrangler "name"). To move it to the CLI, copy the release that serves to a folder named that way, point current at the copy, and run this again${state.owner === OWNER ? "" : " with --force"}.`,
+  );
 }
 
 /** Whether the app folder is this tool's to change: its own marker, or nothing there yet. Anything else needs --force. */
@@ -349,6 +377,38 @@ export type HostDeployDeps = {
   stage?(): Promise<StagedProject | undefined>;
 };
 
+/** What the folder's state alone decides, under the lock for a deploy and without one for --dry-run. */
+function checkFolder(context: {
+  io: HostIo;
+  info: BoxInfo;
+  plan: BuildPlan;
+  input: HostDeployInput;
+  state: AppState;
+}): "keep" | "write" {
+  const { io, info, plan, input, state } = context;
+  checkLayout(state, input.host, `${info.apps}/${input.name}`);
+  const owner = ownerCheck(state, input);
+  if (owner === "write" && state.exists && state.owner !== undefined)
+    io.step("warn", "takeover", `from ${state.owner}`);
+  const missing = missingSecrets(input.required, state.secrets);
+  const secretsFile = `${info.apps}/${input.name}/secrets.env`;
+  if (missing.length > 0) {
+    const message = `The following required secrets have not been set: ${missing.join(", ")}. Put NAME=value lines in ${secretsFile} on the box (mode 0600)`;
+    if (!input.dryRun) throw new HostError(message);
+    io.step("warn", "secrets", `missing ${missing.join(", ")}`);
+    io.detail(message);
+  }
+  io.detail(
+    `app       ${input.name}${isNew(state) ? " (new)" : ` (${count(state.releases.length, "release")}, serving ${state.current ?? "none"})`}`,
+  );
+  io.detail(
+    plan.mode === "box"
+      ? `build     on the box (${gib(info.memAvailableMiB ?? 0)} free, memory cap ${plan.capMiB} MiB)`
+      : `build     locally${plan.why === undefined ? "" : ` (the box cannot compile: ${plan.why})`}`,
+  );
+  return owner;
+}
+
 async function relink(box: Box, name: string, back: string | undefined, io: HostIo): Promise<void> {
   if (back === undefined) return;
   await box.switchTo(name, back);
@@ -380,39 +440,25 @@ export async function deployToHost(input: HostDeployInput, deps: HostDeployDeps)
   }
   io.head(input.name, input.host, info.version);
   io.detail(`box       ${input.host}: sproutd ${info.version ?? "(version unknown)"}, ${info.system}`);
-  // Read first, so an app of another tool is refused before the lock puts a file in its folder; read again under the lock.
-  ownerCheck(await box.appState(input.name), input);
+  // Read first, so a folder that is refused gets no lock file; read again under the lock.
+  const early = await box.appState(input.name);
+  // A dry run takes no lock: the lock makes the folder and a file in it.
+  if (input.dryRun) {
+    checkFolder({ io, info, plan, input, state: early });
+    io.step("ok", "dry run", "nothing built or copied", { final: true });
+    return { status: "dry_run", exitCode: 0 };
+  }
+  checkLayout(early, input.host, `${info.apps}/${input.name}`);
+  ownerCheck(early, input);
   const lock = await box.lock(input.name);
-  let empty = false;
+  // Set while the app has nothing deployed and this run has put nothing live: what to take away again.
+  let made: Made | undefined;
   try {
     const state = await box.appState(input.name);
-    empty = state.releases.length === 0 && state.current === undefined;
-    if (state.currentIsDirectory)
-      throw new HostError(`${info.apps}/${input.name}/current is a directory; it has to be a link to a release`);
-    const owner = ownerCheck(state, input);
-    if (owner === "write" && state.exists && state.owner !== undefined)
-      io.step("warn", "takeover", `from ${state.owner}`);
-    const missing = missingSecrets(input.required, state.secrets);
-    const secretsFile = `${info.apps}/${input.name}/secrets.env`;
-    if (missing.length > 0) {
-      const message = `The following required secrets have not been set: ${missing.join(", ")}. Put NAME=value lines in ${secretsFile} on the box (mode 0600)`;
-      if (!input.dryRun) throw new HostError(message);
-      io.step("warn", "secrets", `missing ${missing.join(", ")}`);
-      io.detail(message);
-    }
-    io.detail(
-      `app       ${input.name}${empty ? " (new)" : ` (${count(state.releases.length, "release")}, serving ${state.current ?? "none"})`}`,
-    );
-    io.detail(
-      plan.mode === "box"
-        ? `build     on the box (${gib(info.memAvailableMiB ?? 0)} free, memory cap ${plan.capMiB} MiB)`
-        : `build     locally${plan.why === undefined ? "" : ` (the box cannot compile: ${plan.why})`}`,
-    );
-    if (input.dryRun) {
-      io.step("ok", "dry run", "nothing built or copied", { final: true });
-      return { status: "dry_run", exitCode: 0 };
-    }
+    if (isNew(state)) made = { ...lock.made };
+    const owner = checkFolder({ io, info, plan, input, state });
     const release = releaseId(clock.now(), state.releases);
+    if (made !== undefined) made.release = release;
     const stamp = makeStamp(input.git, clock.now());
     if (stamp.sha !== undefined) io.detail(`commit    ${stamp.sha}${stamp.dirty ? " (with uncommitted changes)" : ""}`);
     await buildRelease(deps, {
@@ -424,7 +470,7 @@ export async function deployToHost(input: HostDeployInput, deps: HostDeployDeps)
       kit: input.kit ?? info.version!,
       arch,
     });
-    empty = false;
+    made = undefined;
     if (owner === "write") await box.setOwner(input.name, OWNER);
     const previous = (await box.switchTo(input.name, release)) ?? state.current;
     let row: ReloadRow;
@@ -455,9 +501,10 @@ export async function deployToHost(input: HostDeployInput, deps: HostDeployDeps)
       verdict,
       first,
       state,
+      made: { ...lock.made, release, owner: owner === "write" ? { previous: state.owner } : undefined },
     });
   } finally {
-    if (empty) await box.abandon(input.name).catch(() => undefined);
+    if (made !== undefined) await box.abandon(input.name, made).catch(() => undefined);
     await lock.release();
   }
 }
@@ -620,20 +667,24 @@ async function finish(input: {
   verdict: Verdict;
   first: boolean;
   state: AppState;
+  made: Made;
 }): Promise<HostOutcome> {
   const { box, io, clock, name, release, previous, row, verdict } = input;
   if (verdict.kind === "bad") {
     failedCheck(io, row, verdict.reason);
     const was = previous === undefined ? undefined : await stampOf(box, name, previous);
+    let gone = false;
     if (previous !== undefined) {
       await relink(box, name, previous, io);
       await box.removeReleases(name, [release]);
-    } else if (input.first) await box.abandon(name);
+    } else if (input.first) gone = await box.abandon(name, input.made);
     const served =
       previous !== undefined
         ? `serving ${servingText(previous, was, clock.now())}`
         : input.first
-          ? "app folder removed"
+          ? gone
+            ? "app folder removed"
+            : "release removed"
           : "nothing was serving before";
     io.step("undo", "rolled back", served, { final: true });
     return {
@@ -688,10 +739,12 @@ export async function rollbackOnHost(
   refuseBox(info, input.host, false);
   const early = await box.appState(input.name);
   if (!early.exists) throw new HostError(`${input.name} is not on ${input.host}`);
+  checkLayout(early, input.host, `${info.apps}/${input.name}`);
   ownerCheck(early, input);
   const lock = await box.lock(input.name);
   try {
     const state = await box.appState(input.name);
+    checkLayout(state, input.host, `${info.apps}/${input.name}`);
     ownerCheck(state, input);
     const target = chooseRollbackTarget(state.releases, state.current, input.to);
     const from = state.current;

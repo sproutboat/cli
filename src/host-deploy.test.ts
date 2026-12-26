@@ -159,6 +159,8 @@ describe("who owns an app", () => {
     exists: true,
     currentIsDirectory: false,
     releases: [],
+    releasesOther: [],
+    releasesUnreadable: false,
     foreign: false,
     secrets: [],
     ...over,
@@ -370,7 +372,8 @@ describe("deploy", () => {
     expect(kinds(box)).not.toContain("upload");
     expect(lines.at(-2)).toBe("! secrets          missing MISSING");
     expect(lines.at(-1)).toBe("✓ dry run          nothing built or copied");
-    expect(box.calls).toContain("abandon");
+    expect(box.calls).not.toContain("lock");
+    expect(box.calls).not.toContain("abandon");
   });
 
   test("a current that is a directory is refused", async () => {
@@ -394,6 +397,120 @@ describe("deploy", () => {
     expect(box.current).toBe(first.release);
     expect(box.releases.size).toBe(1);
     expect(box.openLocks).toBe(0);
+  });
+});
+
+describe("an app folder this CLI cannot read", () => {
+  const cases: Array<[string, (box: FakeBox) => void, string]> = [
+    [
+      "a current link to a release of another name",
+      (box) => {
+        box.currentOther = "releases/v1";
+        box.releasesOther = ["v1", "v2"];
+      },
+      'found: current points at "releases/v1"; releases/ holds v1, v2',
+    ],
+    [
+      "a current link to a folder outside",
+      (box) => void (box.currentOther = "/srv/live"),
+      'current points at "/srv/live"',
+    ],
+    ["releases of other names and no current", (box) => void (box.releasesOther = ["v1"]), "found: releases/ holds v1"],
+    ["releases that cannot be listed", (box) => void (box.releasesUnreadable = true), "releases is not a folder"],
+  ];
+
+  for (const [what, plant, found] of cases) {
+    for (const flags of [{}, { force: true }, { dryRun: true }, { dryRun: true, force: true }]) {
+      test(`${what} is refused and nothing is touched (${Object.keys(flags).join(" ") || "no flags"})`, async () => {
+        const { box, deploy, builds } = setup();
+        box.exists = true;
+        plant(box);
+        await expect(deploy("good", flags)).rejects.toThrow(found);
+        expect(kinds(box)).toEqual(["probe", "appState"]);
+        expect(builds).toEqual([]);
+      });
+    }
+  }
+
+  test("the message says where, who owns it and what to do, without offering --force", async () => {
+    const { box, deploy } = setup();
+    box.exists = true;
+    box.owner = "alchemy:shop/prod/api";
+    box.currentOther = "releases/v1";
+    const error = await deploy().then(
+      () => "",
+      (caught: Error) => caught.message,
+    );
+    expect(error).toContain("/home/u/.local/share/sproutd/apps/app on me@box");
+    expect(error).toContain("alchemy:shop/prod/api");
+    expect(error).toContain("releases/20261213T100000Z");
+    expect(error).toContain("deploy under another name");
+    expect(error).toContain("run this again with --force.");
+    expect(error).not.toContain("use that, or --force");
+  });
+
+  test("other names beside a current this CLI reads are left alone and the deploy goes on", async () => {
+    const { box, deploy } = setup();
+    await deploy();
+    box.releasesOther = ["backup"];
+    expect((await deploy()).exitCode).toBe(0);
+  });
+
+  test("a rollback is refused too, before the lock", async () => {
+    const { box, rollback } = setup();
+    box.exists = true;
+    box.owner = "cli";
+    box.currentOther = "releases/v1";
+    box.releases.set("20261213T100000Z", "good");
+    await expect(rollback({ to: "20261213T100000Z" })).rejects.toThrow('current points at "releases/v1"');
+    expect(kinds(box)).toEqual(["probe", "appState"]);
+  });
+});
+
+describe("--dry-run changes nothing on the box", () => {
+  test("it takes no lock and calls nothing that writes, for a new app and for a deployed one", async () => {
+    const { box, deploy } = setup();
+    await deploy("good", { dryRun: true });
+    expect(box.calls).toEqual(["probe", "appState"]);
+    expect(box.exists).toBe(false);
+    await deploy();
+    box.calls = [];
+    await deploy("good", { dryRun: true });
+    expect(box.calls).toEqual(["probe", "appState"]);
+  });
+});
+
+describe("what a stopped run removes", () => {
+  test("a release and a current link that this run did not make stay", async () => {
+    const { box, deploy } = setup();
+    box.onUpload = () => {
+      box.releases.set("v1", "good");
+      box.current = "v1";
+      throw new HostError("the upload failed");
+    };
+    await expect(deploy()).rejects.toThrow("the upload failed");
+    expect(box.current).toBe("v1");
+    expect([...box.releases.keys()]).toEqual(["v1"]);
+  });
+
+  test("it names the release, the folder and the lock file it made, and no owner marker before one is written", async () => {
+    const { box, deploy } = setup();
+    box.failOn = "upload";
+    await expect(deploy()).rejects.toThrow("upload failed");
+    expect(box.abandoned).toEqual([
+      { folder: true, releases: true, lock: true, release: expect.stringMatching(/^\d{8}T\d{6}Z$/) },
+    ]);
+  });
+
+  test("a first deploy the daemon refuses puts the earlier owner line back", async () => {
+    const { box, deploy, lines } = setup();
+    box.exists = true;
+    box.owner = "alchemy:shop/prod/api";
+    box.secrets = ["TOKEN"];
+    expect((await deploy("refused", { force: true })).status).toBe("rolled_back");
+    expect(box.owner).toBe("alchemy:shop/prod/api");
+    expect(box.releases.size).toBe(0);
+    expect(lines.at(-1)).toBe("↩ rolled back      release removed");
   });
 });
 

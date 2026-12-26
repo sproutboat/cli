@@ -75,11 +75,27 @@ export type AppState = {
   /** The release id `current` points at, when it is a link to one. */
   current?: string;
   currentIsDirectory: boolean;
+  /** What `current` is when it is not a link to a release this CLI names: the link's target, or "a file". */
+  currentOther?: string;
   releases: string[];
+  /** Up to 6 names in releases/ that are not this CLI's. */
+  releasesOther: string[];
+  /** `releases` is there and cannot be listed. */
+  releasesUnreadable: boolean;
   /** Files in the app folder that no tool of ours wrote (a flat layout, for one). */
   foreign: boolean;
   /** Names (never values) in secrets.env and .dev.vars. */
   secrets: string[];
+};
+
+/** What one run made in an app folder, which is all `abandon` may remove. */
+export type Made = {
+  folder: boolean;
+  releases: boolean;
+  lock: boolean;
+  release?: string;
+  /** Set when the run wrote the owner marker; `previous` is the line it replaced. */
+  owner?: { previous?: string };
 };
 
 export type ReloadResult = "deployed" | "unchanged" | "refused" | "rolled_back";
@@ -156,7 +172,7 @@ export type CompileInput = {
 export interface Box {
   probe(): Promise<BoxInfo>;
   /** Holds the app's lock (making its folder when it is new) until `release()`, or until this process dies. */
-  lock(name: string): Promise<{ release(): Promise<void> }>;
+  lock(name: string): Promise<{ made: Made; release(): Promise<void> }>;
   appState(name: string): Promise<AppState>;
   upload(name: string, release: string, source: UploadSource): Promise<void>;
   /** Sends the project to the build folder of the box; answers the folder. */
@@ -175,7 +191,8 @@ export interface Box {
   /** One GET to the daemon on loopback, routed by Host: the status code, 0 when nothing answered. */
   request(host: string, path: string): Promise<number>;
   removeReleases(name: string, ids: string[]): Promise<void>;
-  abandon(name: string): Promise<void>;
+  /** Removes what this run made; answers whether the app folder is gone. */
+  abandon(name: string, made: Made): Promise<boolean>;
   close(): Promise<void>;
 }
 
@@ -253,13 +270,18 @@ export function parseProbe(text: string): BoxInfo {
 
 export function parseAppState(text: string): AppState {
   const found = keyValues(text);
-  const current = /^releases\/([^/]+)$/.exec(found.get("current") ?? "")?.[1];
+  const target = found.get("current");
+  const id = /^releases\/([^/]+)$/.exec(target ?? "")?.[1];
+  const current = id !== undefined && RELEASE_RE.test(id) ? id : undefined;
   return {
     exists: found.get("exists") === "1",
     owner: found.get("owner") || undefined,
-    current: current !== undefined && RELEASE_RE.test(current) ? current : undefined,
+    current,
     currentIsDirectory: found.get("current_is_directory") === "1",
-    releases: list(found.get("releases")).filter((id) => RELEASE_RE.test(id)),
+    currentOther: found.get("current_is_file") === "1" ? "a file" : current === undefined ? target : undefined,
+    releases: list(found.get("releases")).filter((release) => RELEASE_RE.test(release)),
+    releasesOther: list(found.get("releases_other")),
+    releasesUnreadable: found.get("releases_unreadable") === "1",
     foreign: found.get("other") === "1",
     secrets: list(found.get("secrets")),
   };
@@ -412,7 +434,11 @@ export function sshBox(transport: Transport, tar: TarStream = localTar): Box {
             : `could not take the lock of ${name} on the box: ${held.line}`,
         );
       }
-      return { release: held.release };
+      const made = held.line.split(" ");
+      return {
+        made: { folder: made.includes("folder"), releases: made.includes("releases"), lock: made.includes("lock") },
+        release: held.release,
+      };
     },
     async appState(name) {
       return parseAppState(await checked(transport, APP_STATE, [dirs().apps, name], "reading the app folder"));
@@ -491,8 +517,12 @@ export function sshBox(transport: Transport, tar: TarStream = localTar): Box {
       if (ids.length > 0)
         await checked(transport, REMOVE_RELEASES, [dirs().apps, name, ...ids], "removing old releases");
     },
-    async abandon(name) {
-      await checked(transport, ABANDON, [dirs().apps, name], "removing the empty app folder");
+    async abandon(name, made) {
+      const flag = (value: boolean) => (value ? "1" : "0");
+      const args = [dirs().apps, name, made.release ?? "", flag(made.folder), flag(made.releases), flag(made.lock)];
+      args.push(flag(made.owner !== undefined), made.owner?.previous ?? "");
+      const found = keyValues(await checked(transport, ABANDON, args, "removing what this run made"));
+      return found.get("folder") === "removed";
     },
     close: () => transport.close(),
   };

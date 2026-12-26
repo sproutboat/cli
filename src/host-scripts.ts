@@ -89,14 +89,21 @@ echo "reload_code=$code"
 echo "reload_body=$body"
 `;
 
-/** Takes the app's lock for as long as the session lives: the lock is an fd of the process that waits on stdin. */
+/**
+ * Takes the app's lock for as long as the session lives: the lock is an fd of the process that waits on stdin. After HELD it
+ * names what was not there before, of folder, releases and lock, so that `ABANDON` can leave the rest.
+ */
 export const LOCK = `
 umask 077
 d=$1/$2
+made=
+[ -e "$d" ] || made="$made folder"
+[ -e "$d/releases" ] || made="$made releases"
+[ -e "$d/.deploy.lock" ] || made="$made lock"
 mkdir -p "$d" || exit 70
 exec 9>>"$d/.deploy.lock" || exit 70
 flock -n 9 || { echo BUSY; exit 0; }
-echo HELD
+echo "HELD$made"
 exec cat >/dev/null
 `;
 
@@ -106,9 +113,19 @@ d=$1/$2
 if [ ! -d "$d" ]; then echo "exists=0"; exit 0; fi
 echo "exists=1"
 echo "owner=$(head -n 1 "$d/.owner" 2>/dev/null)"
-if [ -L "$d/current" ]; then echo "current=$(readlink "$d/current")"
-elif [ -e "$d/current" ]; then echo "current_is_directory=1"; fi
-echo "releases=$(ls -1 "$d/releases" 2>/dev/null | grep -E '^[0-9]{8}T[0-9]{6}Z(\\.[0-9]+)?$' | sort | tr '\\n' ',')"
+if [ -L "$d/current" ]; then
+  to=$(readlink "$d/current")
+  case $to in "$d"/*) to=\${to#"$d"/} ;; esac
+  to=\${to#./}
+  echo "current=\${to%/}"
+elif [ -d "$d/current" ]; then echo "current_is_directory=1"
+elif [ -e "$d/current" ]; then echo "current_is_file=1"; fi
+names=
+if [ -e "$d/releases" ] || [ -L "$d/releases" ]; then
+  names=$(ls -1 "$d/releases/" 2>/dev/null) || echo "releases_unreadable=1"
+fi
+echo "releases=$(printf '%s\\n' "$names" | grep -E '^[0-9]{8}T[0-9]{6}Z(\\.[0-9]+)?$' | sort | tr '\\n' ',')"
+echo "releases_other=$(printf '%s\\n' "$names" | grep -vE '^([0-9]{8}T[0-9]{6}Z(\\.[0-9]+)?(\\.tmp)?)?$' | head -n 6 | tr ',\\n' '?,')"
 other=0
 for f in "$d"/* "$d"/.[!.]*; do
   [ -e "$f" ] || [ -L "$f" ] || continue
@@ -199,15 +216,32 @@ done
 echo removed
 `;
 
-/** After a deploy that put nothing live: remove what this run made, and the folder when nothing else is in it. Another tool's owner marker stays. */
+/**
+ * After a run that put nothing live: removes what that run made and nothing else. $3 is its release id (or empty); $4 to $6 are 1
+ * when it made the folder, releases/ and the lock file; $7 is 1 when it wrote the owner marker and $8 is the line from before.
+ */
 export const ABANDON = `
+umask 077
 d=$1/$2
-[ "$(head -n 1 "$d/.owner" 2>/dev/null)" = cli ] && rm -f "$d/.owner"
-rm -f "$d/.owner.tmp" "$d/.current.new" "$d/.deploy.lock"
-[ -L "$d/current" ] && rm -f "$d/current"
-rm -rf "$d/releases"
-rmdir "$d" 2>/dev/null || true
-echo abandoned
+case $3 in
+  ''|.*|*[!0-9TZ.]*) ;;
+  *)
+    for l in "$d/current" "$d/.current.new"; do
+      if [ "$(readlink "$l" 2>/dev/null)" = "releases/$3" ]; then rm -f "$l"; fi
+    done
+    rm -rf "$d/releases/$3" "$d/releases/$3.tmp" ;;
+esac
+if [ "$7" = 1 ]; then
+  rm -f "$d/.owner.tmp"
+  if [ "$(head -n 1 "$d/.owner" 2>/dev/null)" = cli ]; then
+    if [ -n "$8" ]; then printf '%s\\n' "$8" >"$d/.owner.tmp" && mv -f "$d/.owner.tmp" "$d/.owner"
+    else rm -f "$d/.owner"; fi
+  fi
+fi
+if [ "$5" = 1 ]; then rmdir "$d/releases" 2>/dev/null; fi
+if [ "$6" = 1 ]; then rm -f "$d/.deploy.lock"; fi
+if [ "$4" = 1 ]; then rmdir "$d" 2>/dev/null; fi
+if [ -e "$d" ]; then echo "folder=kept"; else echo "folder=removed"; fi
 `;
 
 /** Unpacks the project tar on stdin into <root>/NAME/TS/NAME, the build folder: outside the apps folder, which the daemon scans, and named after the app because the compile cache keys on that name. */

@@ -14,6 +14,10 @@ maintained going forward by the `release` skill.
 
 - A Cloud deploy with assets now stops with a message that names the file and the rule when a `_redirects` target is longer than 1,000 characters (Cloudflare documents the same number for one line), or when a `_headers` rule sets `Set-Cookie`. Set cookies from your Worker instead. `deploy --host` and `dev` are unchanged.
 
+### Fixed
+
+- `deploy --host` no longer removes anything a run did not make: an app folder with other release names is refused, and `--dry-run` changes nothing.
+
 ## [0.80.1] - 2026-12-26
 
 ### Changed
