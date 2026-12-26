@@ -70,7 +70,7 @@ export async function waitForNpm(options: WaitOptions & { once?: boolean }): Pro
       throw new Error(
         `npm has ${hits.join(", ")} as latest, and a candidate must never be: move latest back with npm dist-tag add NAME@PREVIOUS latest`,
       );
-    (options.log ?? console.log)(`latest is not ${options.specs.join(", ")}`);
+    (options.log ?? console.log)(`latest is not ${options.specs.filter((s) => s.includes("-rc.")).join(", ")}`);
   }
   return served;
 }
