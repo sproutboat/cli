@@ -1,6 +1,6 @@
 {
   "name": "@sproutboat/cli-linux-x64",
-  "version": "0.80.1-rc.2",
+  "version": "0.80.1",
   "description": "Sproutboat CLI executable for linux x64",
   "license": "MIT",
   "repository": {
