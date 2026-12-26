@@ -649,6 +649,26 @@ describe("cloud deploy", () => {
     expect(() => buildAssetBundle(work, { directory: "missing" })).toThrow("not found");
   });
 
+  test("a Cloud asset bundle names the _redirects or _headers rule the Cloud does not accept", async () => {
+    const site = join(work, "rules");
+    await mkdir(site);
+    await writeFile(join(site, "index.html"), "<h1>hi</h1>");
+    const build = () => buildAssetBundle(work, { directory: "rules" });
+    await writeFile(join(site, "_redirects"), `/a /b 301\n/long /${"x".repeat(999)} 302\n`);
+    expect(build).not.toThrow();
+    await writeFile(join(site, "_redirects"), `/a /b 301\n/long /${"x".repeat(1000)} 302\n`);
+    expect(build).toThrow(
+      "_redirects: the rule from /long has a target of 1001 characters, and Sproutboat Cloud accepts up to 1000",
+    );
+    await rm(join(site, "_redirects"));
+    await writeFile(join(site, "_headers"), "/a\n  X-Test: 1\n/*\n  set-cookie: a=b\n");
+    expect(build).toThrow(
+      "_headers: the rule for /* sets Set-Cookie, which Sproutboat Cloud does not accept there; set the cookie from your Worker instead",
+    );
+    await writeFile(join(site, "_headers"), "/*\n  ! Set-Cookie\n");
+    expect(build).not.toThrow();
+  });
+
   test("the asset manifest carries br and gz copies of compressible files, and a type for markdown", async () => {
     const site = join(work, "variants");
     await mkdir(site);
