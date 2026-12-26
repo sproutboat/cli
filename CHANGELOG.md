@@ -10,6 +10,8 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+## [0.80.1] - 2026-12-26
+
 ### Changed
 
 - `deploy --host` keeps what each release was compiled from: the bundle and the wrangler file the kit compiled, in `.sproutboat/bundle/` at the release root (`worker.js` and `wrangler.jsonc`, or `wrangler.json`), owner-only like the rest of the release. sproutd does not serve dot folders, and a release with the folder is served as before. The release's `build.json` records, under `deploy`, the CLI version (`cli`), the sproutd version and ABI of the kit that compiled it (`sproutd`, `abi`) and the bundle (`bundle`: format 1, its folder, its files and its sha256). The box checks the kept bundle against that sha256, as it checks `module.so`. An assets-only project has no bundle, so its record would say `"bundle": null`; its `--host` build fails with the kit of sproutd 2026.12.25 (`the wrangler file has no main`), as it did before this change. Releases deployed before this have no folder and no new keys; they roll back and are pruned as before. Pruning removes the folder with its release.
@@ -2323,7 +2325,8 @@ its own package.
 - Renamed the package to `sproutboat` (was `@sproutboat/cli`); dropped the
   `sprout` bin alias in favour of a user-defined shell alias.
 
-[Unreleased]: https://github.com/sproutboat/cli/compare/v0.80.0...HEAD
+[Unreleased]: https://github.com/sproutboat/cli/compare/v0.80.1...HEAD
+[0.80.1]: https://github.com/sproutboat/cli/compare/v0.80.0...v0.80.1
 [0.80.0]: https://github.com/sproutboat/cli/compare/v0.79.0...v0.80.0
 [0.79.0]: https://github.com/sproutboat/cli/compare/v0.78.1...v0.79.0
 [0.78.1]: https://github.com/sproutboat/cli/compare/v0.78.0...v0.78.1
