@@ -127,11 +127,14 @@ Builds, `dev`, Cloud deploys and `deploy --host` stop with an error when the ass
 `module.so` or `.module-cache.json`, which an earlier build wrote there. The error lists the build
 files present; delete them and run the command again.
 
-sproutd serves `assets` only when the service runs with `--experimental`, which also lets in the
-`services` and `analytics_engine_datasets` fields that it serves in part. The unit that
-`sproutd service install` writes has no such flag and the command has no option for one, so on a box
-set up as above the daemon refuses an app with `assets` when the deploy reloads it, whichever side
-built it:
+Since sproutd 2026.12.18 a service without `--experimental` serves an app with `assets`, except one
+whose assets folder has `_headers`, `_redirects` or `.assetsignore` at its root, or whose wrangler
+file sets `assets.base_path` or another `assets.*` field that sproutd does not serve. Before
+2026.12.18 it serves no app with `assets` without the flag, which also lets in the `services` and
+`analytics_engine_datasets` fields that it serves in part. The unit that `sproutd service install`
+writes has no such flag and the command has no option for one, so on a box set up as above the daemon
+refuses such an app when the deploy reloads it, whichever side built it. With sproutd 2026.12.14 that
+looks like this:
 
 ```
 assets-box → me@box (sproutd 2026.12.14)
@@ -139,13 +142,13 @@ assets-box → me@box (sproutd 2026.12.14)
 ✓ release          20261214T164136Z
 ✗ reload           the daemon refused the module
   .../assets-box/current/wrangler.jsonc: `assets` is only partly served (...): start `sproutd serve --experimental` to use it
-  the service on this box runs without --experimental, so it serves no app with `assets`: ...
+  the service on this box runs without --experimental, so this sproutd (older than 2026.12.18) serves no app with `assets`: ...
 ↩ rolled back      app folder removed
 ```
 
 The previous release (or, for a first deploy, no folder at all) is what is left, and the exit code is 1.
-The CLI never edits the service. To allow assets, the operator on the box adds the flag with a systemd
-drop-in, which copies the unit's own `ExecStart` line and appends the flag:
+The CLI never edits the service. To allow such an app, the operator on the box adds the flag with a
+systemd drop-in, which copies the unit's own `ExecStart` line and appends the flag:
 
 ```sh
 mkdir -p ~/.config/systemd/user/sproutd.service.d
@@ -320,8 +323,8 @@ was rolled back or fails, 2 when the kit refused the module or the command line 
 
 Other flags:
 
-- `--dry-run` checks the box, the owner and the required secrets, and builds and
-  copies nothing.
+- `--dry-run` checks the box, the app folder, the owner and the required secrets.
+  It builds and copies nothing, takes no lock and changes nothing on the box.
 - `--force` takes over an app another tool owns (below).
 - `--build box|local` picks where the build runs (above).
 - `--kit <dir | version>` builds here with another kit than the box's version. A kit of
@@ -473,6 +476,17 @@ shop on me@box was deployed by Alchemy (prod/api); use that, or --force to take 
 and no marker (a copy made by hand) is treated the same way. A new app, or a folder
 that holds only your `secrets.env`, is the CLI's.
 
+The CLI reads one layout of releases: `current` is a link to `releases/<id>`,
+where `<id>` is the UTC time, such as `20261213T100000Z` (with `.1`, `.2` for
+more in the same second). A folder where `current` is anything else, or where
+there is no `current` and `releases/` holds only other names, was laid out by
+hand or by another tool. A deploy or rollback stops and says what it found, with
+or without `--force`, and changes nothing. Keep deploying it the way it was made,
+use another `name`, or copy the release that serves to a folder named by time,
+point `current` at the copy and run the deploy again with `--force`.
+
+A deploy that stops before anything is live removes only what that run made.
+
 ## Secrets
 
 A `--host` deploy never copies secrets: not `.dev.vars`, not `.env`, and there is
@@ -569,7 +583,8 @@ probe uses.
   and no HTTP request is dropped.
 - Upgrading sproutd itself (running the installer again) is a restart, not a swap.
 - The release assets folder must sit inside the project: it is copied at the same
-  relative path. On a stock service an app with assets is refused (see "Static assets").
+  relative path. A stock service refuses some apps with assets, and before
+  sproutd 2026.12.18 every one (see "Static assets").
 - Building on the box, in detail:
   - Wasm, text and data imports were not tried on the box. The bundle is made here and
     compiled there, so a bundle that sproutd refuses fails the deploy with the compile's

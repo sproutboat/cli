@@ -40,7 +40,7 @@ export const OWNER = "cli";
 
 /** What the daemon's own refusal leaves out: the unit `sproutd service install` writes has no such flag, and this tool does not edit it. */
 export const EXPERIMENTAL_HINT =
-  'the service on this box runs without --experimental, so it serves no app with `assets`: the operator can add the flag with a systemd drop-in (deploy-host.md, "Static assets"); this tool does not change the service';
+  'the service on this box runs without --experimental, so this sproutd (older than 2026.12.18) serves no app with `assets`: the operator can add the flag with a systemd drop-in (deploy-host.md, "Static assets"); this tool does not change the service';
 
 export type HostClock = { now(): Date; sleep(ms: number): Promise<void> };
 
