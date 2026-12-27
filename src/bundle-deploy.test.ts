@@ -6,7 +6,13 @@ import { join } from "node:path";
 import { writeFile } from "node:fs/promises";
 import type { CloudIo } from "./cloud";
 import { BundleKindUnavailable, buildAndDeploy, hostFor, type BuildPlan } from "./cloud-deploy";
-import { BUNDLE_CODE_MAX_BYTES, bundleBlocker, chooseUpload, withSecretValues } from "./bundle-deploy";
+import {
+  hiddenObjectsWarning,
+  BUNDLE_CODE_MAX_BYTES,
+  bundleBlocker,
+  chooseUpload,
+  withSecretValues,
+} from "./bundle-deploy";
 import { FAKE_KEY, startFakeCloud, type FakeOptions } from "./cloud-fake";
 import type { SproutboatConfig } from "./config";
 import { jsonObject } from "./json";
@@ -193,4 +199,12 @@ describe("buildAndDeploy with a bundle (kind: bundle)", () => {
       );
     });
   });
+});
+
+test("Durable Objects under a date before the id move get a warning, others none", () => {
+  const objects = { ROOM: "Room" };
+  const old = hiddenObjectsWarning({ compatibility_date: "2026-10-28", durable_objects: objects });
+  expect(old).toContain("2026-11-22");
+  expect(hiddenObjectsWarning({ compatibility_date: "2026-10-29", durable_objects: objects })).toBeUndefined();
+  expect(hiddenObjectsWarning({ compatibility_date: "2026-09-07" })).toBeUndefined();
 });

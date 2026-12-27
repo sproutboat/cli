@@ -130,7 +130,7 @@ import {
   storeGivenKey,
   type CloudIo,
 } from "./cloud";
-import { chooseUpload, type BundleUpload } from "./bundle-deploy";
+import { chooseUpload, hiddenObjectsWarning, type BundleUpload } from "./bundle-deploy";
 import { fetchMulti, RedirectRefusedError } from "./multi-fetch";
 import { openInBrowser } from "./open-url";
 import {
@@ -2001,6 +2001,8 @@ async function deployCloud(
     else {
       refuseLateRequired(choice.why);
       legacyWhy = choice.why;
+      const hidden = hiddenObjectsWarning(full.config);
+      if (hidden) report.warn(hidden);
       const unit = await emitStandaloneUnit(directory, undeclared);
       sourceUnit = unit.generatedPath;
       assetBake = unit.assetBake;

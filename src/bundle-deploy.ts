@@ -32,6 +32,18 @@ export function withSecretValues(metadata: UploadMetadata, values: Record<string
   return { ...metadata, bindings };
 }
 
+/** From this date a named Durable Object moves to a hex id on first use, and nothing moves it back. */
+const NAMED_OBJECT_MOVE_DATE = "2026-10-29";
+
+/** For a config whose named objects can look empty once the older date is kept again (after CLI 0.69.0 to 0.81.0 raised it). */
+export function hiddenObjectsWarning(
+  config: Pick<SproutboatConfig, "compatibility_date" | "durable_objects">,
+): string | undefined {
+  if (Object.keys(config.durable_objects ?? {}).length === 0 || config.compatibility_date >= NAMED_OBJECT_MOVE_DATE)
+    return undefined;
+  return `durable_objects with a compatibility_date before ${NAMED_OBJECT_MOVE_DATE}: if CLI 0.69.0 to 0.81.0 deployed this app to the Cloud, its named objects look empty under this date. Set compatibility_date to ${WORKERS_COMPAT_FLOOR} instead, and await the calls that then return Promises. An app never deployed that way needs no change.`;
+}
+
 /** Why this project cannot go as a bundle (and so goes the legacy way), or undefined. */
 export function bundleBlocker(
   config: Pick<SproutboatConfig, "compatibility_date">,
