@@ -269,7 +269,7 @@ export const ENV_VARS: readonly EnvVar[] = [
   {
     name: "CLOUDFLARE_ENV",
     purpose:
-      "The environment to use from wrangler.jsonc (env.<name>), like Wrangler, from the shell or the .env files in the current folder; --env wins. The app is named <name>-<env> unless the environment sets its own name.",
+      "The environment to use from wrangler.jsonc (env.<name>), like Wrangler, from the shell or the .env files in the folder you start the CLI in; --env wins. The app is named <name>-<env> unless the environment sets its own name.",
   },
   {
     name: "SPROUTBOAT_LIMITS_MEMORY_MB",

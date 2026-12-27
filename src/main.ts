@@ -5,7 +5,7 @@ import { isIP } from "node:net";
 import { basename, dirname, relative, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { isString } from "./json";
-import { cloudflareEnv } from "./project-env";
+import { cloudflareEnv, ignoredSettings, ProjectEnvError } from "./project-env";
 import { MODULE_FILE, moduleInputDigest, recordBuiltModule, reusableModule } from "./module-cache";
 import { isBindingName, type SproutboatConfig } from "./config";
 import {
@@ -235,7 +235,7 @@ import {
   tailSummary,
 } from "./deployments-cli";
 import { hostname as osHostname, platform as osPlatform, arch as osArch } from "node:os";
-import { CLI_NAME, COMMANDS, helpText, resolveCommand } from "./surface";
+import { CLI_NAME, COMMANDS, ENV_VARS, helpText, resolveCommand } from "./surface";
 import {
   cloudUnavailable,
   positionalIndexes,
@@ -317,6 +317,7 @@ async function resolveApiUrl(
   explicitApiUrl?: string,
   options: { allowNewProfile?: boolean } = {},
 ): Promise<{ apiUrl: string; source: string; target: Target }> {
+  warnIgnoredSettings();
   const profiles: Record<string, { apiUrl: string }> = {};
   for (const { name, profile } of await listProfiles()) profiles[name] = { apiUrl: profile.apiUrl };
   let target: Target;
@@ -337,6 +338,19 @@ async function resolveApiUrl(
   }
   selectProfile(target.profile?.name);
   return { apiUrl: target.apiUrl, source: target.source, target };
+}
+
+let saidIgnored = false;
+
+/** Up to 0.81.0 a .env file could choose the login, the team or the limits. Losing that must not go unnoticed. */
+function warnIgnoredSettings(): void {
+  if (saidIgnored) return;
+  saidIgnored = true;
+  const names = ignoredSettings(ENV_VARS.map((e) => e.name).filter((name) => name.startsWith("SPROUTBOAT_")));
+  if (names.length > 0)
+    writeErr(
+      amber(`! ignored in .env: ${names.join(", ")}; the CLI takes its own settings from the shell, so set them there`),
+    );
 }
 
 /** The profile and endpoint lines: omitted for the default profile and endpoint, and under `-q`; true when printed. */
@@ -422,7 +436,14 @@ function describeLimits(limits: Record<string, number | undefined>, sources: Rec
 
 /** The environment a Wrangler-dialect config resolves: `--env`, else `CLOUDFLARE_ENV` from the shell or `.env` (the flag wins, as in Wrangler). */
 function selectedEnv(): string | undefined {
-  return globalFlags().env ?? cloudflareEnv();
+  const flag = globalFlags().env;
+  if (flag !== undefined) return flag;
+  try {
+    return cloudflareEnv();
+  } catch (error) {
+    if (error instanceof ProjectEnvError) return fail(error.message);
+    throw error;
+  }
 }
 
 /** Management commands must remain usable when a local checkout is incomplete. */
@@ -1194,9 +1215,19 @@ async function run(args: string[]) {
   result.args.envFiles.unshift(...globalFlags().envFiles);
   let plan;
   try {
-    plan = await planRun(result.args, { cwd: process.cwd(), inherited: process.env, config: globalFlags().config });
+    plan = await planRun(result.args, {
+      cwd: process.cwd(),
+      inherited: process.env,
+      config: globalFlags().config,
+      environment: () => cloudflareEnv(),
+    });
   } catch (error) {
-    if (error instanceof RunError || error instanceof EnvFileError || error instanceof MissingSecretsError)
+    if (
+      error instanceof RunError ||
+      error instanceof EnvFileError ||
+      error instanceof MissingSecretsError ||
+      error instanceof ProjectEnvError
+    )
       fail(error.message);
     throw error;
   }

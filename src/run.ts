@@ -10,7 +10,6 @@ import { describeBinary, thisMachine } from "./binary-kind";
 import type { Failure } from "./failure";
 import { loadProjectText } from "./project-config";
 import { locateProject } from "./global-flags";
-import { cloudflareEnv } from "./project-env";
 import {
   mergeEntries,
   MissingSecretsError,
@@ -92,7 +91,13 @@ export type RunPlan = {
 
 export async function planRun(
   args: RunArgs,
-  io: { cwd: string; inherited: Record<string, string | undefined>; config?: string },
+  io: {
+    cwd: string;
+    inherited: Record<string, string | undefined>;
+    config?: string;
+    /** The environment of the config, asked for only when there is a config. */
+    environment: () => string | undefined;
+  },
 ): Promise<RunPlan> {
   let located: ReturnType<typeof locateProject>;
   try {
@@ -106,7 +111,7 @@ export async function planRun(
   if (existsSync(configPath)) {
     const parsed = loadProjectText(basename(configPath), await readFile(configPath, "utf8"), {
       directory,
-      env: cloudflareEnv(io.cwd, io.inherited),
+      env: io.environment(),
       inherited: io.inherited,
     });
     if (!parsed.ok) throw new RunError(parsed.errors.join("\n"));

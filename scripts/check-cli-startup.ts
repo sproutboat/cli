@@ -1,5 +1,5 @@
 // Exercise the executable itself. Running main.ts under Bun does not test the compile flags.
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, rename, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -34,7 +34,7 @@ function endpoint(name: string) {
 const home = endpoint("home");
 const alternate = endpoint("alternate");
 const errors: string[] = [];
-async function check(label: string, command: string, env: Record<string, string>, want: string) {
+async function check(label: string, command: string, env: Record<string, string>, want: string, says = "") {
   calls.length = 0;
   const child = Bun.spawn([binary, ...command.split(" ")], {
     cwd: project,
@@ -47,12 +47,13 @@ async function check(label: string, command: string, env: Record<string, string>
       ...env,
     },
     stdout: "ignore",
-    stderr: "ignore",
+    stderr: "pipe",
     timeout: 10000,
   });
+  const stderr = await new Response(child.stderr).text();
   const exit = await child.exited;
   console.log(label, "exit", exit, "loopback", calls.join(",") || "none");
-  if (exit !== 0 || calls.join(",") !== want) errors.push(label);
+  if (exit !== 0 || calls.join(",") !== want || !stderr.includes(says)) errors.push(label);
 }
 try {
   await mkdir(project);
@@ -92,7 +93,7 @@ try {
     await check("ignore file " + name, "whoami", {}, "home/stored");
   }
   await writeFile(dotenv, "SPROUTBOAT_PROFILE=absent\n");
-  await check("ignore file profile", "whoami", {}, "home/stored");
+  await check("ignore file profile", "whoami", {}, "home/stored", "ignored in .env: SPROUTBOAT_PROFILE;");
   // The one name still read from .env: without it a command would act on the top-level app.
   await writeFile(
     join(project, "wrangler.jsonc"),
@@ -101,7 +102,14 @@ try {
   await writeFile(dotenv, "CLOUDFLARE_ENV=staging\nSPROUTBOAT_API_URL=" + alternate.url + "\n");
   await check("environment from .env", "secrets list", {}, "home/stored/shop-staging");
   await check("shell environment wins", "secrets list", { CLOUDFLARE_ENV: "" }, "home/stored/shop");
-  await rm(join(project, "wrangler.jsonc"));
+  const app = join(project, "app");
+  await mkdir(app);
+  await rename(join(project, "wrangler.jsonc"), join(app, "wrangler.jsonc"));
+  await check("environment with --cwd", "--cwd app secrets list", {}, "home/stored/shop-staging");
+  await rename(dotenv, join(project, ".env.development.local"));
+  await check("environment from .env.development.local", "secrets list app", {}, "home/stored/shop-staging");
+  await rm(join(project, ".env.development.local"));
+  await rm(app, { recursive: true });
   await writeFile(dotenv, "SPROUTBOAT_API_URL=" + home.url + "\n");
   await check(
     "explicit shell URL",

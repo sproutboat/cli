@@ -54,7 +54,7 @@ usage: sproutboat <init [name] [--template <name>] [--list-templates] [--git | -
 
 | Variable | Purpose |
 | --- | --- |
-| `CLOUDFLARE_ENV` | The environment to use from wrangler.jsonc (env.<name>), like Wrangler, from the shell or the .env files in the current folder; --env wins. The app is named <name>-<env> unless the environment sets its own name. |
+| `CLOUDFLARE_ENV` | The environment to use from wrangler.jsonc (env.<name>), like Wrangler, from the shell or the .env files in the folder you start the CLI in; --env wins. The app is named <name>-<env> unless the environment sets its own name. |
 | `SPROUTBOAT_LIMITS_MEMORY_MB` | Memory limit of the deployed app, 8 to 4096 MB. Overrides limits.memory_mb in sproutboat.settings.jsonc. |
 | `SPROUTBOAT_LIMITS_WALL_MS` | Wall-time limit per request, 100 to 600000 ms. Overrides limits.wall_ms in sproutboat.settings.jsonc. |
 | `SPROUTBOAT_LIMITS_STORAGE_MB` | Storage limit of the app, 1 to 1048576 MB. Overrides limits.storage_mb in sproutboat.settings.jsonc. |
