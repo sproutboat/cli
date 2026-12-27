@@ -223,3 +223,10 @@ describe("builds and Cloud deploys", () => {
     }
   });
 });
+
+test("an .assetsignore that no line could match in is a refusal, with the same words for every command", () => {
+  const dir = mkdtempSync(join(root, "utf16-"));
+  mkdirSync(join(dir, "public"));
+  writeFileSync(join(dir, "public", ".assetsignore"), Buffer.from("﻿secret.txt\n", "utf16le"));
+  expect(assetsRefusal(dir, "public")).toContain("save it as UTF-8");
+});

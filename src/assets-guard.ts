@@ -5,7 +5,7 @@
  */
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { AssetRules } from "./assets";
+import { assetsIgnoreRefusal, type AssetRules } from "./assets";
 
 /** The path with its longest existing part resolved through symlinks, so two spellings of one folder compare equal. */
 function realPath(path: string): string {
@@ -75,5 +75,5 @@ export function assetsRefusal(projectDir: string, directory: string): string | u
   const left = buildLeftovers(assets);
   if (left.length > 0)
     return `assets.directory "${directory}" holds ${left.join(", ")}: a sproutd build (an earlier deploy --host, or build --target sproutd) wrote ${left.length === 1 ? "it" : "them"} there, and ${left.length === 1 ? "it" : "they"} would be served. Delete ${left.length === 1 ? "it" : "them"}, then run this again`;
-  return undefined;
+  return assetsIgnoreRefusal(assets);
 }
