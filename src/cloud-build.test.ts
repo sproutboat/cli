@@ -605,6 +605,33 @@ describe("the CLI end to end, building from source", () => {
     }
   });
 
+  test("an older date with a named Durable Object warns before the deploy", async () => {
+    const config = (date: string) =>
+      writeFile(
+        join(project, "sproutboat.jsonc"),
+        `{ "name": "hello", "main": "src/index.js", "compatibility_date": "${date}", "account": "acme",
+          "durable_objects": { "COUNTER": "Counter" } }`,
+      );
+    await writeFile(
+      join(project, "src", "index.js"),
+      "export class Counter { fetch() { return new Response('1'); } }\nexport default { fetch() { return new Response('hi'); } };\n",
+    );
+    const cloud = startFakeCloud({ teamKey: true });
+    try {
+      const env = { SPROUTBOAT_API_URL: cloud.url, SPROUTBOAT_API_TOKEN: FAKE_KEY };
+      await config("2026-10-28");
+      const old = await run(["deploy", project, "--dry-run"], env);
+      expect(old.code, old.stderr).toBe(0);
+      expect(old.stdout + old.stderr).toContain("its named objects look empty under this date");
+      await config("2026-10-29");
+      const later = await run(["deploy", project, "--dry-run"], env);
+      expect(later.code, later.stderr).toBe(0);
+      expect(later.stdout + later.stderr).not.toContain("named objects look empty");
+    } finally {
+      cloud.stop();
+    }
+  });
+
   test("deploy with no --module bundles, uploads the bundle and its metadata, builds in the Cloud and prints the result", async () => {
     const cloud = startFakeCloud({ teamKey: true });
     try {

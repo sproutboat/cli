@@ -5,6 +5,7 @@ import { isIP } from "node:net";
 import { basename, dirname, relative, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { isString } from "./json";
+import { cloudflareEnv } from "./project-env";
 import { MODULE_FILE, moduleInputDigest, recordBuiltModule, reusableModule } from "./module-cache";
 import { isBindingName, type SproutboatConfig } from "./config";
 import {
@@ -419,9 +420,9 @@ function describeLimits(limits: Record<string, number | undefined>, sources: Rec
   return [`limits    ${entries.map(([key, value]) => `${key} ${value} (${sources[key] ?? "config"})`).join(", ")}`];
 }
 
-/** The environment a Wrangler-dialect config resolves: `--env`, else `CLOUDFLARE_ENV` (the flag wins, as in Wrangler). */
+/** The environment a Wrangler-dialect config resolves: `--env`, else `CLOUDFLARE_ENV` from the shell or `.env` (the flag wins, as in Wrangler). */
 function selectedEnv(): string | undefined {
-  return globalFlags().env ?? (process.env.CLOUDFLARE_ENV || undefined);
+  return globalFlags().env ?? cloudflareEnv();
 }
 
 /** Management commands must remain usable when a local checkout is incomplete. */

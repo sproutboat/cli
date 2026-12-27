@@ -15,10 +15,12 @@ function endpoint(name: string) {
     port: 0,
     fetch(req) {
       if (new URL(req.url).pathname === "/v1/config") return Response.json({ ingress: { domain: "example.test" } });
-      if (new URL(req.url).pathname !== "/v1/whoami") return new Response(null, { status: 404 });
+      const app = /^\/v1\/apps\/([^/]+)\/secrets$/.exec(new URL(req.url).pathname)?.[1];
+      if (app === undefined && new URL(req.url).pathname !== "/v1/whoami") return new Response(null, { status: 404 });
       const header = req.headers.get("authorization");
       const source = header === "Bearer " + expected ? "shell" : header === "Bearer " + stored ? "stored" : "other";
-      calls.push(name + "/" + source);
+      calls.push([name, source, ...(app === undefined ? [] : [app])].join("/"));
+      if (app !== undefined) return Response.json({ secrets: [] });
       return Response.json({
         organization: "org_1",
         organization_slug: "test",
@@ -34,7 +36,7 @@ const alternate = endpoint("alternate");
 const errors: string[] = [];
 async function check(label: string, command: string, env: Record<string, string>, want: string) {
   calls.length = 0;
-  const child = Bun.spawn([binary, command], {
+  const child = Bun.spawn([binary, ...command.split(" ")], {
     cwd: project,
     env: {
       HOME: root,
@@ -91,6 +93,15 @@ try {
   }
   await writeFile(dotenv, "SPROUTBOAT_PROFILE=absent\n");
   await check("ignore file profile", "whoami", {}, "home/stored");
+  // The one name still read from .env: without it a command would act on the top-level app.
+  await writeFile(
+    join(project, "wrangler.jsonc"),
+    '{"name":"shop","main":"index.js","compatibility_date":"2026-11-22","env":{"staging":{}}}\n',
+  );
+  await writeFile(dotenv, "CLOUDFLARE_ENV=staging\nSPROUTBOAT_API_URL=" + alternate.url + "\n");
+  await check("environment from .env", "secrets list", {}, "home/stored/shop-staging");
+  await check("shell environment wins", "secrets list", { CLOUDFLARE_ENV: "" }, "home/stored/shop");
+  await rm(join(project, "wrangler.jsonc"));
   await writeFile(dotenv, "SPROUTBOAT_API_URL=" + home.url + "\n");
   await check(
     "explicit shell URL",
