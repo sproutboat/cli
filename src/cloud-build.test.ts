@@ -574,15 +574,35 @@ describe("the CLI end to end, building from source", () => {
     project = await mkdtemp(join(tmpdir(), "sb-proj-"));
     await mkdir(join(project, "src"));
     await writeFile(join(project, "src", "index.js"), "export default { fetch() { return new Response('hi'); } };\n");
-    await writeFile(
-      join(project, "sproutboat.jsonc"),
-      `{ "name": "hello", "main": "src/index.js", "compatibility_date": "2026-09-07", "account": "acme" }`,
-    );
+    await dated("2026-11-22");
     await writeFile(join(project, "app.so"), "module-bytes");
   });
+  const dated = (date: string) =>
+    writeFile(
+      join(project, "sproutboat.jsonc"),
+      `{ "name": "hello", "main": "src/index.js", "compatibility_date": "${date}", "account": "acme" }`,
+    );
   afterEach(async () => {
     await rm(config, { recursive: true, force: true });
     await rm(project, { recursive: true, force: true });
+  });
+
+  test("a date before 2026-11-22 is uploaded as generated source, which keeps the date, with no bundle request first", async () => {
+    await dated("2026-09-07");
+    const cloud = startFakeCloud({ teamKey: true });
+    try {
+      const out = await run(["deploy", project, "--verbose"], {
+        SPROUTBOAT_API_URL: cloud.url,
+        SPROUTBOAT_API_TOKEN: FAKE_KEY,
+      });
+      expect(out.code, out.stderr).toBe(0);
+      expect(cloud.buildRequests.map((r) => jsonObject(r)?.kind)).toEqual(["generated"]);
+      expect(out.stdout).toContain("the legacy upload: compatibility_date is before 2026-11-22");
+      const source = [...cloud.sources.values()].map((bytes) => new TextDecoder().decode(bytes)).join("");
+      expect(source).toContain('__sbCompat = "2026-09-07"');
+    } finally {
+      cloud.stop();
+    }
   });
 
   test("deploy with no --module bundles, uploads the bundle and its metadata, builds in the Cloud and prints the result", async () => {

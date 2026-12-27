@@ -1971,7 +1971,7 @@ async function deployCloud(
   // The unit is emitted before the summary below, so the "assets" line can say whether the files went into it. A dry run builds it too.
   let sourceUnit: string | undefined;
   // The one deploy format: the bundled module and Cloudflare-shaped metadata go up as they are and the Cloud emits and compiles them. The CLI's own
-  // emit (`kind: "generated"`) stays for what a bundle cannot carry yet (a worker that reads assets under a date before the asset store, an over-size bundle)
+  // emit (`kind: "generated"`) stays for what a bundle cannot carry yet (a compatibility date the Cloud would raise, an over-size bundle)
   // and for a Cloud that has no bundle builder.
   let bundleUpload: BundleUpload | undefined;
   let legacyWhy: string | undefined;

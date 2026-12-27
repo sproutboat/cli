@@ -54,19 +54,15 @@ describe("chooseUpload: one deploy format, the legacy upload only for what a bun
     );
   });
 
-  test("a worker that reads its assets under a date before the asset store goes the legacy way (the module has to carry them); from the store date it is a bundle", () => {
+  test("a date before 2026-11-22 goes the legacy way, which keeps it: the Cloud builds a bundle's older date as 2026-11-22", () => {
     const reads: Partial<SproutboatConfig> = { assets: { directory: "./public", binding: "ASSETS" } };
-    expect(bundleBlocker(config({ ...reads, compatibility_date: "2026-11-21" }), CODE, {})).toMatch(/asset/);
-    expect(
-      chooseUpload({ config: config({ ...reads, compatibility_date: "2026-11-21" }), code: CODE, env: {} }).kind,
-    ).toBe("generated");
-    expect(
-      chooseUpload({ config: config({ ...reads, compatibility_date: "2026-11-22" }), code: CODE, env: {} }).kind,
-    ).toBe("bundle");
-    // assets the edge serves alone (no binding, no run_sprout_first) do not matter
-    expect(
-      bundleBlocker(config({ assets: { directory: "./public" }, compatibility_date: "2026-01-01" }), CODE, {}),
-    ).toBeUndefined();
+    for (const extra of [{}, reads, { assets: { directory: "./public" } }, { durable_objects: { ROOM: "Room" } }]) {
+      const old = config({ ...extra, compatibility_date: "2026-11-21" });
+      expect(bundleBlocker(old, CODE, {})).toMatch(/compatibility_date is before 2026-11-22/);
+      expect(chooseUpload({ config: old, code: CODE, env: {} }).kind).toBe("generated");
+      const floor = config({ ...extra, compatibility_date: "2026-11-22" });
+      expect(chooseUpload({ config: floor, code: CODE, env: {} }).kind).toBe("bundle");
+    }
   });
 
   test("a bundle over the Cloud's 4 MiB of code goes the legacy way, and so does SPROUTBOAT_UPLOAD=generated", () => {

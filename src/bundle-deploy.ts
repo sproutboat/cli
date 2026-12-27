@@ -1,12 +1,11 @@
 /**
  * The one deploy format (design 032, user decision 2026-11-29): `sproutboat deploy` uploads the project's bundled module with
  * Cloudflare-shaped metadata (`kind: "bundle"`) and the Cloud emits and compiles it. This file chooses between that and the legacy
- * `kind: "generated"` upload (the CLI's own emit), which stays only for what a bundle cannot carry yet.
+ * `kind: "generated"` upload (the CLI's own emit), which stays for what a bundle cannot carry yet, such as an older compatibility date.
  */
 import { fromConfig, type UploadMetadata } from "@sproutboat/emit";
-import { ASSETS_STORE_MIN_DATE } from "./cloud-deploy";
 import type { SproutboatConfig } from "./config";
-import { workerReadsAssets } from "./standalone-build";
+import { WORKERS_COMPAT_FLOOR } from "./wrangler-config";
 
 /** The Cloud's cap on code per bundle upload (esm, cjs and text modules together); a larger bundle goes the legacy way. */
 export const BUNDLE_CODE_MAX_BYTES = 4 * 1024 * 1024;
@@ -35,13 +34,14 @@ export function withSecretValues(metadata: UploadMetadata, values: Record<string
 
 /** Why this project cannot go as a bundle (and so goes the legacy way), or undefined. */
 export function bundleBlocker(
-  config: Pick<SproutboatConfig, "assets" | "compatibility_date">,
+  config: Pick<SproutboatConfig, "compatibility_date">,
   code: string,
   env: Record<string, string | undefined> = process.env,
 ): string | undefined {
   if (env.SPROUTBOAT_UPLOAD === "generated") return "SPROUTBOAT_UPLOAD=generated";
-  if (workerReadsAssets(config.assets) && config.compatibility_date < ASSETS_STORE_MIN_DATE)
-    return `the worker reads its assets and compatibility_date is before ${ASSETS_STORE_MIN_DATE}, so the module has to carry them`;
+  // The Cloud builds a bundle with an older date as this floor. Only a sproutboat.jsonc still has one here.
+  if (config.compatibility_date < WORKERS_COMPAT_FLOOR)
+    return `compatibility_date is before ${WORKERS_COMPAT_FLOOR}, and a bundle upload would be built as ${WORKERS_COMPAT_FLOOR}`;
   const bytes = Buffer.byteLength(code, "utf8");
   if (bytes > BUNDLE_CODE_MAX_BYTES)
     return `the bundled module is ${(bytes / 1048576).toFixed(1)} MiB; a bundle upload takes at most ${BUNDLE_CODE_MAX_BYTES / 1048576} MiB of code`;
