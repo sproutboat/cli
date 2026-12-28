@@ -10,12 +10,16 @@ const expected = crypto.randomUUID();
 const stored = crypto.randomUUID();
 const fromFile = crypto.randomUUID();
 const calls: string[] = [];
+let askedForKind = 0; // GET /v1/config: is this address a Cloud?
 function endpoint(name: string) {
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(req) {
-      if (new URL(req.url).pathname === "/v1/config") return Response.json({ ingress: { domain: "example.test" } });
+      if (new URL(req.url).pathname === "/v1/config") {
+        askedForKind += 1;
+        return Response.json({ ingress: { domain: "example.test" } });
+      }
       const app = /^\/v1\/apps\/([^/]+)\/secrets$/.exec(new URL(req.url).pathname)?.[1];
       if (app === undefined && new URL(req.url).pathname !== "/v1/whoami") return new Response(null, { status: 404 });
       const header = req.headers.get("authorization");
@@ -103,7 +107,8 @@ try {
   }
   await check("a shell folder wins", "whoami", {}, "home/file");
   const noFolder = { SPROUTBOAT_CONFIG_DIR: "" };
-  await check("stop before a profile change", "profile use other", noFolder, "", "SPROUTBOAT_CONFIG_DIR is set", 1);
+  for (const command of ["profile use other", "profile team test"])
+    await check("stop before " + command, command, noFolder, "", "SPROUTBOAT_CONFIG_DIR is set", 1);
   await writeFile(dotenv, "SPROUTBOAT_API_URL=" + home.url + "\nSPROUTBOAT_API_TOKEN=" + fromFile + "\n");
   await check("shell address, file key", "whoami", { SPROUTBOAT_API_URL: alternate.url }, "alternate/file");
   await check("flag address, file key", "--api-url " + alternate.url + " whoami", {}, "alternate/file");
@@ -136,6 +141,17 @@ try {
     '{"name":"shop","main":"index.js","compatibility_date":"2026-11-22","env":{"staging":{}}}\n',
   );
   await check("shell key, file team", "secrets list", shellKey, "home/shell", mismatch, 1);
+  // A deploy goes to the team of the token in .env, not to the stored login's. A dry run resolves it the same way.
+  await writeFile(join(project, "index.js"), 'export default { fetch() { return new Response("x"); } };\n');
+  await writeFile(dotenv, "SPROUTBOAT_API_TOKEN=" + fromFile + "\n");
+  askedForKind = 0;
+  await check("deploy with a file key", "deploy --dry-run", {}, "home/file,home/file/shop");
+  if (askedForKind !== 1) errors.push("a file key does not rely on the stored login's Cloud");
+  await check("deploy with a shell key", "deploy --dry-run", shellKey, "home/shell,home/shell/shop");
+  await writeFile(dotenv, "SPROUTBOAT_ACCOUNT=elsewhere\n");
+  await check("deploy with a file team", "deploy --dry-run", shellKey, "home/shell", mismatch);
+  await writeFile(dotenv, "SPROUTBOAT_LIMITS_MEMORY_MB=none\n");
+  await check("file limits", "deploy --dry-run", {}, "", "SPROUTBOAT_LIMITS_MEMORY_MB must be an integer", 1);
   // Without CLOUDFLARE_ENV a command would act on the top-level app. A quote that is never closed does not hide it.
   await writeFile(dotenv, 'NAME="open\nDIR="C:\\\\dir\\\\"\nCLOUDFLARE_ENV="staging"\n');
   await check("environment from .env", "secrets list", {}, "home/stored/shop-staging");
