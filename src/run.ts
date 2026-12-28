@@ -91,13 +91,7 @@ export type RunPlan = {
 
 export async function planRun(
   args: RunArgs,
-  io: {
-    cwd: string;
-    inherited: Record<string, string | undefined>;
-    config?: string;
-    /** The environment of the config, asked for only when there is a config. */
-    environment: () => string | undefined;
-  },
+  io: { cwd: string; inherited: Record<string, string | undefined>; config?: string },
 ): Promise<RunPlan> {
   let located: ReturnType<typeof locateProject>;
   try {
@@ -111,7 +105,7 @@ export async function planRun(
   if (existsSync(configPath)) {
     const parsed = loadProjectText(basename(configPath), await readFile(configPath, "utf8"), {
       directory,
-      env: io.environment(),
+      env: io.inherited.CLOUDFLARE_ENV || undefined,
       inherited: io.inherited,
     });
     if (!parsed.ok) throw new RunError(parsed.errors.join("\n"));

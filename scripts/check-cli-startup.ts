@@ -8,6 +8,7 @@ const root = await mkdtemp(join(tmpdir(), "sb-startup-"));
 const project = join(root, "project");
 const expected = crypto.randomUUID();
 const stored = crypto.randomUUID();
+const fromFile = crypto.randomUUID();
 const calls: string[] = [];
 function endpoint(name: string) {
   const server = Bun.serve({
@@ -18,7 +19,14 @@ function endpoint(name: string) {
       const app = /^\/v1\/apps\/([^/]+)\/secrets$/.exec(new URL(req.url).pathname)?.[1];
       if (app === undefined && new URL(req.url).pathname !== "/v1/whoami") return new Response(null, { status: 404 });
       const header = req.headers.get("authorization");
-      const source = header === "Bearer " + expected ? "shell" : header === "Bearer " + stored ? "stored" : "other";
+      const source =
+        header === "Bearer " + expected
+          ? "shell"
+          : header === "Bearer " + stored
+            ? "stored"
+            : header === "Bearer " + fromFile
+              ? "file"
+              : "other";
       calls.push([name, source, ...(app === undefined ? [] : [app])].join("/"));
       if (app !== undefined) return Response.json({ secrets: [] });
       return Response.json({
@@ -34,7 +42,7 @@ function endpoint(name: string) {
 const home = endpoint("home");
 const alternate = endpoint("alternate");
 const errors: string[] = [];
-async function check(label: string, command: string, env: Record<string, string>, want: string, says = "") {
+async function check(label: string, command: string, env: Record<string, string>, want: string, says = "", code = 0) {
   calls.length = 0;
   const child = Bun.spawn([binary, ...command.split(" ")], {
     cwd: project,
@@ -53,27 +61,26 @@ async function check(label: string, command: string, env: Record<string, string>
   const stderr = await new Response(child.stderr).text();
   const exit = await child.exited;
   console.log(label, "exit", exit, "loopback", calls.join(",") || "none");
-  if (exit !== 0 || calls.join(",") !== want || !stderr.includes(says)) errors.push(label);
+  if (exit !== code || calls.join(",") !== want || !stderr.includes(says)) errors.push(label);
 }
 try {
   await mkdir(project);
   await mkdir(join(root, "sproutboat"));
+  const login = (endpoint: string) => ({
+    endpoint,
+    kind: "cloud",
+    team: "test",
+    store: "file",
+    teams: {
+      test: { id: "org_1", name: "test", role: "", keyId: "k1", keyName: "test", store: "file", token: stored },
+    },
+  });
   await writeFile(
     join(root, "sproutboat", "logins.json"),
     JSON.stringify({
       version: 2,
       activeProfile: "default",
-      profiles: {
-        default: {
-          endpoint: home.url,
-          kind: "cloud",
-          team: "test",
-          store: "file",
-          teams: {
-            test: { id: "org_1", name: "test", role: "", keyId: "k1", keyName: "test", store: "file", token: stored },
-          },
-        },
-      },
+      profiles: { default: login(home.url), other: login(alternate.url) },
     }),
     { mode: 0o600 },
   );
@@ -84,22 +91,53 @@ try {
   await check("ignore preload with a profile", "whoami", {}, "home/stored");
   await rm(config);
   const dotenv = join(project, ".env");
-  await writeFile(dotenv, "SPROUTBOAT_API_URL=" + alternate.url + "\n");
-  await check("ignore file URL", "whoami", { SPROUTBOAT_API_TOKEN: expected }, "home/shell");
-  await check("saved login stays scoped", "whoami", {}, "home/stored");
-  await check("legacy shell key", "whoami", { SPROUTBOAT_TOKEN: expected }, "home/shell");
-  for (const name of ["SPROUTBOAT_API_TOKEN", "SPROUTBOAT_TOKEN"]) {
-    await writeFile(dotenv, name + "=" + crypto.randomUUID() + "\n");
-    await check("ignore file " + name, "whoami", {}, "home/stored");
+  // An address in a file stops a command before it asks any Cloud, whatever token or login is there.
+  for (const name of ["SPROUTBOAT_API_URL", "SPROUTBOAT_CONFIG_DIR"]) {
+    await writeFile(dotenv, name + "=" + alternate.url + "\nSPROUTBOAT_API_TOKEN=" + fromFile + "\n");
+    const says = name + " is set in .env";
+    const unset = { [name]: "" };
+    await check("stop on file " + name, "whoami", unset, "", says, 1);
+    await check("stop with a shell key", "whoami", { ...unset, SPROUTBOAT_API_TOKEN: expected }, "", says, 1);
+    await check("stop with a profile", "--profile other whoami", unset, "", says, 1);
+    await check("local commands go on", "profile list", unset, "");
   }
-  await writeFile(dotenv, "SPROUTBOAT_PROFILE=absent\n");
-  await check("ignore file profile", "whoami", {}, "home/stored", "ignored in .env: SPROUTBOAT_PROFILE;");
-  // The one name still read from .env: without it a command would act on the top-level app.
+  await check("a shell folder wins", "whoami", {}, "home/file");
+  const noFolder = { SPROUTBOAT_CONFIG_DIR: "" };
+  await check("stop before a profile change", "profile use other", noFolder, "", "SPROUTBOAT_CONFIG_DIR is set", 1);
+  await writeFile(dotenv, "SPROUTBOAT_API_URL=" + home.url + "\nSPROUTBOAT_API_TOKEN=" + fromFile + "\n");
+  await check("shell address, file key", "whoami", { SPROUTBOAT_API_URL: alternate.url }, "alternate/file");
+  await check("flag address, file key", "--api-url " + alternate.url + " whoami", {}, "alternate/file");
+  const shellKey = { SPROUTBOAT_API_TOKEN: expected };
+  await check("shell address and key", "whoami", { ...shellKey, SPROUTBOAT_API_URL: alternate.url }, "alternate/shell");
+  // The settings a project may carry.
+  for (const name of ["SPROUTBOAT_API_TOKEN", "SPROUTBOAT_TOKEN"]) {
+    await writeFile(dotenv, name + "=" + fromFile + "\n");
+    await check("file " + name, "whoami", {}, "home/file");
+    await check("the shell wins over file " + name, "whoami", { [name]: expected }, "home/shell");
+    await check("an empty shell value wins", "whoami", { [name]: "" }, "home/stored");
+  }
+  await writeFile(dotenv, "SPROUTBOAT_PROFILE=other\nSPROUTBOAT_ZIG=/absent\n");
+  await check("file profile", "whoami", {}, "alternate/stored", "ignored in .env: SPROUTBOAT_ZIG;");
+  await check("a shell profile wins", "whoami", { SPROUTBOAT_PROFILE: "default" }, "home/stored");
+  // A key from the shell does not follow a profile that a file chose, also when a file only names the key.
+  const refused = "a token you give yourself is not sent to an address a file chose";
+  await check("file profile, shell key", "whoami", shellKey, "", refused, 1);
+  await check("file profile, older shell key", "whoami", { SPROUTBOAT_TOKEN: expected }, "", refused, 1);
+  await check("file profile, key flag", "login --token " + expected, {}, "", refused, 1);
+  await check("profile flag, shell key", "--profile other whoami", shellKey, "alternate/shell");
+  await writeFile(dotenv, "SPROUTBOAT_PROFILE=other\nA=$MY_KEY\nSPROUTBOAT_API_TOKEN=${A}\n");
+  await check("file profile, named shell key", "whoami", { MY_KEY: expected }, "", refused, 1);
+  await writeFile(dotenv, "SPROUTBOAT_PROFILE=other\nSPROUTBOAT_API_TOKEN=" + fromFile + "\n");
+  await check("file profile and file key", "whoami", {}, "alternate/file");
+  await writeFile(dotenv, "SPROUTBOAT_ACCOUNT=elsewhere\n");
+  const mismatch = 'belongs to the team "test", but the account is "elsewhere"';
   await writeFile(
     join(project, "wrangler.jsonc"),
     '{"name":"shop","main":"index.js","compatibility_date":"2026-11-22","env":{"staging":{}}}\n',
   );
-  await writeFile(dotenv, "CLOUDFLARE_ENV=staging\nSPROUTBOAT_API_URL=" + alternate.url + "\n");
+  await check("shell key, file team", "secrets list", shellKey, "home/shell", mismatch, 1);
+  // Without CLOUDFLARE_ENV a command would act on the top-level app. A quote that is never closed does not hide it.
+  await writeFile(dotenv, 'NAME="open\nDIR="C:\\\\dir\\\\"\nCLOUDFLARE_ENV="staging"\n');
   await check("environment from .env", "secrets list", {}, "home/stored/shop-staging");
   await check("shell environment wins", "secrets list", { CLOUDFLARE_ENV: "" }, "home/stored/shop");
   const app = join(project, "app");
@@ -108,15 +146,6 @@ try {
   await check("environment with --cwd", "--cwd app secrets list", {}, "home/stored/shop-staging");
   await rename(dotenv, join(project, ".env.development.local"));
   await check("environment from .env.development.local", "secrets list app", {}, "home/stored/shop-staging");
-  await rm(join(project, ".env.development.local"));
-  await rm(app, { recursive: true });
-  await writeFile(dotenv, "SPROUTBOAT_API_URL=" + home.url + "\n");
-  await check(
-    "explicit shell URL",
-    "whoami",
-    { SPROUTBOAT_API_URL: alternate.url, SPROUTBOAT_API_TOKEN: expected },
-    "alternate/shell",
-  );
 } finally {
   home.server.stop(true);
   alternate.server.stop(true);

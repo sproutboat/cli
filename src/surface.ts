@@ -286,17 +286,17 @@ export const ENV_VARS: readonly EnvVar[] = [
   {
     name: "SPROUTBOAT_API_URL",
     purpose:
-      "Control-plane URL, the same as --api-url (which wins). Overrides the active profile's endpoint; it must match SPROUTBOAT_PROFILE when both are set.",
+      "Control-plane URL, the same as --api-url (which wins). Never taken from a project's .env: a command that talks to the Cloud stops when it is set there and not in the shell. Overrides the active profile's endpoint; it must match SPROUTBOAT_PROFILE when both are set.",
   },
   {
     name: "SPROUTBOAT_PROFILE",
     purpose:
-      "Stored login profile to use, like --profile (which wins). Its endpoint and credential apply unless --api-url or SPROUTBOAT_API_TOKEN overrides them.",
+      "Stored login profile to use, like --profile (which wins). Its endpoint and credential apply unless --api-url or SPROUTBOAT_API_TOKEN overrides them. Also read from .env.",
   },
   {
     name: "SPROUTBOAT_API_TOKEN",
     purpose:
-      "API token (an account API key on the Cloud), like CLOUDFLARE_API_TOKEN. Always wins over the stored login; use it in CI.",
+      "API token (an account API key on the Cloud), like CLOUDFLARE_API_TOKEN. Always wins over the stored login; use it in CI. Also read from .env; the shell wins.",
   },
   {
     name: "SPROUTBOAT_TOKEN",
@@ -305,7 +305,7 @@ export const ENV_VARS: readonly EnvVar[] = [
   {
     name: "SPROUTBOAT_ACCOUNT",
     purpose:
-      "Cloud team (its URL name) a deploy targets, like account_id. Overridden by --account and the account field of sproutboat.jsonc.",
+      "Cloud team (its URL name) a deploy targets, like account_id. Overridden by --account and the account field of sproutboat.jsonc. Also read from .env.",
   },
   {
     name: "SPROUTBOAT_SPROUTD",
@@ -393,7 +393,7 @@ export const ENV_VARS: readonly EnvVar[] = [
   {
     name: "SPROUTBOAT_CONFIG_DIR",
     purpose:
-      "Directory for logins.json (default ~/Library/Preferences/sproutboat on macOS, ~/.config/sproutboat elsewhere; the old macOS place is still read).",
+      "Directory for logins.json, never taken from a project's .env (default ~/Library/Preferences/sproutboat on macOS, ~/.config/sproutboat elsewhere; the old macOS place is still read).",
   },
   {
     name: "SPROUTBOAT_AUTH_USE_KEYRING",
