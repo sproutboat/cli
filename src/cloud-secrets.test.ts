@@ -324,7 +324,7 @@ describe("the CLI end to end", () => {
     project = await mkdtemp(join(tmpdir(), "sb-proj-"));
     await mkdir(join(project, "src"));
     await writeFile(join(project, "src", "index.js"), "export default { fetch() { return new Response('hi'); } };\n");
-    await writeConfig(`"compatibility_date": "2026-09-07",`);
+    await writeConfig(`"compatibility_date": "2026-11-22",`);
   });
   afterEach(async () => {
     await rm(config, { recursive: true, force: true });
@@ -394,6 +394,22 @@ describe("the CLI end to end", () => {
     });
   });
 
+  test("an older date sets --secrets-file values after the build, and refuses --no-wait with it before any write", async () => {
+    await writeConfig(`"compatibility_date": "2026-09-07",`);
+    await writeFile(join(project, "prod.vars"), "ADMIN_TOKEN=abc\n");
+    await withCloud({ teamKey: true }, async (cloud) => {
+      const args = ["deploy", project, "--secrets-file", join(project, "prod.vars")];
+      const early = await run([...args, "--no-wait"], env(cloud.url));
+      expect(early.code).toBe(1);
+      expect(early.stderr).toContain("cannot be combined with --no-wait");
+      expect(nonGets(cloud)).toEqual([]);
+      const out = await run(args, env(cloud.url));
+      expect(out.code, out.stderr).toBe(0);
+      expect(cloud.buildRequests.map((r) => jsonObject(r)?.kind)).toEqual(["generated"]);
+      expect(cloud.secrets).toEqual({ ADMIN_TOKEN: "abc" });
+    });
+  });
+
   test("deploy with service bindings on an older date exits 1 before any call, even with --dry-run", async () => {
     await writeConfig(
       `"compatibility_date": "2026-09-07", "services": [{ "binding": "PEER", "service": "quote-service" }],`,
@@ -413,7 +429,7 @@ describe("the CLI end to end", () => {
 
   test("deploy with a service binding to an undeployed app exits 1 naming it, on the bundle upload (the Cloud resolves it)", async () => {
     await writeConfig(
-      `"compatibility_date": "2026-11-18", "services": [{ "binding": "PEER", "service": "quote-service" }],`,
+      `"compatibility_date": "2026-11-22", "services": [{ "binding": "PEER", "service": "quote-service" }],`,
     );
     await withCloud({ teamKey: true }, async (cloud) => {
       const out = await run(["deploy", project], env(cloud.url));
@@ -425,7 +441,7 @@ describe("the CLI end to end", () => {
 
   test("deploy with a resolvable service binding sends it in the bundle's metadata, and the Cloud resolves it", async () => {
     await writeConfig(
-      `"compatibility_date": "2026-11-18", "services": [{ "binding": "PEER", "service": "quote-service" }],`,
+      `"compatibility_date": "2026-11-22", "services": [{ "binding": "PEER", "service": "quote-service" }],`,
     );
     await withCloud({ teamKey: true, otherApps: ["quote-service"] }, async (cloud) => {
       const out = await run(["deploy", project], env(cloud.url));

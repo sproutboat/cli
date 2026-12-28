@@ -5,6 +5,7 @@ import { isIP } from "node:net";
 import { basename, dirname, relative, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { isString } from "./json";
+import { ignoredSettings, projectEnv, type ProjectEnv } from "./project-env";
 import { MODULE_FILE, moduleInputDigest, recordBuiltModule, reusableModule } from "./module-cache";
 import { isBindingName, type SproutboatConfig } from "./config";
 import {
@@ -69,7 +70,7 @@ import { displayKeyName } from "./key-names";
 import { formatPlaintextWarning, removedFromValue, savedStoreValue, storeLines } from "./store-output";
 import { extractGlobalFlags, globalFlags, locateProject, setGlobalFlags } from "./global-flags";
 import { checkOptions, ENDPOINT_COMMANDS } from "./options";
-import { chooseTarget, TargetError, type Target } from "./target";
+import { chooseTarget, TargetError, type Target, type TargetInput } from "./target";
 import { BuildFailed, HostError, Reported, sshBox } from "./host-box";
 import { assetsPathForHost, hasHostFlag, hostOnlyFlag, parseHostArgs, type HostArgs } from "./host-cli";
 import { deployToHost, listOnHost, rollbackOnHost, type StagedProject } from "./host-deploy";
@@ -130,7 +131,7 @@ import {
   storeGivenKey,
   type CloudIo,
 } from "./cloud";
-import { chooseUpload, type BundleUpload } from "./bundle-deploy";
+import { chooseUpload, hiddenObjectsWarning, type BundleUpload } from "./bundle-deploy";
 import { fetchMulti, RedirectRefusedError } from "./multi-fetch";
 import { openInBrowser } from "./open-url";
 import {
@@ -234,7 +235,7 @@ import {
   tailSummary,
 } from "./deployments-cli";
 import { hostname as osHostname, platform as osPlatform, arch as osArch } from "node:os";
-import { CLI_NAME, COMMANDS, helpText, resolveCommand } from "./surface";
+import { CLI_NAME, COMMANDS, ENV_VARS, helpText, resolveCommand } from "./surface";
 import {
   cloudUnavailable,
   positionalIndexes,
@@ -308,34 +309,82 @@ if (internalModeAt > 0) {
 
 const defaultApiUrl = DEFAULT_API_URL;
 
+let projectEnvironment: ProjectEnv | undefined;
+
+/** The shell's environment with the .env files of the start folder, read once. */
+function environment(): ProjectEnv {
+  projectEnvironment ??= projectEnv();
+  return projectEnvironment;
+}
+
+/** A command that would ask a Cloud stops here when a .env file names the address: its token and login may be meant for that one. */
+function refuseFileAddress(options: { usesUrl: boolean }): void {
+  const found = environment().addressInFile.find(({ name }) => name !== "SPROUTBOAT_API_URL" || options.usesUrl);
+  if (found === undefined) return;
+  const flag = found.name === "SPROUTBOAT_API_URL" ? " or pass --api-url" : "";
+  fail(
+    `${found.name} is set in ${found.file}, and the CLI does not take it from a file; if you want it, set it in your shell or CI${flag}, else remove it from ${found.file}`,
+  );
+}
+
 /**
  * The one place the endpoint and the stored profile are chosen (baronunread/sproutboat#204); `chooseTarget` (target.ts)
  * holds the precedence. The choice is also what the credential lookups use for the rest of the run.
  */
 async function resolveApiUrl(
   explicitApiUrl?: string,
-  options: { allowNewProfile?: boolean } = {},
+  options: { allowNewProfile?: boolean; tokenFlag?: boolean } = {},
 ): Promise<{ apiUrl: string; source: string; target: Target }> {
+  const flagUrl = explicitApiUrl ?? globalFlags().apiUrl;
+  refuseFileAddress({ usesUrl: !flagUrl });
+  warnIgnoredSettings();
+  const env = environment().cli;
   const profiles: Record<string, { apiUrl: string }> = {};
   for (const { name, profile } of await listProfiles()) profiles[name] = { apiUrl: profile.apiUrl };
+  const input: TargetInput = {
+    flagUrl,
+    flagProfile: globalFlags().profile,
+    envUrl: env.SPROUTBOAT_API_URL || undefined,
+    envProfile: env.SPROUTBOAT_PROFILE || undefined,
+    profiles,
+    activeProfile: await activeProfileName(),
+    defaultUrl: defaultApiUrl,
+    allowNew: options.allowNewProfile,
+  };
   let target: Target;
   try {
-    target = chooseTarget({
-      flagUrl: explicitApiUrl ?? globalFlags().apiUrl,
-      flagProfile: globalFlags().profile,
-      envUrl: process.env.SPROUTBOAT_API_URL || undefined,
-      envProfile: process.env.SPROUTBOAT_PROFILE || undefined,
-      profiles,
-      activeProfile: await activeProfileName(),
-      defaultUrl: defaultApiUrl,
-      allowNew: options.allowNewProfile,
-    });
+    target = chooseTarget(input);
+    const profileFile = environment().fileOf("SPROUTBOAT_PROFILE");
+    const token = envToken(env);
+    const shellToken = options.tokenFlag === true || (token !== undefined && environment().fromShell(token.source));
+    // A token of the shell goes only where the shell alone would have sent it.
+    if (
+      profileFile !== undefined &&
+      shellToken &&
+      chooseTarget({ ...input, envProfile: undefined }).apiUrl !== target.apiUrl
+    )
+      fail(
+        `SPROUTBOAT_PROFILE in ${profileFile} points to ${target.apiUrl}, and a token you give yourself is not sent to an address a file chose; pass --profile ${env.SPROUTBOAT_PROFILE}, or set SPROUTBOAT_PROFILE in your shell or CI`,
+      );
   } catch (error) {
     if (error instanceof TargetError) fail(error.message);
     throw error;
   }
   selectProfile(target.profile?.name);
   return { apiUrl: target.apiUrl, source: target.source, target };
+}
+
+let saidIgnored = false;
+
+/** Up to 0.81.0 a .env file could set these too. Losing that must not go unnoticed. */
+function warnIgnoredSettings(): void {
+  if (saidIgnored) return;
+  saidIgnored = true;
+  const own = ENV_VARS.map((e) => e.name).filter((name) => name.startsWith("SPROUTBOAT_"));
+  const other = ["SPROUTBOAT_UPLOAD", "SPROUTBOAT_CERT_WAIT_MS", "SPROUTBOAT_CERT_POLL_MS", "XDG_CONFIG_HOME"];
+  const names = ignoredSettings([...new Set([...own, ...other])], environment());
+  if (names.length > 0)
+    writeErr(amber(`! ignored in .env: ${names.join(", ")}; if you want them, set them in your shell or CI`));
 }
 
 /** The profile and endpoint lines: omitted for the default profile and endpoint, and under `-q`; true when printed. */
@@ -350,7 +399,7 @@ async function printTarget(target: Target, options: { verbosity?: Verbosity } = 
     : name
       ? "the stored login for this endpoint"
       : "nothing stored for this endpoint";
-  const credential = envToken();
+  const credential = envToken(environment().cli);
   const profileValue = `${name ?? "-"}  (${why}${credential ? `; the credential comes from ${credential.source}` : ""})`;
   process.stdout.write(`${"profile".padEnd(10)}${dim(profileValue)}\n`);
   const sourceLabel =
@@ -419,9 +468,9 @@ function describeLimits(limits: Record<string, number | undefined>, sources: Rec
   return [`limits    ${entries.map(([key, value]) => `${key} ${value} (${sources[key] ?? "config"})`).join(", ")}`];
 }
 
-/** The environment a Wrangler-dialect config resolves: `--env`, else `CLOUDFLARE_ENV` (the flag wins, as in Wrangler). */
+/** The environment a Wrangler-dialect config resolves: `--env`, else `CLOUDFLARE_ENV` from the shell or `.env` (the flag wins, as in Wrangler). */
 function selectedEnv(): string | undefined {
-  return globalFlags().env ?? (process.env.CLOUDFLARE_ENV || undefined);
+  return globalFlags().env ?? (environment().cli.CLOUDFLARE_ENV || undefined);
 }
 
 /** Management commands must remain usable when a local checkout is incomplete. */
@@ -443,12 +492,18 @@ async function readProjectConfig(directory?: string) {
     redirect = found.redirect;
   }
   let loaded: LoadedProject;
-  if (redirect === undefined) loaded = loadProjectText(configFile, configSource, { directory: projectDirectory, env });
+  if (redirect === undefined)
+    loaded = loadProjectText(configFile, configSource, {
+      directory: projectDirectory,
+      env,
+      inherited: environment().cli,
+    });
   else {
     const generated = await readFile(redirect.path, "utf8");
     loaded = loadProjectText(basename(redirect.path), generated, {
       directory: projectDirectory,
       env,
+      inherited: environment().cli,
       redirected: { prefix: redirect.prefix },
     });
     if (!noticed.has("redirect")) {
@@ -1193,7 +1248,11 @@ async function run(args: string[]) {
   result.args.envFiles.unshift(...globalFlags().envFiles);
   let plan;
   try {
-    plan = await planRun(result.args, { cwd: process.cwd(), inherited: process.env, config: globalFlags().config });
+    plan = await planRun(result.args, {
+      cwd: process.cwd(),
+      inherited: environment().app,
+      config: globalFlags().config,
+    });
   } catch (error) {
     if (error instanceof RunError || error instanceof EnvFileError || error instanceof MissingSecretsError)
       fail(error.message);
@@ -1249,7 +1308,7 @@ async function logout(args: string[]) {
           keyName: outcome.keyName,
           server: outcome.server,
           remaining: outcome.remaining,
-          envToken: Boolean(envToken()),
+          envToken: Boolean(envToken(environment().cli)),
           removedFrom: removedFromValue(outcome.store),
         },
         { color: colorEnabled },
@@ -1274,6 +1333,7 @@ async function profile(args: string[]) {
   if (sub === "use") {
     const name = args[1];
     if (!name || args.length > 2) usageError("profile use needs a profile name", PROFILE_USAGE);
+    refuseFileAddress({ usesUrl: false });
     await guard(() => ensureLoginStore(terminalIo()));
     if (!(await guard(() => useProfile(name)))) {
       const known = (await listProfiles()).map((entry) => entry.name);
@@ -1287,6 +1347,7 @@ async function profile(args: string[]) {
   if (sub === "team") {
     const slug = args[1];
     if (!slug || args.length > 2) usageError("profile team needs a team", PROFILE_USAGE);
+    refuseFileAddress({ usesUrl: false });
     await guard(() => ensureLoginStore(terminalIo()));
     const name = globalFlags().profile ?? (await activeProfileName());
     if (name === undefined) fail("no profile stored; run `sproutboat login`");
@@ -1362,7 +1423,7 @@ function endpointHost(apiUrl: string): string {
  * proves each token still works. */
 async function whoami(args: string[]) {
   const { apiUrl, target, account: wanted } = await parseLoginArgs(args);
-  const fromEnv = envToken();
+  const fromEnv = envToken(environment().cli);
   await printTarget(target);
   const host = endpointHost(apiUrl);
   const style = { color: colorEnabled };
@@ -1608,7 +1669,7 @@ async function parseLoginArgs(args: string[], options: { allowNewProfile?: boole
       index += 1;
     } else usageError(`unexpected argument "${arg}"`, LOGIN_USAGE);
   }
-  const { apiUrl, source, target } = await resolveApiUrl(undefined, options);
+  const { apiUrl, source, target } = await resolveApiUrl(undefined, { ...options, tokenFlag: token !== undefined });
   return { apiUrl, source, target, token, account, insecureStorage };
 }
 
@@ -1702,7 +1763,7 @@ function takeFlags<Name extends string>(args: string[], names: readonly Name[], 
 /** The endpoint is a Sproutboat Cloud, or the command stops here: this CLI works with the Cloud only. A stored Cloud login is trusted without a request;
  * otherwise the endpoint is asked (GET /v1/config). An unreachable endpoint stops the command too, except for --dry-run. */
 async function requireCloud(apiUrl: string, dryRun = false): Promise<void> {
-  if (!envToken() && (await savedProfile(apiUrl))?.kind === "cloud") return;
+  if (!envToken(environment().cli) && (await savedProfile(apiUrl))?.kind === "cloud") return;
   try {
     await detectKind(apiUrl);
   } catch (error) {
@@ -1888,6 +1949,7 @@ async function deployCloud(
       apiUrl,
       io,
       account,
+      env: environment().cli,
       login: async (hint) => {
         if (dryRun) throw new CloudError("not logged in (--dry-run does not start a login)");
         process.once("SIGINT", () => process.exit(130));
@@ -1971,7 +2033,7 @@ async function deployCloud(
   // The unit is emitted before the summary below, so the "assets" line can say whether the files went into it. A dry run builds it too.
   let sourceUnit: string | undefined;
   // The one deploy format: the bundled module and Cloudflare-shaped metadata go up as they are and the Cloud emits and compiles them. The CLI's own
-  // emit (`kind: "generated"`) stays for what a bundle cannot carry yet (a worker that reads assets under a date before the asset store, an over-size bundle)
+  // emit (`kind: "generated"`) stays for what a bundle cannot carry yet (a compatibility date the Cloud would raise, an over-size bundle)
   // and for a Cloud that has no bundle builder.
   let bundleUpload: BundleUpload | undefined;
   let legacyWhy: string | undefined;
@@ -2001,6 +2063,8 @@ async function deployCloud(
     else {
       refuseLateRequired(choice.why);
       legacyWhy = choice.why;
+      const hidden = hiddenObjectsWarning(full.config);
+      if (hidden) report.warn(hidden);
       const unit = await emitStandaloneUnit(directory, undeclared);
       sourceUnit = unit.generatedPath;
       assetBake = unit.assetBake;
@@ -2646,6 +2710,7 @@ async function cloudCredentials(apiUrl: string, account: string | undefined) {
     apiUrl,
     io,
     account,
+    env: environment().cli,
     login: (hint) =>
       loginAndStore({ apiUrl, io, hostname: osHostname(), os: `${osPlatform()} ${osArch()}`, account: hint }),
   });

@@ -444,6 +444,32 @@ describe("the kit entry", () => {
     const seen: string[] = JSON.parse(readFileSync(join(cache, "argv.json"), "utf8"));
     expect(seen).toEqual(["--wrangler", wrangler, "--out", out, "--cache", cache]);
   }, 30_000);
+
+  test("starts Bun in the kit's folder, not in the project's", async () => {
+    const kit = await resolveSproutdKit(makeKit(join(root, "cwd-kit"), VERSION));
+    const project = join(root, "cwd-app");
+    mkdirSync(project, { recursive: true });
+    const wrangler = join(project, "wrangler.jsonc");
+    writeFileSync(
+      wrangler,
+      JSON.stringify({ name: "cwd-app", main: "src/index.js", compatibility_date: "2026-11-18" }),
+    );
+    writeFileSync(join(project, "bunfig.toml"), 'preload = ["./preload.ts"]\n');
+    writeFileSync(join(project, "preload.ts"), 'throw new Error("the project preload ran");\n');
+    symlinkSync(process.execPath, join(project, "bun"));
+    const before = process.cwd();
+    process.chdir(project);
+    try {
+      const result = runKitCompile(kit, { wrangler, out: "out", cache: "cache", bun: process.execPath });
+      expect(result.code, result.stderr).toBe(0);
+      expect(existsSync(join(project, "out/module.so"))).toBe(true);
+      // A relative path to the Bun still means the folder the command was started in.
+      const linked = runKitCompile(kit, { wrangler, out: "out", cache: "cache", bun: "./bun" });
+      expect(linked.code, linked.stderr).toBe(0);
+    } finally {
+      process.chdir(before);
+    }
+  }, 30_000);
 });
 
 type Run = { code: number; stdout: string; stderr: string };

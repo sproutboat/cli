@@ -45,6 +45,9 @@ async function buildOne(target: Target): Promise<void> {
       process.execPath,
       "build",
       "--compile",
+      // CLI startup must not run a project's preload or take account settings from its .env.
+      "--no-compile-autoload-bunfig",
+      "--no-compile-autoload-dotenv",
       // Bytecode halves warm start (31 -> 14 ms on darwin-arm64, +4 MB); it needs ESM output to parse main.ts.
       "--bytecode",
       "--format=esm",

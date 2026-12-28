@@ -459,7 +459,7 @@ export function runKitCompile(
   input: { wrangler: string; out: string; bun: string; cache?: string },
 ): KitCompileResult {
   const argv = [
-    input.bun,
+    input.bun.includes("/") ? resolve(input.bun) : input.bun,
     resolve(kit.dir, "compile"),
     "--wrangler",
     resolve(input.wrangler),
@@ -468,7 +468,13 @@ export function runKitCompile(
   ];
   argv.push("--cache", resolve(input.cache ?? kitCompileCache(kit.manifest.version, kit.arch)));
   try {
-    const run = Bun.spawnSync(argv, { stdout: "pipe", stderr: "pipe", env: { ...process.env } });
+    // Bun reads bunfig.toml and .env from the folder it starts in: start it in the kit's.
+    const run = Bun.spawnSync(argv, {
+      cwd: resolve(kit.dir),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env },
+    });
     return { code: run.exitCode ?? 1, stdout: run.stdout.toString(), stderr: run.stderr.toString() };
   } catch (error) {
     return {
