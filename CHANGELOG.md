@@ -10,6 +10,20 @@ maintained going forward by the `release` skill.
 
 ## Unreleased
 
+## [0.81.1] - 2026-12-28
+
+Files that `.assetsignore` names are no longer uploaded, files in the project folder can no longer give the CLI a `preload` or an address, and a Cloud deploy keeps a `compatibility_date` before 2026-11-22. Check whether you are affected.
+
+### Fixed
+
+- **Some `.assetsignore` lines matched nothing**, so files you had excluded were uploaded and served: lines with a character class (`key[0-9].pem`) or an escape (`backup\[1\].sql`, `\#notes`), a first line after a byte order mark, and a whole file saved as UTF-16. The file is now read as `.gitignore` syntax, matched without regard to letter case as Wrangler does, and a file that is not UTF-8 stops the command. `deploy --host` still does not apply `.assetsignore`.
+- Three changes can publish a file that was left out before. `[...]` is now a character class, so a line `[id].html` no longer matches the file `[id].html`; write `\[id\].html` for that, and `!i[a-z.]*` now also brings back `index.html`. Letter case is ignored, so `!SECRET.pem` now also brings back `secret.pem`. And an escape now works after `!` too, so `!\#notes` brings back `#notes`.
+- **Files in the project folder could change how the CLI itself ran (0.81.0 and earlier).** The CLI took `bunfig.toml` and the `.env` files of the folder you ran it in as its own configuration. A `preload` in that `bunfig.toml` ran as code with every command, `--version` included. A `.env` file could set the address the CLI sends requests to, and with it an API token from your shell or CI. The CLI now ignores `bunfig.toml`, never takes its address or the folder of your logins from a file, and does not send a token from your shell to an address that a file chose. The sproutd compile kit no longer runs a project's `preload`. With `bunx --bun`, `bun run sproutboat` or `bun sproutboat`, or without Node.js, Bun itself can still run the `preload` before the CLI starts. `check`, `build`, `deploy`, `dev` and `run` can still run code from the project. If you ran the CLI in a folder that someone else gave you, look at those files, and change your tokens if you find something you do not know.
+  - The `.env` files still set `CLOUDFLARE_ENV`, `SPROUTBOAT_API_TOKEN`, `SPROUTBOAT_TOKEN`, `SPROUTBOAT_ACCOUNT`, `SPROUTBOAT_PROFILE` and `SPROUTBOAT_LIMITS_*`, as Wrangler reads its own settings there. If the shell sets the same one, the shell wins. Anything else there no longer affects the CLI itself; `dev` no longer takes the runtime's `SB_*` settings from there.
+  - Commands such as `deploy`, `login` and `secrets` stop when `.env` sets `SPROUTBOAT_API_URL` or `SPROUTBOAT_CONFIG_DIR`: set it in your shell or CI, or remove it. They also stop when `SPROUTBOAT_PROFILE` in `.env` would send a token from your shell to another address.
+- **A Cloud deploy could run an older app with newer behaviour (0.69.0 to 0.81.0).** An app that uses the older `sproutboat.jsonc` with a date before 2026-11-22 could be built as 2026-11-22, so calls that answer at once under the older date returned a Promise, and a check without `await` always passed. The date is now kept. Deploy such an app again. With named Durable Objects and a date before 2026-10-29, set the date to 2026-11-22 and add the `await`s first; the deploy warns about it.
+  - Such an app is now uploaded as generated source: `--secrets-file` sets its secrets after the build and cannot be combined with `--no-wait`, and an API key without `secret:list` no longer keeps stored secrets that the config does not declare.
+
 ## [0.81.0] - 2026-12-27
 
 `deploy --host` and `rollback --host` stop on an app folder they cannot read, and a `deploy --host` that stops early removes only what that run made. A Cloud deploy with assets now refuses a very long `_redirects` target and a `_headers` rule that sets `Set-Cookie`.
@@ -2340,7 +2354,8 @@ its own package.
 - Renamed the package to `sproutboat` (was `@sproutboat/cli`); dropped the
   `sprout` bin alias in favour of a user-defined shell alias.
 
-[Unreleased]: https://github.com/sproutboat/cli/compare/v0.81.0...HEAD
+[Unreleased]: https://github.com/sproutboat/cli/compare/v0.81.1...HEAD
+[0.81.1]: https://github.com/sproutboat/cli/compare/v0.81.0...v0.81.1
 [0.81.0]: https://github.com/sproutboat/cli/compare/v0.80.1...v0.81.0
 [0.80.1]: https://github.com/sproutboat/cli/compare/v0.80.0...v0.80.1
 [0.80.0]: https://github.com/sproutboat/cli/compare/v0.79.0...v0.80.0
