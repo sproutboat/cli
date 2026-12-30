@@ -34,6 +34,10 @@ export const DEFAULT_MIGRATIONS_DIR = "migrations";
 export type D1Flags = {
   command?: string;
   file?: string;
+  output?: string;
+  table?: string;
+  noData?: boolean;
+  noSchema?: boolean;
   json: boolean;
   local: boolean;
   remote: boolean;
@@ -99,6 +103,21 @@ export function parseD1Flags(args: readonly string[], usage: string, deferConfli
         break;
       case "--file":
         flags.file = value();
+        break;
+      case "--output":
+        flags.output = value();
+        break;
+      case "--table":
+        if (flags.table !== undefined) throw new D1UsageError("choose one --table per export", usage);
+        flags.table = value();
+        break;
+      case "--no-data":
+        noValue();
+        flags.noData = true;
+        break;
+      case "--no-schema":
+        noValue();
+        flags.noSchema = true;
         break;
       case "--persist-to":
         flags.persistTo = value();
@@ -502,7 +521,7 @@ export async function createMigration(
   return name;
 }
 
-const quoteIdentifier = (name: string) => `"${name.replaceAll('"', '""')}"`;
+export const quoteIdentifier = (name: string) => `"${name.replaceAll('"', '""')}"`;
 
 export const createMigrationsTableSql = (
   table = MIGRATIONS_TABLE,

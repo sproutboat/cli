@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { configMigrationsDir, parseProjectConfig } from "./account-field";
@@ -301,6 +302,118 @@ describe("local database", () => {
     expect((await cli(dir, ["d1", "migrations", "create", "DB", "first"])).code).toBe(0);
     expect(readdirSync(join(dir, "db/migrations"))).toEqual(["0001_first.sql"]);
     expect((await cli(dir, ["check"])).stderr).not.toContain("unsupported config field");
+  });
+});
+
+describe("local D1 export", () => {
+  test("execute restores values, generated columns, sequences and triggers without replaying their effects", async () => {
+    const dir = project();
+    const source = localRunner(localDatabasePath(dir, { binding: "DB" }, "state"));
+    await source.run([
+      {
+        sql: `
+          CREATE TABLE "a""b" (id INTEGER PRIMARY KEY AUTOINCREMENT, "a b" TEXT, value, size AS (length(value)));
+          CREATE TABLE log (id INTEGER);
+          CREATE TRIGGER record AFTER INSERT ON "a""b" BEGIN INSERT INTO log VALUES (new.id); END;
+          CREATE INDEX by_name ON "a""b" ("a b");
+          CREATE VIEW names AS SELECT "a b" AS name FROM "a""b";
+          INSERT INTO "a""b" VALUES (1, 'O''Brien; λ', X'00ff'), (2, 'a'||char(0)||'b', 9007199254740993),
+            (3, NULL, 2.75), (7, 'deleted', NULL);
+          DELETE FROM "a""b" WHERE id = 7;
+        `,
+      },
+    ]);
+    writeFileSync(join(dir, "backup.sql"), "previous");
+    const dump = await cli(dir, ["d1", "export", "DB", "--persist-to", "state", "--output=backup.sql", "--json"]);
+    expect(dump.code).toBe(0);
+    expect(JSON.parse(dump.stdout)).toEqual({ output: "backup.sql", tables: 2, rows: 7 });
+    expect(dump.stderr).not.toContain("Brien");
+    if (process.platform !== "win32") expect(statSync(join(dir, "backup.sql")).mode & 0o777).toBe(0o600);
+    expect((await cli(dir, ["d1", "execute", "DB", "--file", "backup.sql"])).code).toBe(0);
+    const restored = localRunner(localDatabasePath(dir, { binding: "DB" }));
+    const result = await restored.run([
+      {
+        sql: `
+          SELECT "a b" AS name, hex(value) AS blob, size FROM "a""b" INDEXED BY by_name WHERE id=1;
+          SELECT hex("a b") AS name, quote(value) AS n FROM "a""b" WHERE id=2;
+          SELECT name FROM names WHERE name IS NULL;
+          SELECT value FROM "a""b" WHERE id=3;
+          INSERT INTO "a""b" DEFAULT VALUES;
+          SELECT id FROM log ORDER BY id;
+        `,
+      },
+    ]);
+    expect(result.map((entry) => entry.results)).toEqual([
+      [{ name: "O'Brien; λ", blob: "00FF", size: 2 }],
+      [{ name: "610062", n: "9007199254740993" }],
+      [{ name: null }],
+      [{ value: 2.75 }],
+      [],
+      [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 7 }, { id: 8 }],
+    ]);
+  });
+
+  test("a selected table's schema and data restore separately", async () => {
+    const dir = project();
+    const db = localRunner(localDatabasePath(dir, { binding: "DB" }));
+    await db.run([{ sql: "CREATE TABLE t(x); CREATE TABLE other(x); INSERT INTO t VALUES ('sensitive')" }]);
+    const args = ["d1", "export", "DB", "--local", "--table", "t", "--output"];
+    const schema = await cli(dir, [...args, "schema.sql", "--no-data"]);
+    expect(schema.code).toBe(0);
+    expect(schema.stdout).toContain("schema.sql");
+    const data = await cli(dir, [...args, "data.sql", "--no-schema"]);
+    expect(data.code).toBe(0);
+    expect(data.stdout + data.stderr).not.toContain("sensitive");
+    const target = project();
+    const restore = (file: string) => cli(target, ["d1", "execute", "DB", "--file", join(dir, file)]);
+    expect((await restore("schema.sql")).code).toBe(0);
+    const copy = localRunner(localDatabasePath(target, { binding: "DB" }));
+    const [tables, empty] = await copy.run([{ sql: "SELECT name FROM sqlite_schema; SELECT x FROM t" }]);
+    expect(tables!.results).toEqual([{ name: "t" }]);
+    expect(empty!.results).toEqual([]);
+    expect((await restore("data.sql")).code).toBe(0);
+    expect((await copy.run([{ sql: "SELECT x FROM t" }]))[0]!.results).toEqual([{ x: "sensitive" }]);
+  });
+
+  test("export reads committed WAL data while another connection is writing", async () => {
+    const dir = project();
+    const path = localDatabasePath(dir, { binding: "DB" });
+    await localRunner(path).run([{ sql: "CREATE TABLE t(x)" }]);
+    using writer = new Database(path);
+    writer.run("PRAGMA journal_mode = WAL");
+    writer.run("INSERT INTO t VALUES ('committed')");
+    writer.run("BEGIN IMMEDIATE");
+    writer.run("INSERT INTO t VALUES ('pending')");
+    const out = await cli(dir, ["d1", "export", "DB", "--output", "snapshot.sql"]);
+    writer.run("ROLLBACK");
+    expect(out.code).toBe(0);
+    const sql = readFileSync(join(dir, "snapshot.sql"), "utf8");
+    expect(sql).toContain("'committed'");
+    expect(sql).not.toContain("'pending'");
+  });
+
+  test("invalid requests leave the database and destination alone", async () => {
+    const dir = project();
+    const args = ["d1", "export", "DB"];
+    const out = [...args, "--output", "dump.sql"];
+    expect((await cli(dir, args)).stderr).toContain("--output");
+    expect((await cli(dir, [...out, "--no-data", "--no-schema"])).code).toBe(2);
+    expect((await cli(dir, [...out, "--remote"])).code).toBe(2);
+    expect((await cli(dir, out)).code).toBe(1);
+    expect(readdirSync(dir)).toEqual(["sproutboat.jsonc"]);
+    const path = localDatabasePath(dir, { binding: "DB" });
+    const db = localRunner(path);
+    await db.run([{ sql: "CREATE TABLE t(x)" }]);
+    expect((await cli(dir, [...args, "--output", path])).code).toBe(1);
+    writeFileSync(join(dir, "dump.sql"), "previous");
+    const before = readdirSync(dir);
+    const missing = await cli(dir, [...out, "--table=missing", "--json"]);
+    expect(missing.code).toBe(1);
+    expect(JSON.parse(missing.stdout).error.text).toContain("missing");
+    expect((await cli(dir, [...args, "--output", ".sproutboat"])).code).toBe(1);
+    expect(readFileSync(join(dir, "dump.sql"), "utf8")).toBe("previous");
+    expect(readdirSync(dir)).toEqual(before);
+    expect((await db.run([{ sql: "SELECT * FROM t" }]))[0]!.results).toEqual([]);
   });
 });
 

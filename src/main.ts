@@ -182,6 +182,7 @@ import {
   type MigrationsOptions,
   type Runner,
 } from "./d1-cli";
+import { EXPORT_USAGE, exportD1 } from "./d1-export";
 import { migrateOverSsh, sproutdStateRunner } from "./host-d1";
 import {
   deleteCloudSecret,
@@ -2766,7 +2767,6 @@ async function confirmOnTerminal(question: string): Promise<boolean> {
   });
 }
 
-/** `d1 execute` and `d1 migrations create | list | apply`: the local dev database unless --remote, as in Wrangler. */
 /** `d1 execute` names a database it cannot find as Wrangler does; the migrations commands keep their own sentence. */
 function pickD1(
   config: SproutboatConfig,
@@ -2786,7 +2786,7 @@ function pickD1(
 
 async function d1Contents(args: string[]) {
   const area = args.shift()!;
-  let sub = "execute";
+  let sub: "execute" | "export" | "create" | "list" | "apply" = area === "export" ? "export" : "execute";
   if (area === "migrations") {
     const word = args.shift();
     if (word !== "create" && word !== "list" && word !== "apply")
@@ -2796,8 +2796,13 @@ async function d1Contents(args: string[]) {
       );
     sub = word;
   }
-  const usage =
-    sub === "execute" ? EXECUTE_USAGE : sub === "create" ? CREATE_USAGE : sub === "list" ? LIST_USAGE : APPLY_USAGE;
+  const usage = {
+    execute: EXECUTE_USAGE,
+    export: EXPORT_USAGE,
+    create: CREATE_USAGE,
+    list: LIST_USAGE,
+    apply: APPLY_USAGE,
+  }[sub];
   let parsed: ReturnType<typeof parseD1Flags>;
   try {
     parsed = parseD1Flags(args, usage, sub === "execute");
@@ -2809,6 +2814,12 @@ async function d1Contents(args: string[]) {
   const [database, message] = positional;
   // Wrangler exits 1 for a bad argument of `d1 execute`; the migrations commands keep this CLI's 2.
   if (!database && sub === "execute") usageError("Not enough non-option arguments: got 0, need at least 1", usage, 1);
+  if (sub === "export") {
+    if (!database) usageError("d1 export: missing <database>", usage);
+    if (flags.remote) usageError("d1 export only supports local databases", usage);
+    if (!flags.output) usageError("d1 export needs --output <file>", usage);
+    if (flags.noSchema && flags.noData) usageError("choose either --no-schema or --no-data", usage);
+  }
   if (!database) usageError(`d1 migrations ${sub}: missing <database>`, usage);
   if (sub === "create" && (!message || positional.length > 2))
     usageError("d1 migrations create: missing <name>", usage);
@@ -2848,7 +2859,7 @@ async function d1Contents(args: string[]) {
     tty: Boolean(process.stdout.isTTY),
     confirm: confirmOnTerminal,
   };
-  if (sub === "execute" && flags.json) {
+  if ((sub === "execute" || sub === "export") && flags.json) {
     // As in Wrangler an error under --json is JSON on stdout (after a blank line), and stderr stays empty.
     try {
       await d1Run();
@@ -2868,6 +2879,12 @@ async function d1Contents(args: string[]) {
 
   async function d1Run() {
     const binding = pickD1(project.config, database!, project.d1Names, sub, project.configFile);
+    if (sub === "export") {
+      const path = localDatabasePath(project.directory, binding, flags.persistTo);
+      const result = await exportD1(path, flags.output!, flags);
+      io.log(flags.json ? JSON.stringify(result) : `Exported ${binding.binding} to ${result.output}`);
+      return;
+    }
     const rawDir = project.migrationsDirs[binding.binding] ?? project.migrationsDir;
     const dir = resolve(project.directory, rawDir ?? DEFAULT_MIGRATIONS_DIR);
     const glob = migrationsGlob(

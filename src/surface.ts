@@ -51,7 +51,7 @@ const STORAGE_ARGS = {
 
 const STORAGE_SHORT = {
   kv: "Manage KV namespaces, keys, bulk data and exports",
-  d1: "Manage D1 databases, run SQL, apply migrations",
+  d1: "Manage D1 databases, run SQL, export and migrate",
   r2: "Manage R2 buckets, and get, put or delete objects",
   queues: "Manage queues",
 } satisfies Record<StorageProduct["name"], string>;
@@ -64,7 +64,7 @@ const storageCommands: readonly Command[] = STORAGE_PRODUCTS.map((product) => ({
     product.name === "kv"
       ? `<${STORAGE_ARGS.kv}>`
       : product.name === "d1"
-        ? `${STORAGE_ARGS.d1} | execute <database> (--command <sql> | --file <path>) [--json] [--local | --remote] | migrations <create | list | apply> <database> ...>`
+        ? `${STORAGE_ARGS.d1} | execute <database> (--command <sql> | --file <path>) [--json] [--local | --remote] | export <database> --output <file> [--table <name>] [--no-data | --no-schema] [--local] [--persist-to <dir>] [--json] | migrations <create | list | apply> <database> ...>`
         : product.name === "r2"
           ? `<${STORAGE_ARGS.r2} | object <get <bucket>/<key> [--file <path> | --pipe] | put <bucket>/<key> (--file <path> | --pipe) [--content-type <t>] [--cache-control <v>] ... | delete <bucket>/<key>>>`
           : STORAGE_ARGS.queues,
