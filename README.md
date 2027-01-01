@@ -288,6 +288,18 @@ available on Cloud yet, and what works instead, without calling anything. Like W
 `d1 migrations list | apply` also take `--host user@box` (a sproutd server over ssh, see `docs/deploy-host.md`) and
 `--sproutd-state <dir>` (a sproutd state folder on this machine).
 
+`d1 export` writes a SQL dump of a local dev database. Use `--persist-to <dir>` for a different dev storage
+folder. A successful export replaces the output file, which can contain sensitive data. The dump includes
+ordinary tables, indexes, views and triggers. For a database with virtual tables, select an ordinary table
+with `--table`. A single-table dump includes its indexes and triggers, so include any dependencies when restoring.
+
+```sh
+sproutboat d1 export DB --output backup.sql
+sproutboat d1 export DB --table users --no-data --output schema.sql
+sproutboat d1 export DB --table users --no-schema --output rows.sql --json
+sproutboat d1 execute DB --persist-to restored --file backup.sql
+```
+
 Run `sproutboat` with no arguments for the grouped list.
 
 ### Live tail

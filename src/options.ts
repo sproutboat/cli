@@ -146,6 +146,10 @@ export const COMMAND_OPTIONS = {
         value: ["--command", "--file", "--persist-to", "--account"],
         flag: ["--json", "--local", "--remote", "--yes", "-y"],
       },
+      export: {
+        value: ["--output", "--table", "--persist-to"],
+        flag: ["--json", "--local", "--remote", "--no-schema", "--no-data"],
+      },
       "migrations create": {},
       "migrations list": {
         value: ["--persist-to", "--account", "--host", "--sproutd-state"],

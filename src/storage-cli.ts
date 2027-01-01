@@ -56,7 +56,7 @@ export type Resource = {
   json: boolean;
 };
 
-/** `d1 execute | migrations` and `r2 object` have the same words as before and go to their own handlers. */
+/** `d1 execute | export | migrations` and `r2 object` go to their own handlers. */
 export type Passthrough = { kind: "passthrough"; handler: "d1-contents" | "r2-object" };
 
 export type Route = Resource | KvContents | Passthrough;
@@ -346,7 +346,7 @@ export function positionalIndexes(args: readonly string[]): number[] {
 /** What to run for `<product> <args>`. Throws StorageUsageError for a word or flag that is not part of the grammar. */
 export function routeStorage(product: StorageName, args: readonly string[]): Route {
   const first = args[0];
-  if (product === "d1" && (first === "execute" || first === "migrations"))
+  if (product === "d1" && (first === "execute" || first === "export" || first === "migrations"))
     return { kind: "passthrough", handler: "d1-contents" };
   if (product === "r2" && first === "object") return { kind: "passthrough", handler: "r2-object" };
   if (product === "kv" && (first === "key" || first === "bulk" || first === "export"))
